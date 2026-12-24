@@ -67,8 +67,8 @@ it("forwards workspace IDs, project IDs and opaque cursors and deduplicates list
   });
   await waitFor(() =>
     expect(result.current.list.projects.map(({ name }) => name)).toEqual([
-      "Updated",
       "p2",
+      "Updated",
     ]),
   );
   expect(fetch.mock.calls.map(([request]) => request.url)).toEqual(
@@ -135,4 +135,46 @@ it("isolates cached and late results across workspaces and capability changes", 
   expect(result.current.list.projects).toEqual([]);
   expect(result.current.detail.data).toBeUndefined();
   expect(fetch).toHaveBeenCalledTimes(count);
+});
+
+it("requests name order on every page and resets the cursor when the capability changes", async () => {
+  const fetch = vi.fn(async (request: Request) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/p1")) return Response.json(project("w1", "p1"));
+    return Response.json(
+      url.searchParams.has("cursor")
+        ? { items: [project("w1", "p2", "Apple")], next_cursor: null }
+        : { items: [project("w1", "p1", "Tool 10")], next_cursor: "next" },
+    );
+  });
+  vi.stubGlobal("fetch", fetch);
+  const { result, rerender } = setup();
+  await waitFor(() => expect(result.current.list.projects).toHaveLength(1));
+  rerender({ ...connection, capabilities: ["projects", "catalog-name-sort"] });
+  await waitFor(() =>
+    expect(
+      fetch.mock.calls.some(
+        ([request]) => new URL(request.url).searchParams.get("sort") === "name",
+      ),
+    ).toBe(true),
+  );
+  await waitFor(() => expect(result.current.list.query.isSuccess).toBe(true));
+  await act(async () => {
+    await result.current.list.query.fetchNextPage();
+  });
+  await waitFor(() =>
+    expect(result.current.list.projects.map(({ name }) => name)).toEqual([
+      "Apple",
+      "Tool 10",
+    ]),
+  );
+  const queries = fetch.mock.calls.map(
+    ([request]) => new URL(request.url).searchParams,
+  );
+  expect(
+    queries.some(
+      (params) =>
+        params.get("sort") === "name" && params.get("cursor") === "next",
+    ),
+  ).toBe(true);
 });

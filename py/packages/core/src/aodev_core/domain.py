@@ -501,6 +501,15 @@ class Skill:
 
 
 @dataclass(frozen=True, slots=True)
+class SkillMetadata:
+    """Managed catalog fields without instruction bodies or attached files."""
+
+    id: str
+    name: str
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
 class SkillContext:
     """Explicit session context used when resolving workspace and project Skills."""
 

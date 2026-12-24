@@ -38,6 +38,7 @@ import {
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { ToolResultContent } from "../../components/ToolResultContent";
 import { Button, IconButton, StatusDot } from "../../components/ui";
+import { orderCatalog } from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 import {
   changePlanScope,
@@ -2271,7 +2272,7 @@ export function Chat({
                   <Menu.Item onSelect={() => setBackend("")}>
                     {ui.sessionDefault}
                   </Menu.Item>
-                  {backends.data?.map((item) => (
+                  {orderCatalog(backends.data ?? []).map((item) => (
                     <Menu.Item
                       key={item.id}
                       onSelect={() => setBackend(item.id)}

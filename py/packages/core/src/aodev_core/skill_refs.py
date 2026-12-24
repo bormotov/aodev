@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote
 
 if TYPE_CHECKING:
-    from aodev_core.domain import Skill, SkillContext
+    from aodev_core.domain import Skill, SkillContext, SkillMetadata
 
 _OPAQUE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
@@ -100,7 +100,7 @@ class SkillRef:
         )
 
 
-def managed_skill_paths(skills: tuple[Skill, ...]) -> dict[str, str]:
+def managed_skill_paths(skills: tuple[Skill | SkillMetadata, ...]) -> dict[str, str]:
     names = Counter(skill.name.strip() for skill in skills)
     return {
         skill.id: str(

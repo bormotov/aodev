@@ -681,6 +681,7 @@
         "backends",
         "built-in-documentation",
         "built-in-skills",
+        "catalog-name-sort",
         "change-plan-edits",
         "change-plan-review",
         "change-plans",

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import { orderCatalog } from "../../lib/catalogOrdering";
 import type { ConnectionInfo } from "../connection/Connection";
 
 type Backend = components["schemas"]["Backend"];
@@ -38,7 +39,7 @@ export function useBackendModelCatalog(
       });
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
-      return result.data.models.map((model) => model.id);
+      return orderCatalog(result.data.models).map((model) => model.id);
     },
   });
   return { supported, catalog };

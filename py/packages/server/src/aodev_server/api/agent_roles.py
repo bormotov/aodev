@@ -310,10 +310,15 @@ class RoleRoutes:
         return self.json(request, defaults_dto(await self.catalog.read(workspace), workspace))
 
     async def list_roles(self, request: Request) -> Response:
+        sort = request.query_params.get("sort")
+        if sort not in (None, "name"):
+            return self.invalid(request, "Unsupported catalog sort", ["sort"])
         flag = request.query_params.get("include_archived", "false")
         if flag not in {"true", "false"}:
             raise ValueError("include_archived must be a boolean")
-        page = await self.roles.list_roles(*self._page(request), include_archived=flag == "true")
+        page = await self.roles.list_roles(
+            *self._page(request), include_archived=flag == "true", sort=sort
+        )
         defaults, keys = await self._catalog(None)
         response = RolePage.model_validate(
             {
@@ -350,7 +355,12 @@ class RoleRoutes:
         return await self._role_response(request, role)
 
     async def list_agents(self, request: Request) -> Response:
-        page = await self.roles.list_role_agents(self._role_id(request), *self._page(request))
+        sort = request.query_params.get("sort")
+        if sort not in (None, "name"):
+            return self.invalid(request, "Unsupported catalog sort", ["sort"])
+        page = await self.roles.list_role_agents(
+            self._role_id(request), *self._page(request), sort=sort
+        )
         data = RoleAgentPage.model_validate(
             {
                 "items": [asdict(agent) for agent in page.items],

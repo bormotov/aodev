@@ -11,6 +11,7 @@ import { pushRoute, replaceRoute, routeHref } from "../../app/routes";
 import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
+import { catalogSort } from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { openspecKey } from "../openspec/queries";
@@ -45,7 +46,11 @@ export function Projects({
   const workspaceId = projectWorkspaceId(connection);
   const boardSupported = supportsProjectBoard(connection);
   const openspecSupported = supportsOpenSpec(connection);
-  const listKey = projectListKey(connection.baseUrl, workspaceId);
+  const listKey = projectListKey(
+    connection.baseUrl,
+    workspaceId,
+    catalogSort(connection.capabilities),
+  );
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState("");
   const [selection, setSelection] = useState(selectedProjectId);
@@ -81,8 +86,8 @@ export function Projects({
 
   async function refreshProjects() {
     await cache.invalidateQueries({
-      queryKey: listKey,
-      exact: true,
+      queryKey: projectListKey(connection.baseUrl, workspaceId),
+      exact: false,
     });
     await cache.invalidateQueries({
       queryKey: ["skill-catalog", connection.baseUrl, workspaceId],

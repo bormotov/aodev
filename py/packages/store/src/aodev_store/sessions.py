@@ -13,6 +13,7 @@ from aodev_core.agent_roles import (
     AgentRoleReference,
     RoleId,
 )
+from aodev_core.catalog_order import name_id_page
 from aodev_core.command_history import (
     CommandEvent,
     CommandInvocation,
@@ -36,6 +37,7 @@ from aodev_core.domain import (
     SessionParticipant,
     SessionSummary,
     Skill,
+    SkillMetadata,
     TextPart,
     ToolMessage,
     Turn,
@@ -207,11 +209,23 @@ class InMemorySessionStore:
         return tuple(sorted(self._projects.values(), key=lambda project: project.id))
 
     async def list_projects_page(
-        self, workspace_id: str, limit: int = 50, cursor: str | None = None
+        self,
+        workspace_id: str,
+        limit: int = 50,
+        cursor: str | None = None,
+        *,
+        sort: str | None = None,
     ) -> Page[Project]:
         self._ensure_open()
         if not 1 <= limit <= 200:
             raise ValueError("project page limit must be between 1 and 200")
+        if sort == "name":
+            page = name_id_page(
+                ((p.id, p.name) for p in self._projects.values() if p.workspace_id == workspace_id),
+                limit,
+                cursor,
+            )
+            return Page(tuple(self._projects[id_] for id_ in page.items), page.cursor)
         after = cursor if cursor is not None else ""
         ids = sorted(
             project.id
@@ -345,10 +359,19 @@ class InMemorySessionStore:
         self._skills[skill_id] = updated
         return updated
 
-    async def list_skills_page(self, limit: int = 50, cursor: str | None = None) -> Page[Skill]:
+    async def list_skill_metadata(self) -> tuple[SkillMetadata, ...]:
+        self._ensure_open()
+        return tuple(SkillMetadata(s.id, s.name, s.description) for s in self._skills.values())
+
+    async def list_skills_page(
+        self, limit: int = 50, cursor: str | None = None, *, sort: str | None = None
+    ) -> Page[Skill]:
         self._ensure_open()
         if not 1 <= limit <= 200:
             raise ValueError("skill page limit must be between 1 and 200")
+        if sort == "name":
+            page = name_id_page(((s.id, s.name) for s in self._skills.values()), limit, cursor)
+            return Page(tuple(self._skills[id_] for id_ in page.items), page.cursor)
         after = cursor if cursor is not None else ""
         ids = sorted(skill_id for skill_id in self._skills if skill_id > after)
         return Page(
@@ -478,11 +501,27 @@ class InMemorySessionStore:
         return self._require_agent(agent_id)
 
     async def list_agents(
-        self, limit: int = 50, cursor: str | None = None, *, workspace_id: str | None = None
+        self,
+        limit: int = 50,
+        cursor: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        sort: str | None = None,
     ) -> Page[Agent]:
         self._ensure_open()
         if not 1 <= limit <= 200:
             raise ValueError("agent page limit must be between 1 and 200")
+        if sort == "name":
+            page = name_id_page(
+                (
+                    (a.id, a.name)
+                    for a in self._agents.values()
+                    if a.is_eligible_in_workspace(workspace_id)
+                ),
+                limit,
+                cursor,
+            )
+            return Page(tuple(self._require_agent(id_) for id_ in page.items), page.cursor)
         after = cursor if cursor is not None else ""
         ids = sorted(
             agent.id
@@ -559,11 +598,27 @@ class InMemorySessionStore:
         return self._require_role(role_id)
 
     async def list_roles(
-        self, limit: int, cursor: str | None, *, include_archived: bool = False
+        self,
+        limit: int,
+        cursor: str | None,
+        *,
+        include_archived: bool = False,
+        sort: str | None = None,
     ) -> Page[AgentRole]:
         self._ensure_open()
         if not 1 <= limit <= 200:
             raise ValueError("Role page limit must be between 1 and 200")
+        if sort == "name":
+            page = name_id_page(
+                (
+                    (r.id, r.name)
+                    for r in self._roles.values()
+                    if include_archived or not r.archived
+                ),
+                limit,
+                cursor,
+            )
+            return Page(tuple(self._roles[id_] for id_ in page.items), page.cursor)
         ids = sorted(
             role.id
             for role in self._roles.values()
@@ -607,11 +662,26 @@ class InMemorySessionStore:
         )
 
     async def list_role_agents(
-        self, role_id: RoleId, limit: int, cursor: str | None
+        self, role_id: RoleId, limit: int, cursor: str | None, *, sort: str | None = None
     ) -> Page[AgentRoleReference]:
         self._require_role(role_id)
         if not 1 <= limit <= 200:
             raise ValueError("Reference page limit must be between 1 and 200")
+        if sort == "name":
+            page = name_id_page(
+                (
+                    (a.id, a.name)
+                    for a in self._agents.values()
+                    if a.role_settings is not None and a.role_settings.role_id == role_id
+                ),
+                limit,
+                cursor,
+            )
+            agents = (self._agents[id_] for id_ in page.items)
+            return Page(
+                tuple(AgentRoleReference(a.id, a.name, a.workspace_id, a.archived) for a in agents),
+                page.cursor,
+            )
         matching = sorted(
             (
                 agent

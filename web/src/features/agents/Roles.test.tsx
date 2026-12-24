@@ -178,14 +178,14 @@ it("hides archived roles until requested and restores selected archived roles", 
     Promise.resolve({
       data: {
         items: options.params.query.include_archived
-          ? [role, { ...role, id: "r2", name: "Old", archived: true }]
+          ? [role, { ...role, id: "r2", name: "Apple", archived: true }]
           : [role],
         next_cursor: null,
       },
     }),
   );
   mocks.post.mockResolvedValue({
-    data: { ...role, id: "r2", name: "Old", archived: false },
+    data: { ...role, id: "r2", name: "Apple", archived: false },
   });
   render(
     <QueryClientProvider
@@ -197,10 +197,15 @@ it("hides archived roles until requested and restores selected archived roles", 
     </QueryClientProvider>,
   );
   expect(await screen.findByText("Developer")).toBeTruthy();
-  expect(screen.queryByText("Old · Archived")).toBeNull();
+  expect(screen.queryByText("Apple · Archived")).toBeNull();
   fireEvent.click(screen.getByLabelText("Show archived"));
-  expect(await screen.findByText("Old · Archived")).toBeTruthy();
-  fireEvent.click(screen.getByRole("link", { name: "Old · Archived" }));
+  expect(await screen.findByText("Apple · Archived")).toBeTruthy();
+  expect(
+    within(screen.getByRole("list", { name: "Roles" }))
+      .getAllByRole("link")
+      .map((link) => link.textContent),
+  ).toEqual(["Apple · Archived", "Developer"]);
+  fireEvent.click(screen.getByRole("link", { name: "Apple · Archived" }));
   fireEvent.click(screen.getByRole("button", { name: "Restore role" }));
   await waitFor(() =>
     expect(mocks.post).toHaveBeenCalledWith(

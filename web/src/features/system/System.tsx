@@ -5,6 +5,7 @@ import { Page } from "../../app/Page";
 import { pushRoute, resolveRoute, routeHref } from "../../app/routes";
 import { Tooltip, TooltipProvider } from "../../components/overlays";
 import { EmptyState, IconButton, KeyValueList } from "../../components/ui";
+import { orderCatalog } from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { IntegrationsEditor } from "../integrations/Integrations";
@@ -423,7 +424,7 @@ export function System({
                   <EmptyState title={ui.noSessions} headingLevel={3} />
                 )}
                 <ul className="system-backends">
-                  {backends.map((backend) => (
+                  {orderCatalog(backends).map((backend) => (
                     <BackendRow
                       key={backend.id}
                       connection={connection}

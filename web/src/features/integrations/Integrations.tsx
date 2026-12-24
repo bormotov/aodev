@@ -12,6 +12,7 @@ import {
   type Status,
   StatusDot,
 } from "../../components/ui";
+import { orderCatalog } from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { useRelationshipAgents } from "../settings/useRelationshipCollections";
@@ -384,7 +385,9 @@ function IntegrationList({
           <p className="muted">{ui.integrationsFilterEmpty}</p>
         ) : (
           <ul className="backend-list" aria-label={heading}>
-            {visible.map((entry) => row(entry, mcp))}
+            {orderCatalog<Integration | McpIntegration>(visible).map((entry) =>
+              row(entry, mcp),
+            )}
           </ul>
         )}
       </section>
@@ -453,7 +456,7 @@ function IntegrationList({
         <p className="muted">{ui.integrationsFilterEmpty}</p>
       ) : (
         <ul className="backend-list" aria-label={ui.integrationsListHeading}>
-          {nativeVisible.map((entry) => row(entry, false))}
+          {orderCatalog(nativeVisible).map((entry) => row(entry, false))}
         </ul>
       )}
     </div>

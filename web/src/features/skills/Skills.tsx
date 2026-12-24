@@ -13,6 +13,7 @@ import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, ReviewDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState, RelationshipList } from "../../components/ui";
+import { catalogSort, orderCatalog } from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import {
@@ -22,11 +23,6 @@ import {
 import { BackendsLayout } from "../system/BackendsLayout";
 import type { Skill } from "./useSkills";
 import { useDiskSkills, useProjectSkillCatalog, useSkills } from "./useSkills";
-
-const skillNameCollator = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-});
 
 type SkillInstallTarget = components["schemas"]["SkillInstallTarget"];
 type SkillInstallPreview = components["schemas"]["SkillInstallPreview"];
@@ -48,7 +44,8 @@ export function Skills({
     [connection, onUnauthorized],
   );
   const cache = useQueryClient();
-  const catalogue = useSkills(api, connection.baseUrl);
+  const sort = catalogSort(connection.capabilities);
+  const catalogue = useSkills(api, connection.baseUrl, [], true, sort);
   const diskSupported = connection.capabilities.includes("disk-skills");
   const builtInSupported = connection.capabilities.includes("built-in-skills");
   const diskCatalogue = useDiskSkills(
@@ -56,6 +53,8 @@ export function Skills({
     connection.baseUrl,
     diskSupported,
     builtInSupported,
+    sort,
+    connection.active_workspace_id ?? null,
   );
   const projectCatalogue = useProjectSkillCatalog(api, connection);
   const skillRefsSupported =
@@ -185,6 +184,9 @@ export function Skills({
       queryKey: ["disk-skills", connection.baseUrl],
     });
     void cache.invalidateQueries({ queryKey: ["agents", connection.baseUrl] });
+    void cache.invalidateQueries({
+      queryKey: ["skill-catalog", connection.baseUrl],
+    });
   }
 
   async function openInstaller() {
@@ -396,15 +398,11 @@ export function Skills({
               return groups
                 .filter((group) => group.supported)
                 .map((group) => {
-                  const visible = [...group.entries]
-                    .sort(
-                      (a, b) =>
-                        skillNameCollator.compare(a.name, b.name) ||
-                        a.id.localeCompare(b.id),
-                    )
-                    .filter((entry) =>
+                  const visible = orderCatalog(
+                    group.entries.filter((entry) =>
                       entry.name.toLocaleLowerCase().includes(needle),
-                    );
+                    ),
+                  );
                   return (
                     <section
                       className="skill-nav-group"
@@ -664,9 +662,7 @@ export function Skills({
                   catalog: "managed",
                   key: saved.id,
                 });
-                void cache.invalidateQueries({
-                  queryKey: ["skills", connection.baseUrl],
-                });
+                invalidateSkillViews();
               }}
               onProblem={(value) => {
                 setProblem(value);
@@ -936,9 +932,7 @@ export function Skills({
               setDeleteSucceeded(true);
               replaceRoute({ name: "skills" });
               createButton.current?.focus();
-              void cache.invalidateQueries({
-                queryKey: ["skills", connection.baseUrl],
-              });
+              invalidateSkillViews();
             })
             .catch((e: unknown) => {
               setError(e instanceof Error ? e.message : ui.skillDeleteError);

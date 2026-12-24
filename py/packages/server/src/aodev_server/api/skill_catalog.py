@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from aodev_core.domain import Project, Skill
+from aodev_core.catalog_order import name_page
+from aodev_core.domain import Project, Skill, SkillMetadata
 from aodev_core.skill_refs import SkillRef, built_in_skill_path, managed_skill_paths
 
 from aodev_server.api.models.skill_catalog_page import SkillCatalogEntry, SkillCatalogPage
@@ -85,11 +86,12 @@ def _disk_entry(
 
 
 def catalog_page(
-    managed: tuple[Skill, ...],
+    managed: tuple[Skill | SkillMetadata, ...],
     disk: list[SkillCatalogEntry],
     *,
     limit: int,
     cursor: str | None,
+    sort: str | None = None,
 ) -> SkillCatalogPage:
     paths = managed_skill_paths(managed)
     entries = [
@@ -111,6 +113,16 @@ def catalog_page(
         stable_skill_id("cursor", entry.origin.value, entry.scope_id, entry.id): entry
         for entry in entries
     }
+    if sort == "name":
+        page = name_page(
+            keyed.items(),
+            limit,
+            cursor,
+            identity=lambda item: item[0],
+            name=lambda item: item[1].name,
+            tie_id=lambda item: item[1].id,
+        )
+        return SkillCatalogPage(items=[entry for _, entry in page.items], next_cursor=page.cursor)
     keys = sorted(key for key in keyed if cursor is None or key > cursor)
     return SkillCatalogPage(
         items=[keyed[key] for key in keys[:limit]],

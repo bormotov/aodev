@@ -26,6 +26,7 @@ from typing import Any
 
 from aodev_core.agent_roles import AgentRoleSettings, AgentSettingValues
 from aodev_core.authors import local_human_author
+from aodev_core.catalog_order import CatalogCursorNotFound, name_page
 from aodev_core.change_plans import ChangePlanStatus
 from aodev_core.command_history import (
     BoardSessionEvent,
@@ -1080,6 +1081,7 @@ def create_app(
             "backends",
             "system-inventory",
             "tool-call-labels",
+            "catalog-name-sort",
         ]
         if agents_supported:
             capabilities.extend(("agents", "agent-scope", "memory-permissions-v2"))
@@ -1920,7 +1922,7 @@ def create_app(
     async def _managed_skill_json(skills: tuple[Skill, ...]) -> list[dict[str, object]]:
         if not skills:
             return []
-        catalog = {skill.id: skill for skill in await store.list_skills()}
+        catalog = {skill.id: skill for skill in await store.list_skill_metadata()}
         catalog.update((skill.id, skill) for skill in skills)
         paths = managed_skill_paths(tuple(catalog.values()))
         results = []
@@ -2213,18 +2215,29 @@ def create_app(
         )
 
     async def list_skills(request: Request) -> Response:
+        sort = request.query_params.get("sort")
+        if sort not in (None, "name"):
+            return _agent_validation_problem(request, "Unsupported catalog sort", ["sort"])
         try:
             limit = int(request.query_params.get("limit", "50"))
         except ValueError:
             return _agent_validation_problem(request, "limit must be an integer", ["limit"])
         if not 1 <= limit <= 200:
             return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
-        page = await store.list_skills_page(limit=limit, cursor=request.query_params.get("cursor"))
+        try:
+            page = await store.list_skills_page(
+                limit=limit, cursor=request.query_params.get("cursor"), sort=sort
+            )
+        except CatalogCursorNotFound as exc:
+            return _agent_validation_problem(request, str(exc), ["cursor"])
         return _json_response(
             request, {"items": await _managed_skill_json(page.items), "next_cursor": page.cursor}
         )
 
     async def list_disk_skills(request: Request) -> Response:
+        sort = request.query_params.get("sort")
+        if sort not in (None, "name"):
+            return _agent_validation_problem(request, "Unsupported catalog sort", ["sort"])
         include_value = request.query_params.get("include_built_in", "false")
         if include_value not in {"true", "false"}:
             return _agent_validation_problem(
@@ -2242,6 +2255,22 @@ def create_app(
             (item for item in disk_skills_catalog if include_built_in or item.origin != "built-in"),
             key=lambda item: item.id,
         )
+        if sort == "name":
+            try:
+                sorted_page = name_page(
+                    ordered,
+                    limit,
+                    cursor,
+                    identity=lambda item: item.id,
+                    name=lambda item: item.name,
+                )
+            except CatalogCursorNotFound as exc:
+                return _agent_validation_problem(request, str(exc), ["cursor"])
+            items = [
+                DiskSkillDto(**asdict(item)).model_dump(mode="json", exclude_none=True)
+                for item in sorted_page.items
+            ]
+            return _json_response(request, {"items": items, "next_cursor": sorted_page.cursor})
         remaining = [item for item in ordered if cursor is None or item.id > cursor]
         page = remaining[: limit + 1]
         items = [
@@ -2252,6 +2281,9 @@ def create_app(
         return _json_response(request, {"items": items, "next_cursor": next_cursor})
 
     async def list_skill_catalog(request: Request) -> Response:
+        sort = request.query_params.get("sort")
+        if sort not in (None, "name"):
+            return _agent_validation_problem(request, "Unsupported catalog sort", ["sort"])
         assert active_workspace_id is not None and project_workspace_root is not None
         try:
             limit = int(request.query_params.get("limit", "50"))
@@ -2303,7 +2335,16 @@ def create_app(
             projects,
             built_in_roots=built_in_skill_roots if include_built_in else (),
         )
-        page = catalog_page(await store.list_skills(), disk, limit=limit, cursor=cursor)
+        try:
+            page = catalog_page(
+                await store.list_skill_metadata(),
+                disk,
+                limit=limit,
+                cursor=cursor,
+                sort=sort,
+            )
+        except CatalogCursorNotFound as exc:
+            return _agent_validation_problem(request, str(exc), ["cursor"])
         return _json_response(request, page.model_dump(mode="json", exclude_unset=True))
 
     def _install_problem(
@@ -2816,6 +2857,9 @@ def create_app(
         )
 
     async def list_agents_route(request: Request) -> Response:
+        sort = request.query_params.get("sort")
+        if sort not in (None, "name"):
+            return _agent_validation_problem(request, "Unsupported catalog sort", ["sort"])
         try:
             limit = int(request.query_params.get("limit", 50))
         except ValueError:
@@ -2823,7 +2867,12 @@ def create_app(
         if not 1 <= limit <= 200:
             return _agent_validation_problem(request, "limit must be between 1 and 200", ["limit"])
         cursor = request.query_params.get("cursor")
-        page = await store.list_agents(limit=limit, cursor=cursor, workspace_id=active_workspace_id)
+        try:
+            page = await store.list_agents(
+                limit=limit, cursor=cursor, workspace_id=active_workspace_id, sort=sort
+            )
+        except CatalogCursorNotFound as exc:
+            return _agent_validation_problem(request, str(exc), ["cursor"])
         items = await _agent_json(page.items)
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
@@ -3213,6 +3262,9 @@ def create_app(
         )
 
     async def list_projects_route(request: Request) -> Response:
+        sort = request.query_params.get("sort")
+        if sort not in (None, "name"):
+            return _agent_validation_problem(request, "Unsupported catalog sort", ["sort"])
         if (error := _validate_project_path(request)) is not None:
             return error
         try:
@@ -3224,7 +3276,12 @@ def create_app(
         cursor = request.query_params.get("cursor")
         if cursor is not None and _OPAQUE_ID.fullmatch(cursor) is None:
             return _agent_validation_problem(request, "invalid cursor", ["cursor"])
-        page = await store.list_projects_page(request.path_params["workspace_id"], limit, cursor)
+        try:
+            page = await store.list_projects_page(
+                request.path_params["workspace_id"], limit, cursor, sort=sort
+            )
+        except CatalogCursorNotFound as exc:
+            return _agent_validation_problem(request, str(exc), ["cursor"])
         return _json_response(
             request,
             {

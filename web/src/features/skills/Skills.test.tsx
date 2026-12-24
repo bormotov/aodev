@@ -918,3 +918,51 @@ it("shows a loading state for the disk catalog independently", async () => {
     );
   }
 });
+
+it("refreshes name-ordered pages after a rename and keeps the Skill selected", async () => {
+  connection.capabilities = ["skills", "catalog-name-sort"];
+  const second = { ...row, id: "s2", name: "Tool 2" };
+  let current = row;
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/skills"
+      ? { data: { items: [current, second], next_cursor: null } }
+      : { data: current },
+  );
+  mocks.patch.mockImplementation(async () => {
+    current = { ...row, name: "Apple" };
+    return { data: current };
+  });
+  const { client } = renderSkills();
+  await screen.findByRole("heading", { name: "Edit Skill" });
+  const directory = within(
+    screen.getByRole("region", { name: "Managed Skills" }),
+  );
+  expect(
+    directory.getAllByRole("link").map((link) => link.textContent),
+  ).toEqual([
+    expect.stringContaining("Tool 2"),
+    expect.stringContaining("Writer"),
+  ]);
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Apple" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => {
+    expect(
+      directory.getAllByRole("link").map((link) => link.textContent),
+    ).toEqual([
+      expect.stringContaining("Apple"),
+      expect.stringContaining("Tool 2"),
+    ]);
+  });
+  expect(window.location.hash).toBe("#/skills/managed/s1");
+  expect(client.invalidateQueries).toHaveBeenCalledWith({
+    queryKey: ["skills", "server"],
+  });
+  expect(
+    mocks.get.mock.calls.filter(
+      ([path, options]) =>
+        path === "/skills" && options?.params?.query?.sort === "name",
+    ),
+  ).toHaveLength(2);
+});

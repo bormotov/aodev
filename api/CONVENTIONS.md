@@ -37,6 +37,23 @@ List endpoints support two query parameters:
 Responses have the shape `{ items, next_cursor }` where `next_cursor` is `null`
 on the last page.
 
+Servers advertising `catalog-name-sort` accept optional `sort=name` on every
+supported operation among `listSkills`, `listDiskSkills`, `listSkillCatalog`,
+`listAgents`, `listRoles`, `listRoleAgents` and `listProjects`. Omission
+preserves each operation's existing default order and cursor behavior.
+
+Name order applies to the eligible entries after filtering and before pagination.
+Compare Unicode case-folded names left to right by code point. When both positions
+begin ASCII digits, compare maximal digit runs by numeric value (ignoring leading
+zeros), then consume equal runs together. Break equal-name ties by ascending
+opaque ID. The last page returns a null cursor.
+
+Reuse cursors only with unchanged sort, filters and scope. With unchanged data,
+continuation yields every eligible entry exactly once. A missing cursor anchor in
+a name-ordered query or an unsupported sort value returns HTTP 400 with
+`validation_error`. Restart pagination after changes to names or eligibility;
+concurrent updates have no snapshot guarantee.
+
 ## Evolution
 
 Changes inside `v1` are additive only:

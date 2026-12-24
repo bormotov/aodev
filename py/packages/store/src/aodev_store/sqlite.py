@@ -31,6 +31,7 @@ from aodev_core.authors import (
     local_human_author,
     unknown_author,
 )
+from aodev_core.catalog_order import name_id_page
 from aodev_core.change_plans import (
     ChangePlanApproval,
     ChangePlanDetail,
@@ -78,6 +79,7 @@ from aodev_core.domain import (
     SessionSummary,
     Skill,
     SkillFile,
+    SkillMetadata,
     SkillProvenance,
     SystemMessage,
     TextPart,
@@ -2089,11 +2091,28 @@ class SqliteSessionStore:
             )
         return updated
 
-    async def list_skills_page(self, limit: int = 50, cursor: str | None = None) -> Page[Skill]:
+    async def list_skill_metadata(self) -> tuple[SkillMetadata, ...]:
+        async with self._connect() as conn:
+            result = await conn.execute("SELECT id, name, description FROM skills")
+            return tuple(SkillMetadata(*row) for row in await result.fetchall())
+
+    async def list_skills_page(
+        self, limit: int = 50, cursor: str | None = None, *, sort: str | None = None
+    ) -> Page[Skill]:
         if not 1 <= limit <= 200:
             raise ValueError("skill page limit must be between 1 and 200")
         after = cursor if cursor is not None else ""
         async with self._connect() as conn:
+            if sort == "name":
+                if not conn.in_transaction:
+                    await conn.execute("BEGIN")
+                result = await conn.execute("SELECT id, name FROM skills")
+                page = name_id_page(
+                    ((row["id"], row["name"]) for row in await result.fetchall()), limit, cursor
+                )
+                return Page(
+                    tuple([await self._require_skill(conn, id_) for id_ in page.items]), page.cursor
+                )
             cursor_result = await conn.execute(
                 _SKILL_SELECT + " WHERE s.id > ? ORDER BY s.id LIMIT ?",
                 (after, limit + 1),
@@ -2572,12 +2591,31 @@ class SqliteSessionStore:
             return await self._require_agent(conn, agent_id)
 
     async def list_agents(
-        self, limit: int = 50, cursor: str | None = None, *, workspace_id: str | None = None
+        self,
+        limit: int = 50,
+        cursor: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        sort: str | None = None,
     ) -> Page[Agent]:
         if not 1 <= limit <= 200:
             raise ValueError("agent page limit must be between 1 and 200")
         after = cursor if cursor is not None else ""
         async with self._connect() as conn:
+            if sort == "name":
+                if not conn.in_transaction:
+                    await conn.execute("BEGIN")
+                result = await conn.execute(
+                    "SELECT id, json_extract(config, '$.name') AS name FROM agents "
+                    "WHERE workspace_id IS NULL OR workspace_id = ?",
+                    (workspace_id,),
+                )
+                page = name_id_page(
+                    ((row["id"], row["name"]) for row in await result.fetchall()), limit, cursor
+                )
+                return Page(
+                    tuple([await self._require_agent(conn, id_) for id_ in page.items]), page.cursor
+                )
             result = await conn.execute(
                 _agent_select() + "WHERE id > ? AND (workspace_id IS NULL OR workspace_id = ?) "
                 "ORDER BY id LIMIT ?",
@@ -2738,11 +2776,28 @@ class SqliteSessionStore:
             return await self._require_role(conn, role_id)
 
     async def list_roles(
-        self, limit: int, cursor: str | None, *, include_archived: bool = False
+        self,
+        limit: int,
+        cursor: str | None,
+        *,
+        include_archived: bool = False,
+        sort: str | None = None,
     ) -> Page[AgentRole]:
         if not 1 <= limit <= 200:
             raise ValueError("Role page limit must be between 1 and 200")
         async with self._connect() as conn:
+            if sort == "name":
+                if not conn.in_transaction:
+                    await conn.execute("BEGIN")
+                result = await conn.execute(
+                    "SELECT id, name FROM agent_roles WHERE ? OR archived = 0", (include_archived,)
+                )
+                page = name_id_page(
+                    ((row["id"], row["name"]) for row in await result.fetchall()), limit, cursor
+                )
+                return Page(
+                    tuple([await self._require_role(conn, id_) for id_ in page.items]), page.cursor
+                )
             result = await conn.execute(
                 "SELECT * FROM agent_roles WHERE id > ? AND (? OR archived = 0) "
                 "ORDER BY id LIMIT ?",
@@ -2796,12 +2851,36 @@ class SqliteSessionStore:
             )
 
     async def list_role_agents(
-        self, role_id: RoleId, limit: int, cursor: str | None
+        self, role_id: RoleId, limit: int, cursor: str | None, *, sort: str | None = None
     ) -> Page[AgentRoleReference]:
         if not 1 <= limit <= 200:
             raise ValueError("Reference page limit must be between 1 and 200")
         async with self._connect() as conn:
             await self._require_role(conn, role_id)
+            if sort == "name":
+                if not conn.in_transaction:
+                    await conn.execute("BEGIN")
+                result = await conn.execute(
+                    "SELECT id, json_extract(config, '$.name') AS name, workspace_id, archived "
+                    "FROM agents WHERE role_id = ?",
+                    (role_id,),
+                )
+                rows = {row["id"]: row for row in await result.fetchall()}
+                page = name_id_page(
+                    ((id_, row["name"]) for id_, row in rows.items()), limit, cursor
+                )
+                return Page(
+                    tuple(
+                        AgentRoleReference(
+                            id_,
+                            rows[id_]["name"],
+                            rows[id_]["workspace_id"],
+                            bool(rows[id_]["archived"]),
+                        )
+                        for id_ in page.items
+                    ),
+                    page.cursor,
+                )
             result = await conn.execute(
                 "SELECT id, json_extract(config, '$.name') AS name, workspace_id, archived "
                 "FROM agents WHERE role_id = ? AND id > ? ORDER BY id LIMIT ?",
@@ -3618,12 +3697,35 @@ class SqliteSessionStore:
             return tuple(self._row_to_project(row) for row in await cursor.fetchall())
 
     async def list_projects_page(
-        self, workspace_id: str, limit: int = 50, cursor: str | None = None
+        self,
+        workspace_id: str,
+        limit: int = 50,
+        cursor: str | None = None,
+        *,
+        sort: str | None = None,
     ) -> Page[Project]:
         if not 1 <= limit <= 200:
             raise ValueError("project page limit must be between 1 and 200")
         after = cursor if cursor is not None else ""
         async with self._connect() as conn:
+            if sort == "name":
+                if not conn.in_transaction:
+                    await conn.execute("BEGIN")
+                result = await conn.execute(
+                    "SELECT id, name FROM projects WHERE workspace_id = ?", (workspace_id,)
+                )
+                page = name_id_page(
+                    ((row["id"], row["name"]) for row in await result.fetchall()), limit, cursor
+                )
+                return Page(
+                    tuple(
+                        [
+                            await self._require_project(conn, id_, workspace_id, include_board=True)
+                            for id_ in page.items
+                        ]
+                    ),
+                    page.cursor,
+                )
             select = await self._project_select(conn, include_board=True)
             result = await conn.execute(
                 select + "WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?",

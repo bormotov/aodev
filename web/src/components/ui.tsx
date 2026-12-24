@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useId,
 } from "react";
+import { orderByName } from "../lib/catalogOrdering";
 import { text as ui } from "../strings";
 
 /**
@@ -128,9 +129,11 @@ export type RelationshipRow = {
 export function RelationshipList({
   heading,
   rows,
+  sortByName = true,
 }: {
   heading: string;
   rows: readonly RelationshipRow[];
+  sortByName?: boolean;
 }) {
   const headingId = useId();
   if (!rows.length) return null;
@@ -139,7 +142,14 @@ export function RelationshipList({
       <h3 id={headingId}>{ui.relationshipHeading(heading, rows.length)}</h3>
       {/* biome-ignore lint/a11y/noRedundantRoles lint/a11y/useSemanticElements: Keep list semantics in Safari when CSS hides the markers. */}
       <ul role="list">
-        {rows.map(({ id, label, status }) => (
+        {(sortByName
+          ? orderByName(
+              rows,
+              (row) => row.id,
+              (row) => row.label,
+            )
+          : rows
+        ).map(({ id, label, status }) => (
           <li key={id}>
             {status && (
               <StatusDot

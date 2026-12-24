@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import { Page } from "../../app/Page";
 import { ProblemNotice } from "../../components/ProblemNotice";
+import { catalogSort, orderCatalog } from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { projectWorkspaceId, useProjects } from "../projects/useProjects";
@@ -107,11 +108,23 @@ export function NewChat({
       setProjectSelection(null);
   }, [projectId, projectList.projects, projectList.query]);
   const agents = useInfiniteQuery({
-    queryKey: ["agents", connection.baseUrl, workspaceId],
+    queryKey: [
+      "agents",
+      connection.baseUrl,
+      workspaceId,
+      ...(catalogSort(connection.capabilities) ? [{ sort: "name" }] : []),
+    ],
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const result = await api.GET("/agents", {
-        params: { query: pageParam ? { cursor: pageParam } : {} },
+        params: {
+          query: {
+            ...(catalogSort(connection.capabilities)
+              ? { sort: "name" as const }
+              : {}),
+            ...(pageParam ? { cursor: pageParam } : {}),
+          },
+        },
       });
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
@@ -132,7 +145,12 @@ export function NewChat({
   const inheritedRoleId = selectedAgent?.settings?.role_id ?? "";
   const inheritedRoleName = selectedAgent?.settings?.role_name ?? "";
   const roles = useInfiniteQuery({
-    queryKey: ["roles", connection.baseUrl, "session-roles"],
+    queryKey: [
+      "roles",
+      connection.baseUrl,
+      "session-roles",
+      ...(catalogSort(connection.capabilities) ? [{ sort: "name" }] : []),
+    ],
     enabled: sessionRolesSupported,
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
@@ -140,6 +158,9 @@ export function NewChat({
         params: {
           query: {
             limit: 100,
+            ...(catalogSort(connection.capabilities)
+              ? { sort: "name" as const }
+              : {}),
             ...(pageParam ? { cursor: pageParam } : {}),
           },
         },
@@ -294,7 +315,7 @@ export function NewChat({
             required
           >
             <option value="">{ui.selectAgent}</option>
-            {active.map((agent) => (
+            {orderCatalog(active).map((agent) => (
               <option key={agent.id} value={agent.id}>
                 {agent.name}
               </option>
@@ -365,7 +386,7 @@ export function NewChat({
             {roles.isSuccess && availableRoles.length === 0 && (
               <p>{ui.noAvailableRoles}</p>
             )}
-            {availableRoles.map((role) => (
+            {orderCatalog(availableRoles).map((role) => (
               <label key={role.id}>
                 <input
                   type="checkbox"

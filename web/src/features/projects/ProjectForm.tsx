@@ -111,6 +111,7 @@ export function ProjectForm({
           ) : (
             <RelationshipList
               heading={ui.projectSessions}
+              sortByName={false}
               rows={(sessions.data ?? []).map((session) => ({
                 id: session.id,
                 label: session.title || ui.untitled,

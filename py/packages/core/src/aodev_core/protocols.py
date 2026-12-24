@@ -35,6 +35,7 @@ from aodev_core.domain import (
     Session,
     SessionSummary,
     Skill,
+    SkillMetadata,
     ToolCall,
     ToolMessage,
     ToolResult,
@@ -151,7 +152,11 @@ class ManagedSkillStore(SkillStore, Protocol):
         """Apply a merge patch to current values while enforcing managed name rules."""
         ...
 
-    async def list_skills_page(self, limit: int = 50, cursor: str | None = None) -> Page[Skill]: ...
+    async def list_skill_metadata(self) -> tuple[SkillMetadata, ...]: ...
+
+    async def list_skills_page(
+        self, limit: int = 50, cursor: str | None = None, *, sort: str | None = None
+    ) -> Page[Skill]: ...
 
 
 ResolveSkillAttachments = Callable[[Agent, tuple[Skill, ...]], Agent]
@@ -172,7 +177,12 @@ class AgentStore(Protocol):
     async def get_agent(self, agent_id: str) -> Agent: ...
 
     async def list_agents(
-        self, limit: int = 50, cursor: str | None = None, *, workspace_id: str | None = None
+        self,
+        limit: int = 50,
+        cursor: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        sort: str | None = None,
     ) -> Page[Agent]:
         """Page through eligible active and archived agents in ascending ID order.
 
@@ -239,7 +249,12 @@ class AgentRoleStore(Protocol):
     async def get_role(self, role_id: RoleId) -> AgentRole: ...
 
     async def list_roles(
-        self, limit: int, cursor: str | None, *, include_archived: bool = False
+        self,
+        limit: int,
+        cursor: str | None,
+        *,
+        include_archived: bool = False,
+        sort: str | None = None,
     ) -> Page[AgentRole]: ...
 
     async def patch_role(
@@ -253,7 +268,7 @@ class AgentRoleStore(Protocol):
     async def restore_role(self, role_id: RoleId, name: str | None = None) -> AgentRole: ...
 
     async def list_role_agents(
-        self, role_id: RoleId, limit: int, cursor: str | None
+        self, role_id: RoleId, limit: int, cursor: str | None, *, sort: str | None = None
     ) -> Page[AgentRoleReference]: ...
 
 
@@ -370,7 +385,12 @@ class ProjectManagementStore(ProjectStore, Protocol):
     async def get_project(self, project_id: str, *, workspace_id: str | None = None) -> Project: ...
 
     async def list_projects_page(
-        self, workspace_id: str, limit: int = 50, cursor: str | None = None
+        self,
+        workspace_id: str,
+        limit: int = 50,
+        cursor: str | None = None,
+        *,
+        sort: str | None = None,
     ) -> Page[Project]: ...
 
     async def patch_project(

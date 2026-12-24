@@ -4457,8 +4457,8 @@ export interface components {
             server_version?: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
+            /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -5044,6 +5044,8 @@ export interface components {
         limit: number;
         /** @description Opaque cursor for the next page. */
         cursor: string;
+        /** @description Requires catalog-name-sort. Name ordering after filtering and before pagination; omission preserves the operation default. */
+        catalogSort: "name";
         /** @description Filter sessions by agent id. */
         agentId: string;
         /** @description Opaque cursor returned by a previous session page. */
@@ -5431,6 +5433,8 @@ export interface operations {
     listDiskSkills: {
         parameters: {
             query?: {
+                /** @description Requires catalog-name-sort. Name ordering after filtering and before pagination; omission preserves the operation default. */
+                sort?: components["parameters"]["catalogSort"];
                 limit?: number;
                 cursor?: string;
                 /** @description Includes built-in Skill definitions before pagination. Requires built-in-skills. */
@@ -5474,6 +5478,8 @@ export interface operations {
     listSkills: {
         parameters: {
             query?: {
+                /** @description Requires catalog-name-sort. Name ordering after filtering and before pagination; omission preserves the operation default. */
+                sort?: components["parameters"]["catalogSort"];
                 limit?: number;
                 cursor?: string;
             };
@@ -5771,6 +5777,8 @@ export interface operations {
     listSkillCatalog: {
         parameters: {
             query?: {
+                /** @description Requires catalog-name-sort. Name ordering after filtering and before pagination; omission preserves the operation default. */
+                sort?: components["parameters"]["catalogSort"];
                 /** @description Maximum number of items to return (1-200, default 50). */
                 limit?: components["parameters"]["limit"];
                 /** @description Opaque cursor for the next page. */
@@ -7463,6 +7471,8 @@ export interface operations {
     listRoles: {
         parameters: {
             query?: {
+                /** @description Requires catalog-name-sort. Name ordering after filtering and before pagination; omission preserves the operation default. */
+                sort?: components["parameters"]["catalogSort"];
                 /** @description Maximum number of items to return (1-200, default 50). */
                 limit?: components["parameters"]["limit"];
                 /** @description Opaque cursor for the next page. */
@@ -7679,6 +7689,8 @@ export interface operations {
     listRoleAgents: {
         parameters: {
             query?: {
+                /** @description Requires catalog-name-sort. Name ordering after filtering and before pagination; omission preserves the operation default. */
+                sort?: components["parameters"]["catalogSort"];
                 /** @description Maximum number of items to return (1-200, default 50). */
                 limit?: components["parameters"]["limit"];
                 /** @description Opaque cursor for the next page. */
@@ -7917,6 +7929,8 @@ export interface operations {
     listAgents: {
         parameters: {
             query?: {
+                /** @description Requires catalog-name-sort. Name ordering after filtering and before pagination; omission preserves the operation default. */
+                sort?: components["parameters"]["catalogSort"];
                 /** @description Maximum number of items to return (1-200, default 50). */
                 limit?: components["parameters"]["limit"];
                 /** @description Opaque cursor for the next page. */
@@ -8147,6 +8161,8 @@ export interface operations {
     listProjects: {
         parameters: {
             query?: {
+                /** @description Requires catalog-name-sort. Name ordering after filtering and before pagination; omission preserves the operation default. */
+                sort?: components["parameters"]["catalogSort"];
                 /** @description Maximum number of items to return (1-200, default 50). */
                 limit?: components["parameters"]["limit"];
                 /** @description Opaque cursor for the next page. */

@@ -1,6 +1,7 @@
 import { skipToken, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import { catalogSort, orderCatalog } from "../../lib/catalogOrdering";
 import type { ConnectionInfo } from "../connection/Connection";
 
 export type Project = components["schemas"]["Project"];
@@ -26,8 +27,17 @@ export function supportsOpenSpec(connection: ConnectionInfo): boolean {
   );
 }
 
-export function projectListKey(baseUrl: string, workspaceId: string | null) {
-  return ["projects", baseUrl, workspaceId] as const;
+export function projectListKey(
+  baseUrl: string,
+  workspaceId: string | null,
+  sort?: "name",
+) {
+  return [
+    "projects",
+    baseUrl,
+    workspaceId,
+    ...(sort ? [{ sort: "name" }] : []),
+  ] as const;
 }
 
 export function projectDetailKey(
@@ -38,17 +48,25 @@ export function projectDetailKey(
   return [...projectListKey(baseUrl, workspaceId), projectId] as const;
 }
 
-export function useProjects(api: Api, connection: ConnectionInfo) {
+export function useProjects(
+  api: Api,
+  connection: ConnectionInfo,
+  directory = true,
+) {
   const workspaceId = projectWorkspaceId(connection);
+  const sort = directory ? catalogSort(connection.capabilities) : undefined;
   const query = useInfiniteQuery({
-    queryKey: projectListKey(connection.baseUrl, workspaceId),
+    queryKey: projectListKey(connection.baseUrl, workspaceId, sort),
     initialPageParam: "",
     queryFn: workspaceId
       ? async ({ pageParam, signal }) => {
           const result = await api.GET("/workspaces/{workspace_id}/projects", {
             params: {
               path: { workspace_id: workspaceId },
-              query: pageParam ? { cursor: pageParam } : {},
+              query: {
+                ...(sort ? { sort } : {}),
+                ...(pageParam ? { cursor: pageParam } : {}),
+              },
             },
             signal,
           });
@@ -67,7 +85,7 @@ export function useProjects(api: Api, connection: ConnectionInfo) {
       ]),
     ).values(),
   );
-  return { query, projects };
+  return { query, projects: directory ? orderCatalog(projects) : projects };
 }
 
 export function useProject(

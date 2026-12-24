@@ -110,7 +110,7 @@ export function Sessions({
     };
   }, []);
   const workspaceId = projectWorkspaceId(connection);
-  const projectChoices = useProjects(api, connection);
+  const projectChoices = useProjects(api, connection, false);
   useEffect(() => {
     const query = projectChoices.query;
     if (query.hasNextPage && !query.isFetchingNextPage && !query.isError)

@@ -236,10 +236,11 @@ it("renders backends as list rows with a readiness check", async () => {
   const rows = await screen.findAllByRole("listitem");
   expect(rows).toHaveLength(2);
   expect(rows[0].className).toContain("backend-row");
-  expect(rows[0].textContent).toContain("stub-1");
+  expect(rows[0].textContent).toContain("ollama");
+  expect(rows[1].textContent).toContain("stub-1");
 
   // Run the readiness check from the row and show status plus detail.
-  fireEvent.click(screen.getAllByRole("button", { name: "Check" })[0]);
+  fireEvent.click(within(rows[1]).getByRole("button", { name: "Check" }));
   const readiness = await screen.findByText("Ready");
   expect(
     readiness

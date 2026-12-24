@@ -172,6 +172,20 @@ def test_catalog_live_scopes_selectors_and_pages(tmp_path: Path) -> None:
             params["cursor"] = page["next_cursor"]
         assert paged == entries and page["next_cursor"] is None
 
+        params = {"limit": "1", "sort": "name"}
+        paged = []
+        for _ in entries:
+            page = checked(client.get(CATALOG, params=params), 200, "skill_catalog_page")
+            paged.extend(page["items"])
+            if page["next_cursor"] is None:
+                break
+            params["cursor"] = page["next_cursor"]
+        assert paged == sorted(entries, key=lambda entry: entry["id"])
+        assert page["next_cursor"] is None
+        assert {
+            entry["skill_ref"] for entry in catalog(client, sort="name", project_id="first")
+        } == {"/Review", "/local/Review", "/local/first/Review"}
+
         path = "/v1/workspaces/local/projects/first"
         checked(
             client.patch(path, headers=MERGE, json={"name": "Moved", "directory": "second"}),
@@ -245,7 +259,8 @@ def test_agent_writes_accept_live_catalog_references(tmp_path: Path) -> None:
             "project",
         )
         selected = {
-            item["origin"]: item["skill_ref"] for item in catalog(client, project_id=project["id"])
+            item["origin"]: item["skill_ref"]
+            for item in catalog(client, project_id=project["id"], sort="name")
         }
         agent_payload = {
             "name": "Created from catalog",

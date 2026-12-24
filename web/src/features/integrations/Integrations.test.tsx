@@ -501,3 +501,45 @@ it("isolates a late save result when the selection changes", async () => {
     (tavilyForm.getByLabelText("Endpoint") as HTMLInputElement).value,
   ).toBe("https://api.tavily.com");
 });
+
+it("orders native and MCP connections inside their existing groups", async () => {
+  const available = {
+    ...connection,
+    capabilities: ["integrations", "mcp-integrations"],
+  };
+  const names = ["Tool 10", "apple", "Tool 2"];
+  mocks.get.mockImplementation(async (path: string) => ({
+    data:
+      path === "/integrations"
+        ? names.map((name, index) => ({
+            ...entry,
+            id: `native-${index}`,
+            name,
+          }))
+        : path === "/mcp-integrations"
+          ? names.map((name, index) => ({
+              id: `mcp-${index}`,
+              name,
+              status: "ready",
+            }))
+          : { items: [], next_cursor: null },
+  }));
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <IntegrationsEditor
+        connection={available}
+        onUnauthorized={() => {}}
+        onSelect={() => {}}
+        selectedId={undefined}
+      />
+    </QueryClientProvider>,
+  );
+  for (const group of ["Native", "MCP"]) {
+    const list = await screen.findByRole("list", { name: group });
+    expect(
+      [...list.querySelectorAll(".backend-list-name")].map(
+        (item) => item.textContent,
+      ),
+    ).toEqual(["apple", "Tool 2", "Tool 10"]);
+  }
+});

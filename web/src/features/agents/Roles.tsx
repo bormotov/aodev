@@ -6,6 +6,11 @@ import { Page } from "../../app/Page";
 import { pushRoute, replaceRoute, routeHref } from "../../app/routes";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState, Switch } from "../../components/ui";
+import {
+  catalogSort,
+  orderByName,
+  orderCatalog,
+} from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { BackendsLayout, CatalogListItem } from "../system/BackendsLayout";
@@ -233,7 +238,14 @@ export function AgentLayeredSettings({
               <span>{settings.role_name ?? ui.noRole}</span>
               <span>{ui.agentValue}</span>
             </div>
-            {keys.map((key) => (
+            {(group === "tools"
+              ? keys
+              : orderByName(
+                  keys,
+                  (key) => key,
+                  (key) => settingLabel(group, key, integrationNames),
+                )
+            ).map((key) => (
               <div className="layered-setting" key={key}>
                 <span>
                   {settingLabel(group, key, integrationNames)}
@@ -441,13 +453,21 @@ export function Roles({
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [busy, setBusy] = useState(false);
   const roles = useInfiniteQuery({
-    queryKey: ["roles", connection.baseUrl, showArchived],
+    queryKey: [
+      "roles",
+      connection.baseUrl,
+      showArchived,
+      ...(catalogSort(connection.capabilities) ? [{ sort: "name" }] : []),
+    ],
     queryFn: async ({ pageParam, signal }) => {
       const result = await api.GET("/roles", {
         params: {
           query: {
             limit: 100,
             include_archived: showArchived,
+            ...(catalogSort(connection.capabilities)
+              ? { sort: "name" as const }
+              : {}),
             ...(pageParam ? { cursor: pageParam } : {}),
           },
         },
@@ -679,7 +699,13 @@ export function Roles({
         const page = await api.GET("/roles/{role_id}/agents", {
           params: {
             path: { role_id: role.id },
-            query: cursor ? { cursor, limit: 100 } : { limit: 100 },
+            query: {
+              limit: 100,
+              ...(catalogSort(connection.capabilities)
+                ? { sort: "name" as const }
+                : {}),
+              ...(cursor ? { cursor } : {}),
+            },
           },
         });
         if (!page.data) throw new ApiError(page.response.status, page.error);
@@ -745,7 +771,7 @@ export function Roles({
               <p role="alert">{ui.rolesLoadError}</p>
             ) : visibleItems.length ? (
               <ul className="backend-list" aria-label={ui.roles}>
-                {visibleItems.map((role) => (
+                {orderCatalog(visibleItems).map((role) => (
                   <CatalogListItem
                     key={role.id}
                     href={routeHref({ name: "roles", roleId: role.id })}
@@ -843,7 +869,7 @@ export function Roles({
               </Button>
               {references.length ? (
                 <ul>
-                  {references.map((agent) => (
+                  {orderCatalog(references).map((agent) => (
                     <li key={agent.id}>
                       <a href={`#/agents/${encodeURIComponent(agent.id)}`}>
                         {agent.name}
@@ -920,7 +946,14 @@ export function Roles({
                         {ui.resetGroup}
                       </Button>
                     </div>
-                    {keys.map((key) => (
+                    {(group === "tools"
+                      ? keys
+                      : orderByName(
+                          keys,
+                          (key) => key,
+                          (key) => settingLabel(group, key, integrationNames),
+                        )
+                    ).map((key) => (
                       <div className="role-layer-row" key={key}>
                         <span>
                           {settingLabel(group, key, integrationNames)}

@@ -1,6 +1,7 @@
 import { skipToken, useInfiniteQuery, useQueries } from "@tanstack/react-query";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import { catalogSort } from "../../lib/catalogOrdering";
 import type { ConnectionInfo } from "../connection/Connection";
 
 export type Skill = components["schemas"]["Skill"];
@@ -14,14 +15,20 @@ export function useSkills(
   baseUrl: string,
   selectedIds: string[] = [],
   enabled = true,
+  sort?: "name",
 ) {
   const pages = useInfiniteQuery({
-    queryKey: ["skills", baseUrl],
+    queryKey: ["skills", baseUrl, ...(sort ? [{ sort: "name" }] : [])],
     enabled,
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const result = await api.GET("/skills", {
-        params: { query: pageParam ? { cursor: pageParam } : {} },
+        params: {
+          query: {
+            ...(sort ? { sort } : {}),
+            ...(pageParam ? { cursor: pageParam } : {}),
+          },
+        },
       });
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
@@ -73,9 +80,17 @@ export function useDiskSkills(
   baseUrl: string,
   enabled = true,
   includeBuiltIn = false,
+  sort?: "name",
+  workspaceId: string | null = null,
 ) {
   const query = useInfiniteQuery({
-    queryKey: ["disk-skills", baseUrl, includeBuiltIn],
+    queryKey: [
+      "disk-skills",
+      baseUrl,
+      workspaceId,
+      includeBuiltIn,
+      ...(sort ? [{ sort: "name" }] : []),
+    ],
     enabled,
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
@@ -83,6 +98,7 @@ export function useDiskSkills(
         params: {
           query: {
             limit: 50,
+            ...(sort ? { sort } : {}),
             ...(includeBuiltIn ? { include_built_in: true } : {}),
             ...(pageParam ? { cursor: pageParam } : {}),
           },
@@ -110,6 +126,7 @@ export function useProjectSkillCatalog(
   api: Api,
   connection: ConnectionInfo,
   enabled = true,
+  sort: "name" | null | undefined = catalogSort(connection.capabilities),
 ) {
   const workspaceId = connection.active_workspace_id ?? null;
   const supported =
@@ -117,13 +134,22 @@ export function useProjectSkillCatalog(
     workspaceId !== null &&
     connection.capabilities.includes("project-skill-catalog");
   const query = useInfiniteQuery({
-    queryKey: ["skill-catalog", connection.baseUrl, workspaceId],
+    queryKey: [
+      "skill-catalog",
+      connection.baseUrl,
+      workspaceId,
+      ...(sort ? [{ sort: "name" }] : []),
+    ],
     initialPageParam: "",
     queryFn: supported
       ? async ({ pageParam, signal }) => {
           const result = await api.GET("/skill-catalog", {
             params: {
-              query: { limit: 50, ...(pageParam ? { cursor: pageParam } : {}) },
+              query: {
+                limit: 50,
+                ...(sort ? { sort } : {}),
+                ...(pageParam ? { cursor: pageParam } : {}),
+              },
             },
             signal,
           });

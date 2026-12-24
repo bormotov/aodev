@@ -2293,6 +2293,13 @@ it("creates with the backend default, empty prompt, and 100 steps", async () => 
   renderAgents();
   await screen.findByText("First");
   fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+  const backend = screen.getByLabelText("Backend", { exact: true });
+  expect((backend as HTMLSelectElement).value).toBe("stub");
+  expect(
+    within(backend)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["other", "stub"]);
   fireEvent.change(screen.getByLabelText("Name"), {
     target: { value: " Writer " },
   });
@@ -2521,7 +2528,7 @@ it("keeps global scope control available without a workspace and omits it on old
 });
 
 it("creates an Agent with Skill selections kept in selection order across pages", async () => {
-  connection.capabilities = ["agents", "skills"];
+  connection.capabilities = ["agents", "skills", "catalog-name-sort"];
   mocks.post.mockResolvedValue({
     data: agentFixture({ id: "new", name: "Created", max_steps: 100 }),
     response: { status: 201 },
@@ -2538,7 +2545,7 @@ it("creates an Agent with Skill selections kept in selection order across pages"
                   items: [
                     {
                       id: "s2",
-                      name: "Second skill",
+                      name: "Alpha skill",
                       description: "Two",
                       body: "",
                       project_label: null,
@@ -2552,7 +2559,7 @@ it("creates an Agent with Skill selections kept in selection order across pages"
                   items: [
                     {
                       id: "s1",
-                      name: "First skill",
+                      name: "Zebra skill",
                       description: "One",
                       body: "",
                       project_label: null,
@@ -2571,17 +2578,25 @@ it("creates an Agent with Skill selections kept in selection order across pages"
     target: { value: "Skilled" },
   });
   expect(
-    (await screen.findByLabelText(/First skill/)) as HTMLInputElement,
+    (await screen.findByLabelText(/Zebra skill/)) as HTMLInputElement,
   ).toBeTruthy();
   expect(
-    (await screen.findByLabelText(/Second skill/)) as HTMLInputElement,
+    (await screen.findByLabelText(/Alpha skill/)) as HTMLInputElement,
   ).toBeTruthy();
   expect(
-    (screen.getByLabelText(/First skill/) as HTMLInputElement).checked,
+    (screen.getByLabelText(/Zebra skill/) as HTMLInputElement).checked,
   ).toBe(true);
   expect(
-    (screen.getByLabelText(/Second skill/) as HTMLInputElement).checked,
+    (screen.getByLabelText(/Alpha skill/) as HTMLInputElement).checked,
   ).toBe(true);
+  const skillNames = screen
+    .getAllByRole("checkbox")
+    .map((checkbox) => checkbox.parentElement?.textContent ?? "");
+  expect(
+    skillNames.findIndex((label) => label.includes("Alpha skill")),
+  ).toBeLessThan(
+    skillNames.findIndex((label) => label.includes("Zebra skill")),
+  );
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(mocks.post).toHaveBeenCalledWith("/agents", {
@@ -3031,7 +3046,13 @@ it("creates an Agent with the exact selected catalog identifier", async () => {
       });
     if (path === "/backends/{backend_id}/models")
       return Promise.resolve({
-        data: { models: [{ id: "org/model:Q4_K_M" }] },
+        data: {
+          models: [
+            { id: "org/model10" },
+            { id: "org/model:Q4_K_M" },
+            { id: "org/model2" },
+          ],
+        },
       });
     return Promise.resolve({ data: { items: [], next_cursor: null } });
   });
@@ -3041,6 +3062,12 @@ it("creates an Agent with the exact selected catalog identifier", async () => {
     target: { value: "Catalog agent" },
   });
   await screen.findByRole("option", { name: "org/model:Q4_K_M" });
+  expect(
+    within(screen.getByLabelText("Model"))
+      .getAllByRole("option")
+      .slice(1)
+      .map((option) => option.textContent),
+  ).toEqual(["org/model:Q4_K_M", "org/model2", "org/model10"]);
   fireEvent.change(screen.getByLabelText("Model"), {
     target: { value: "org/model:Q4_K_M" },
   });

@@ -172,6 +172,23 @@ def test_disk_skill_catalog_is_read_only_stable_and_paginated() -> None:
         )
         assert len(final["items"]) == 1
         assert final["next_cursor"] is None
+        first_name = checked(
+            client.get("/v1/disk-skills", params={"sort": "name", "limit": 1}),
+            200,
+            "disk_skill_page",
+        )
+        final_name = checked(
+            client.get(
+                "/v1/disk-skills",
+                params={"sort": "name", "limit": 2, "cursor": first_name["next_cursor"]},
+            ),
+            200,
+            "disk_skill_page",
+        )
+        assert [item["id"] for item in first_name["items"] + final_name["items"]] == [
+            item.id for item in snapshot
+        ]
+        assert final_name["next_cursor"] is None
         assert checked(
             client.get("/v1/disk-skills", params={"limit": 1, "cursor": "zzz"}),
             200,

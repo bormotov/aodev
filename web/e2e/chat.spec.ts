@@ -421,6 +421,7 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page.getByRole("link", { name: "Agents" }).click();
   await page.getByRole("button", { name: "Create agent" }).click();
   await page.getByLabel("Name").fill(`Attached ${name}`);
+  await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
   await page.getByLabel(new RegExp(name)).check();
   await page.getByRole("button", { name: "Save" }).click();
   await expect(

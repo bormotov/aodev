@@ -19,6 +19,11 @@ import {
   StatusDot,
   Switch,
 } from "../../components/ui";
+import {
+  catalogSort,
+  orderByName,
+  orderCatalog,
+} from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 import { useBackendModelCatalog } from "../backends/useBackendModelCatalog";
 import type { ConnectionInfo } from "../connection/Connection";
@@ -198,11 +203,23 @@ export function Agents({
   const workspaceId = connection.active_workspace_id ?? null;
   const scopeSupported = connection.capabilities.includes("agent-scope");
   const agents = useInfiniteQuery({
-    queryKey: ["agents", connection.baseUrl, workspaceId],
+    queryKey: [
+      "agents",
+      connection.baseUrl,
+      workspaceId,
+      ...(catalogSort(connection.capabilities) ? [{ sort: "name" }] : []),
+    ],
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const result = await api.GET("/agents", {
-        params: { query: pageParam ? { cursor: pageParam } : {} },
+        params: {
+          query: {
+            ...(catalogSort(connection.capabilities)
+              ? { sort: "name" as const }
+              : {}),
+            ...(pageParam ? { cursor: pageParam } : {}),
+          },
+        },
       });
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
@@ -264,7 +281,12 @@ export function Agents({
       saved,
     );
     cache.setQueryData<InfiniteData<AgentPage, string>>(
-      ["agents", connection.baseUrl, workspaceId],
+      [
+        "agents",
+        connection.baseUrl,
+        workspaceId,
+        ...(catalogSort(connection.capabilities) ? [{ sort: "name" }] : []),
+      ],
       (current) =>
         current
           ? {
@@ -500,7 +522,7 @@ function AgentList({
         <p className="muted">{ui.agentsFilterEmpty}</p>
       ) : (
         <ul className="backend-list" aria-label={ui.agentsListHeading}>
-          {visible.map((entry) => (
+          {orderCatalog(visible).map((entry) => (
             <li key={entry.id} className="backend-list-item">
               <a
                 className="backend-list-link"
@@ -627,12 +649,23 @@ function AgentForm({
   const rolesSupported = connection.capabilities.includes("agent-roles");
   const layeredEdit = rolesSupported && !!agent;
   const roles = useInfiniteQuery({
-    queryKey: ["roles", connection.baseUrl, "agent-assignment"],
+    queryKey: [
+      "roles",
+      connection.baseUrl,
+      "agent-assignment",
+      ...(catalogSort(connection.capabilities) ? [{ sort: "name" }] : []),
+    ],
     enabled: rolesSupported,
     queryFn: async ({ pageParam }) => {
       const result = await api.GET("/roles", {
         params: {
-          query: { limit: 100, ...(pageParam ? { cursor: pageParam } : {}) },
+          query: {
+            limit: 100,
+            ...(catalogSort(connection.capabilities)
+              ? { sort: "name" as const }
+              : {}),
+            ...(pageParam ? { cursor: pageParam } : {}),
+          },
         },
       });
       if (!result.data)
@@ -643,7 +676,9 @@ function AgentForm({
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   const [roleId, setRoleId] = useState(agent?.settings?.role_id ?? "");
-  const roleItems = roles.data?.pages.flatMap((page) => page.items) ?? [];
+  const roleItems = orderCatalog(
+    roles.data?.pages.flatMap((page) => page.items) ?? [],
+  );
   const selectedRole = roleItems.find((role) => role.id === roleId);
   const [savingRole, setSavingRole] = useState(false);
   async function saveRoleAssignment() {
@@ -969,31 +1004,70 @@ function AgentForm({
         ),
       ]
     : skillSelection;
-  const skillCatalogue = useSkills(
+  // Creation loads all eligible defaults in legacy attachment order.
+  const sort = creating ? undefined : catalogSort(connection.capabilities);
+  const legacySkillCatalogue = useSkills(
     api,
     connection.baseUrl,
     selectedManagedIds,
-    skillsSupported,
+    skillsSupported && !sort,
   );
-  const diskCatalogue = useDiskSkills(
+  const legacyDiskCatalogue = useDiskSkills(
     api,
     connection.baseUrl,
-    diskSkillsSupported,
+    diskSkillsSupported && !sort,
     builtInSkillsSupported,
+    undefined,
+    workspaceId,
   );
-  const projectCatalogue = useProjectSkillCatalog(
+  const legacyProjectCatalogue = useProjectSkillCatalog(
     api,
     connection,
     skillRefsSupported,
+    null,
   );
+  const sortedSkills = useSkills(
+    api,
+    connection.baseUrl,
+    selectedManagedIds,
+    skillsSupported && !!sort,
+    sort,
+  );
+  const sortedDisk = useDiskSkills(
+    api,
+    connection.baseUrl,
+    diskSkillsSupported && !!sort,
+    builtInSkillsSupported,
+    sort,
+    workspaceId,
+  );
+  const sortedProjects = useProjectSkillCatalog(
+    api,
+    connection,
+    skillRefsSupported && !!sort,
+    sort,
+  );
+  const [revealLegacySkills, setRevealLegacySkills] = useState(false);
+  const skillCatalogue = sort ? sortedSkills : legacySkillCatalogue;
+  const diskCatalogue = sort ? sortedDisk : legacyDiskCatalogue;
+  const projectCatalogue = sort ? sortedProjects : legacyProjectCatalogue;
   const selectedWorkspace = scope === "workspace" ? workspaceId : null;
   const catalogSkillOptions = buildCatalogSkillOptions({
     skillRefsSupported,
     diskSkillsSupported,
     selectedWorkspace,
-    managed: skillCatalogue.skills,
-    disk: diskCatalogue.skills,
-    project: projectCatalogue.entries,
+    managed: [
+      ...skillCatalogue.skills,
+      ...(revealLegacySkills && sort ? legacySkillCatalogue.skills : []),
+    ],
+    disk: [
+      ...diskCatalogue.skills,
+      ...(revealLegacySkills && sort ? legacyDiskCatalogue.skills : []),
+    ],
+    project: [
+      ...projectCatalogue.entries,
+      ...(revealLegacySkills && sort ? legacyProjectCatalogue.entries : []),
+    ],
   });
   const skillOptions = new Map(catalogSkillOptions);
   for (const key of [...originalSkills, ...skillSelection]) {
@@ -1011,8 +1085,16 @@ function AgentForm({
       source: managed ? "system" : "unknown",
     });
   }
+  const automaticSkillOptions = buildCatalogSkillOptions({
+    skillRefsSupported,
+    diskSkillsSupported,
+    selectedWorkspace,
+    managed: legacySkillCatalogue.skills,
+    disk: legacyDiskCatalogue.skills,
+    project: legacyProjectCatalogue.entries,
+  });
   const automaticSkillDefaults = creating
-    ? [...catalogSkillOptions]
+    ? [...automaticSkillOptions]
         .filter(
           ([, skill]) =>
             skill.source === "system" ||
@@ -1057,66 +1139,66 @@ function AgentForm({
     if (!creating) return;
     if (
       skillsSupported &&
-      skillCatalogue.query.hasNextPage &&
-      !skillCatalogue.query.isFetchingNextPage &&
-      !skillCatalogue.query.isFetchNextPageError
+      legacySkillCatalogue.query.hasNextPage &&
+      !legacySkillCatalogue.query.isFetchingNextPage &&
+      !legacySkillCatalogue.query.isFetchNextPageError
     )
-      void skillCatalogue.query.fetchNextPage();
+      void legacySkillCatalogue.query.fetchNextPage();
     if (
       diskSkillsSupported &&
-      diskCatalogue.query.hasNextPage &&
-      !diskCatalogue.query.isFetchingNextPage &&
-      !diskCatalogue.query.isFetchNextPageError
+      legacyDiskCatalogue.query.hasNextPage &&
+      !legacyDiskCatalogue.query.isFetchingNextPage &&
+      !legacyDiskCatalogue.query.isFetchNextPageError
     )
-      void diskCatalogue.query.fetchNextPage();
+      void legacyDiskCatalogue.query.fetchNextPage();
     if (
       scope === "workspace" &&
-      projectCatalogue.supported &&
-      projectCatalogue.query.hasNextPage &&
-      !projectCatalogue.query.isFetchingNextPage &&
-      !projectCatalogue.query.isFetchNextPageError
+      legacyProjectCatalogue.supported &&
+      legacyProjectCatalogue.query.hasNextPage &&
+      !legacyProjectCatalogue.query.isFetchingNextPage &&
+      !legacyProjectCatalogue.query.isFetchNextPageError
     )
-      void projectCatalogue.query.fetchNextPage();
+      void legacyProjectCatalogue.query.fetchNextPage();
   }, [
     creating,
     diskSkillsSupported,
-    diskCatalogue.query,
-    projectCatalogue.query,
-    projectCatalogue.supported,
+    legacyDiskCatalogue.query,
+    legacyProjectCatalogue.query,
+    legacyProjectCatalogue.supported,
     scope,
-    skillCatalogue.query,
+    legacySkillCatalogue.query,
     skillsSupported,
   ]);
   const skillDefaultsPending =
     creating &&
     ((skillsSupported &&
-      (skillCatalogue.query.isPending ||
-        skillCatalogue.query.isFetchingNextPage ||
-        (skillCatalogue.query.hasNextPage &&
-          !skillCatalogue.query.isFetchNextPageError))) ||
+      (legacySkillCatalogue.query.isPending ||
+        legacySkillCatalogue.query.isFetchingNextPage ||
+        (legacySkillCatalogue.query.hasNextPage &&
+          !legacySkillCatalogue.query.isFetchNextPageError))) ||
       (diskSkillsSupported &&
-        (diskCatalogue.query.isPending ||
-          diskCatalogue.query.isFetchingNextPage ||
-          (diskCatalogue.query.hasNextPage &&
-            !diskCatalogue.query.isFetchNextPageError))) ||
+        (legacyDiskCatalogue.query.isPending ||
+          legacyDiskCatalogue.query.isFetchingNextPage ||
+          (legacyDiskCatalogue.query.hasNextPage &&
+            !legacyDiskCatalogue.query.isFetchNextPageError))) ||
       (scope === "workspace" &&
-        projectCatalogue.supported &&
-        (projectCatalogue.query.isPending ||
-          projectCatalogue.query.isFetchingNextPage ||
-          (projectCatalogue.query.hasNextPage &&
-            !projectCatalogue.query.isFetchNextPageError))));
+        legacyProjectCatalogue.supported &&
+        (legacyProjectCatalogue.query.isPending ||
+          legacyProjectCatalogue.query.isFetchingNextPage ||
+          (legacyProjectCatalogue.query.hasNextPage &&
+            !legacyProjectCatalogue.query.isFetchNextPageError))));
   const skillDefaultsIncomplete =
     creating &&
     ((skillsSupported &&
-      (skillCatalogue.query.isError ||
-        skillCatalogue.query.isFetchNextPageError)) ||
+      (legacySkillCatalogue.query.isError ||
+        legacySkillCatalogue.query.isFetchNextPageError)) ||
       (diskSkillsSupported &&
-        (diskCatalogue.query.isError ||
-          diskCatalogue.query.isFetchNextPageError)) ||
+        (legacyDiskCatalogue.query.isError ||
+          legacyDiskCatalogue.query.isFetchNextPageError)) ||
       (scope === "workspace" &&
-        projectCatalogue.supported &&
-        (projectCatalogue.query.isError ||
-          projectCatalogue.query.isFetchNextPageError)));
+        legacyProjectCatalogue.supported &&
+        (legacyProjectCatalogue.query.isError ||
+          legacyProjectCatalogue.query.isFetchNextPageError)));
   function markSkillChoice(ref: string, included: boolean) {
     if (included) {
       manualSkillAdded.current.add(ref);
@@ -1166,13 +1248,13 @@ function AgentForm({
     try {
       [managedPage, diskPage, projectPage] = await Promise.all([
         skillsSupported
-          ? loadEveryPage<SkillPage>(skillCatalogue.query)
+          ? loadEveryPage<SkillPage>(legacySkillCatalogue.query)
           : Promise.resolve(undefined),
         diskSkillsSupported
-          ? loadEveryPage<DiskSkillPage>(diskCatalogue.query)
+          ? loadEveryPage<DiskSkillPage>(legacyDiskCatalogue.query)
           : Promise.resolve(undefined),
-        projectCatalogue.supported
-          ? loadEveryPage<SkillCatalogPage>(projectCatalogue.query)
+        legacyProjectCatalogue.supported
+          ? loadEveryPage<SkillCatalogPage>(legacyProjectCatalogue.query)
           : Promise.resolve(undefined),
       ]);
     } catch {
@@ -1192,6 +1274,7 @@ function AgentForm({
           .filter((item) => item.origin === "project") ?? [],
     });
     applySkillBulkSelection([...currentOptions.keys()], removedSnapshot);
+    setRevealLegacySkills(true);
     setSkillBulkBusy(false);
   }
   function clearSkills() {
@@ -1634,7 +1717,7 @@ function AgentForm({
                   {agent.backend_id}
                 </option>
               )}
-            {backends.map((item) => (
+            {orderCatalog(backends).map((item) => (
               <option key={item.id} value={item.id}>
                 {item.id}
               </option>
@@ -1652,7 +1735,11 @@ function AgentForm({
               onChange={(e) => setModel(e.target.value)}
             />
             <datalist id="agent-model-suggestions">
-              {llamaModelSuggestions.map((modelId) => (
+              {orderByName(
+                llamaModelSuggestions,
+                (id) => id,
+                (id) => id,
+              ).map((modelId) => (
                 <option key={modelId} value={modelId} />
               ))}
             </datalist>
@@ -1669,7 +1756,11 @@ function AgentForm({
                 {selectedBackend.model}
               </option>
             )}
-            {catalogModels.map((modelId) => (
+            {orderByName(
+              catalogModels,
+              (id) => id,
+              (id) => id,
+            ).map((modelId) => (
               <option key={modelId} value={modelId}>
                 {modelId}
               </option>
@@ -1794,7 +1885,11 @@ function AgentForm({
                 </Button>
               </p>
             )}
-            {visibleSkillOptions.map(([key, skill]) => (
+            {orderByName(
+              visibleSkillOptions,
+              ([key]) => key,
+              ([, skill]) => skill.name,
+            ).map(([key, skill]) => (
               <label key={key} className="skill-option">
                 <input
                   type="checkbox"
@@ -1962,7 +2057,7 @@ function AgentForm({
                 </Button>
               </p>
             )}
-            {integrationOptions.map((integration) => (
+            {orderCatalog(integrationOptions).map((integration) => (
               <label key={integration.id} className="skill-option">
                 <input
                   type="checkbox"
@@ -2187,7 +2282,7 @@ function AgentForm({
                 }}
               >
                 <option value="">{ui.delegationChooseExecutor}</option>
-                {availableExecutors.map((executor) => (
+                {orderCatalog(availableExecutors).map((executor) => (
                   <option key={executor.id} value={executor.id}>
                     {executor.name}
                   </option>

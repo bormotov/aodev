@@ -1300,6 +1300,7 @@ def test_get_info(client_and_store):
         "agent-system-information",
         "skills",
         "skill-references",
+        "catalog-name-sort",
         "skill-installation",
         "stream-repetition-detection",
         "session-commands",

@@ -270,3 +270,39 @@ test("Agent create inherits the role's memory read and clears the other permissi
   const agent = await request.get(location, { headers: AUTH });
   expect((await agent.json()).memory_tools).toEqual(["memory_read"]);
 });
+
+test("names are ordered in the agent directory and chat picker", async ({
+  page,
+  request,
+}) => {
+  const prefix = `Ordering ${Date.now()}`;
+  const agents = [];
+  for (const name of ["Tool 10", "apple", "Tool 2"]) {
+    agents.push(await seedAgent(request, `${prefix} ${name}`));
+  }
+  try {
+    await page.goto("/#token=e2e-secret");
+    await page.goto("/#/agents");
+    await expect(
+      page.getByRole("link", { name: agents[0].name }),
+    ).toBeVisible();
+    const names = page.getByRole("link").filter({ hasText: prefix });
+    await expect(names).toHaveCount(3);
+    expect(await names.locator(".backend-list-name").allTextContents()).toEqual(
+      [agents[1].name, agents[2].name, agents[0].name],
+    );
+    await page.getByRole("link", { name: "New chat", exact: true }).click();
+    const picker = page.getByRole("combobox", { name: "Agent", exact: true });
+    const options = picker.locator("option").filter({ hasText: prefix });
+    await expect(options).toHaveText([
+      agents[1].name,
+      agents[2].name,
+      agents[0].name,
+    ]);
+    await picker.selectOption(agents[0].id);
+    await expect(picker).toHaveValue(agents[0].id);
+  } finally {
+    for (const agent of agents)
+      await request.post(`/v1/agents/${agent.id}/archive`, { headers: AUTH });
+  }
+});

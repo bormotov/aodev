@@ -1,5 +1,6 @@
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { ApiError, type createApi } from "../../api/client";
+import { catalogSort } from "../../lib/catalogOrdering";
 import type { ConnectionInfo } from "../connection/Connection";
 
 type Api = ReturnType<typeof createApi>;
@@ -45,6 +46,9 @@ function useRelationshipPages<T extends Item>(
       connection.active_workspace_id ?? null,
       "settings-relationships",
       supported ? selection : undefined,
+      ...(collection !== "sessions" && catalogSort(connection.capabilities)
+        ? [{ sort: "name" }]
+        : []),
     ],
     gcTime: 0,
     queryFn:
@@ -78,7 +82,13 @@ export function useRelationshipAgents(
     supported,
     async (signal, cursor) => {
       const result = await api.GET("/agents", {
-        params: { query: { limit: 200, cursor } },
+        params: {
+          query: {
+            limit: 200,
+            cursor,
+            sort: catalogSort(connection.capabilities),
+          },
+        },
         signal,
       });
       if (!result.data)
@@ -155,7 +165,14 @@ export function useRelationshipProjectSkills(
       connection.capabilities.includes("project-skill-catalog"),
     async (signal, cursor) => {
       const result = await api.GET("/skill-catalog", {
-        params: { query: { project_id: projectId, limit: 200, cursor } },
+        params: {
+          query: {
+            project_id: projectId,
+            limit: 200,
+            cursor,
+            sort: catalogSort(connection.capabilities),
+          },
+        },
         signal,
       });
       if (!result.data)

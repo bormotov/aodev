@@ -3,6 +3,7 @@ import type { components } from "../../api/schema";
 import { routeHref } from "../../app/routes";
 import { Menu } from "../../components/overlays";
 import { Badge, Button, StatusDot } from "../../components/ui";
+import { orderCatalog } from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 
 type Option = components["schemas"]["SystemConfigOption"];
@@ -105,7 +106,7 @@ export function BackendList({
         <p className="muted">{ui.backendsFilterEmpty}</p>
       ) : (
         <ul className="backend-list" aria-label={ui.backendsListHeading}>
-          {visible.map((entry) => (
+          {orderCatalog(visible).map((entry) => (
             <li key={entry.id} className="backend-list-item">
               <a
                 className="backend-list-link"

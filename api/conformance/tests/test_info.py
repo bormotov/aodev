@@ -58,6 +58,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "disk-skills",
         "built-in-skills",
         "skill-references",
+        "catalog-name-sort",
         "skill-installation",
         "projects",
         "project-kanban-board",
