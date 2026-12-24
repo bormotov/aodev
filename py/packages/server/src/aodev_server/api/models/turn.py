@@ -224,6 +224,11 @@ class ToolMessage(BaseModel):
         ),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    turn_id: str | None = Field(
+        None,
+        description=("Originating turn ID. Omitted for unlinked messages."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Turn(BaseModel):
@@ -372,6 +377,11 @@ class UserMessage(BaseModel):
         ),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    turn_id: str | None = Field(
+        None,
+        description=("Originating turn ID. Omitted for unlinked messages."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class AssistantMessage(BaseModel):
@@ -393,5 +403,10 @@ class AssistantMessage(BaseModel):
             "tem, automated and cross-session"
             " records."
         ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    turn_id: str | None = Field(
+        None,
+        description=("Originating turn ID. Omitted for unlinked messages."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )

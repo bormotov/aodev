@@ -81,6 +81,7 @@ def test_template_display_metadata(command_api, session_path, shorthand):
     messages = command_api.get(f"{session_path}/messages").raise_for_status().json()["items"]
     user = next(message for message in messages if message["id"] == turn["user_message_id"])
     validator("message").validate(user)
+    assert user["turn_id"] == event["turn_id"] == history[0]["turn_id"] == turn["id"]
     assert user["content"] == [{"type": "text", "text": "🔎 café noir / 😀 / café noir"}]
     assert user["command"] == {
         "invocation_id": receipt["invocation_id"],

@@ -216,3 +216,17 @@ attribution and any later session writes, but leaves agents, roles and the
 separate memory database in place. Reconcile later writes before reverting.
 Branches project inherited attribution into the reading branch's membership at
 read time; source rows are never rewritten.
+
+## Session database version 38
+
+Version 38 assigns each saved compaction summary and boundary to the session's
+agent membership. The upgrade checks membership ownership before committing.
+Usage and context size start unknown. Existing turns and pending input
+continuations retain their IDs and state. The new execution snapshot and message
+link columns start empty. History keeps its original order, authors and
+interruption references.
+
+To roll back an upgrade from version 37, stop the server and all CLI runs using
+the database. Restore the verified `<session-db>.bak-37` with matching older code.
+Use the original schema's backup after a multi-version upgrade. Reconcile session
+writes made after the backup. The separate memory database remains in place.

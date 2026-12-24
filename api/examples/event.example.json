@@ -1,5 +1,15 @@
 {
-  "type": "memory.recalled",
+  "type": "tool.returned",
   "turn_id": "turn-3d8e",
-  "author": {"kind": "memory", "id": "stub-memory"}
+  "author": {"kind": "tool", "id": "builtin_echo_0123456789abcdef"},
+  "tool_call_id": "call-1",
+  "tool_result": "Hello",
+  "message": {
+    "id": "msg-7a1d",
+    "role": "tool",
+    "turn_id": "turn-3d8e",
+    "author": {"kind": "tool", "id": "builtin_echo_0123456789abcdef"},
+    "tool_call_id": "call-1",
+    "content": [{"type": "text", "text": "Hello"}]
+  }
 }

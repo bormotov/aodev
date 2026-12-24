@@ -41,8 +41,16 @@ TOOL = {"kind": "tool", "id": "builtin_echo_0123456789abcdef"}
         },
     ],
 )
-def test_valid_messages(message):
-    jsonschema.validate(message, SCHEMA)
+@pytest.mark.parametrize("link", [{}, {"turn_id": "turn-123"}])
+def test_valid_messages(message, link):
+    jsonschema.validate({**message, **link}, SCHEMA)
+
+
+@pytest.mark.parametrize("turn_id", [None, "", "not an id"])
+def test_invalid_message_turn_id(turn_id):
+    message = {"id": "u1", "role": "user", "content": [], "author": HUMAN}
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({**message, "turn_id": turn_id}, SCHEMA)
 
 
 @pytest.mark.parametrize(
@@ -74,6 +82,7 @@ def test_turn_input_allows_only_one_text_form():
     assert schema["additionalProperties"] is False
     assert validator.is_valid({"content": [{"type": "text", "text": "hi"}]})
     assert not validator.is_valid({"text": "hi", "content": []})
+    assert not validator.is_valid({"text": "hi", "turn_id": "turn-123"})
     assert not validator.is_valid({"content": [{"type": "reasoning", "text": "private"}]})
 
 

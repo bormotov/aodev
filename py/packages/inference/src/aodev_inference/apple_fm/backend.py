@@ -157,7 +157,7 @@ class AppleFmBackend:
         self._max_sessions = max_sessions
         self._sdk = sdk
         self._disabled_reason: str | None = None
-        self._sessions: OrderedDict[str, _SessionEntry] = OrderedDict()
+        self._sessions: OrderedDict[tuple[str, str | None], _SessionEntry] = OrderedDict()
         self._generation_lock = asyncio.Lock()
 
     # -- public API -----------------------------------------------------
@@ -282,7 +282,10 @@ class AppleFmBackend:
         rendered = tuple(_render_message(message) for message in history)
 
         conversation_id = request.conversation_id
-        entry = self._sessions.get(conversation_id) if conversation_id is not None else None
+        cache_key = (
+            (conversation_id, request.participant_id) if conversation_id is not None else None
+        )
+        entry = self._sessions.get(cache_key) if cache_key is not None else None
         newest_is_user = bool(history) and isinstance(history[-1], UserMessage)
         reuse = (
             entry is not None
@@ -291,14 +294,14 @@ class AppleFmBackend:
             and entry.absorbed == rendered[:-1]
         )
         is_new = not reuse
-        if reuse and entry is not None:
-            self._sessions.move_to_end(conversation_id)  # type: ignore[arg-type]
+        if reuse and entry is not None and cache_key is not None:
+            self._sessions.move_to_end(cache_key)
             prompt = _render_message(history[-1])
             logger.debug("apple-fm session reused conversation_id={}", conversation_id)
         else:
             if entry is not None:
                 logger.info("apple-fm session rebuilt conversation_id={}", conversation_id)
-                await self._discard(conversation_id, entry)
+                await self._discard(cache_key, entry)
                 entry = None
             entry = await self._open_session(sdk, fingerprint, tools, instructions)
             prompt = "\n".join(part for part in rendered if part)
@@ -309,8 +312,8 @@ class AppleFmBackend:
         bridge.executor = request.tool_executor
         bridge.sink = capture_stream_push(entry.session)
         bridge.produced = []
-        if is_new and conversation_id is not None:
-            await self._remember(conversation_id, entry)
+        if is_new and cache_key is not None:
+            await self._remember(cache_key, entry)
 
         completed = False
         started = time.monotonic()
@@ -366,23 +369,25 @@ class AppleFmBackend:
             bridge.sink = None
             bridge.executor = None
             if not completed:
-                await self._discard(conversation_id, entry)
-            elif conversation_id is None:
+                await self._discard(cache_key, entry)
+            elif cache_key is None:
                 # No-id requests use uncached sessions.
                 await self._close_session(entry.session)
 
-    async def _remember(self, conversation_id: str, entry: _SessionEntry) -> None:
-        self._sessions[conversation_id] = entry
-        self._sessions.move_to_end(conversation_id)
+    async def _remember(self, key: tuple[str, str | None], entry: _SessionEntry) -> None:
+        self._sessions[key] = entry
+        self._sessions.move_to_end(key)
         while len(self._sessions) > self._max_sessions:
             _, evicted = self._sessions.popitem(last=False)
             logger.info("apple-fm session evicted max_sessions={}", self._max_sessions)
             await self._close_session(evicted.session)
 
-    async def _discard(self, conversation_id: str | None, entry: _SessionEntry | None) -> None:
-        if conversation_id is not None and entry is not None:
-            if self._sessions.get(conversation_id) is entry:
-                del self._sessions[conversation_id]
+    async def _discard(
+        self, key: tuple[str, str | None] | None, entry: _SessionEntry | None
+    ) -> None:
+        if key is not None and entry is not None:
+            if self._sessions.get(key) is entry:
+                del self._sessions[key]
         if entry is not None:
             await self._close_session(entry.session)
 

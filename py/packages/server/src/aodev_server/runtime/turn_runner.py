@@ -44,6 +44,7 @@ from aodev_core.domain import (
     ToolMessage,
     ToolMode,
     Turn,
+    TurnExecution,
     UserMessage,
 )
 from aodev_core.error_reporting import report_server_error, server_error_context
@@ -59,6 +60,7 @@ from aodev_core.errors import (
 )
 from aodev_core.events import (
     ModelInterrupted,
+    ModelResponded,
     ToolReturned,
     TurnFailed,
     TurnFailureReason,
@@ -78,6 +80,7 @@ from aodev_core.protocols import (
     SessionStore,
     SkillStore,
     ToolRegistry,
+    TurnExecutionStore,
     TurnStore,
     UserInputStore,
 )
@@ -94,7 +97,11 @@ from aodev_store import SqliteSessionStore, StubMemory
 from loguru import logger
 
 from aodev_server.agent_defaults import AgentDefaultsCatalog
-from aodev_server.agent_role_settings import capture_turn_role_settings, resolve_session_roles
+from aodev_server.agent_role_settings import (
+    active_turn_role_ids,
+    capture_turn_role_settings,
+    resolve_session_roles,
+)
 from aodev_server.api.mappers import event_from_core, turn_to_dto, user_input_request_to_json
 from aodev_server.api.models import event as event_models
 from aodev_server.change_plan_application import ApplicationRequest
@@ -191,16 +198,18 @@ class TurnEventLog:
         return self._lost_below
 
     async def append(self, event: event_models.TurnEvent) -> int:
-        seq = self.next_seq()
-        self._events.append((seq, event))
         async with self._condition:
+            if self._terminal_seq is not None:
+                return self._terminal_seq
+            seq = self.next_seq()
+            self._events.append((seq, event))
+            if event.type in {
+                event_models.Type.turn_finished,
+                event_models.Type.turn_failed,
+                event_models.Type.turn_cancelled,
+            }:
+                self._terminal_seq = seq
             self._condition.notify_all()
-        if event.type in {
-            event_models.Type.turn_finished,
-            event_models.Type.turn_failed,
-            event_models.Type.turn_cancelled,
-        }:
-            self._terminal_seq = seq
         return seq
 
     def read_from(self, after_seq: int) -> list[tuple[int, event_models.TurnEvent]]:
@@ -240,6 +249,7 @@ class _TurnState:
     interruption_event: event_models.TurnEvent | None = None
     interruption_published: bool = False
     interruption_terminal_published: bool = False
+    interruption_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class TurnRunner:
@@ -584,6 +594,7 @@ class TurnRunner:
                 author=user_message.author,
                 participant_id=participant_id,
                 command=user_message.command if isinstance(user_message, UserMessage) else None,
+                turn_id=turn_id,
             )
             expected_count = len(session.messages)
             turn = Turn(
@@ -593,6 +604,15 @@ class TurnRunner:
                 backend_id=agent.backend_id,
                 input_message_id=user_message_id,
                 started_at=self._clock.now().isoformat(),
+                execution=(
+                    TurnExecution(
+                        session.agent_participant.id,
+                        model=agent.model or self._backend_models.get(agent.backend_id),
+                        role_ids=active_turn_role_ids(agent),
+                    )
+                    if session.agent_participant is not None
+                    else None
+                ),
             )
             if self._store is self._turn_store and isinstance(self._store, TurnAdmissionStore):
                 await self._store.admit_turn(turn, stored_user, expected_count=expected_count)
@@ -606,14 +626,22 @@ class TurnRunner:
             state = _TurnState(turn=turn, log=log)
             self._turns[turn_id] = state
             self._active_by_session[session_id] = turn_id
+            admitted = asyncio.Event()
+
+            async def dispatch() -> None:
+                await admitted.wait()
+                await self._run_turn(state, session, agent, stored_user, backend)
+
+            state.task = asyncio.create_task(dispatch())
 
             # Brief pause so the session stays registered as "busy" long enough
             # that a concurrent createTurn on the same session observes the
             # conflict instead of racing with instant turn completion.
-            await asyncio.sleep(0.05)
+            try:
+                await asyncio.sleep(0.05)
+            finally:
+                admitted.set()
 
-            task = asyncio.create_task(self._run_turn(state, session, agent, stored_user, backend))
-            state.task = task
             return turn
 
     @property
@@ -631,10 +659,10 @@ class TurnRunner:
         async with self._lock:
             if turn.id in self._turns or self._closed:
                 return
-            if delegation:
-                stored = await store.get_turn(turn.id)
-                if stored is None or stored.status != "running":
-                    return
+            stored = await store.get_turn(turn.id)
+            if stored is None or stored.status != "running":
+                return
+            turn = stored
             session = await store.get(turn.session_id)
             state = _TurnState(turn=turn, log=TurnEventLog())
             self._turns[turn.id] = state
@@ -754,22 +782,29 @@ class TurnRunner:
 
     async def get_turn(self, turn_id: str) -> Turn | None:
         state = self._turns.get(turn_id)
-        return state.turn if state is not None else None
+        return state.turn if state is not None else await self._turn_store.get_turn(turn_id)
+
+    def has_event_stream(self, turn_id: str) -> bool:
+        return turn_id in self._turns
 
     async def active_turn_for_session(self, session_id: str) -> Turn | None:
         async with self._lock:
             turn_id = self._active_by_session.get(session_id)
-        if turn_id is None:
-            return None
-        state = self._turns.get(turn_id)
-        if state is None or state.terminal:
-            return None
-        return state.turn
+        state = self._turns.get(turn_id) if turn_id is not None else None
+        if state is not None and not state.terminal:
+            return state.turn
+        return await self._turn_store.active_turn_for_session(session_id)
 
     async def cancel_turn(self, turn_id: str) -> Turn | None:
         state = self._turns.get(turn_id)
         if state is None:
-            return None
+            stored = await self._turn_store.get_turn(turn_id)
+            if stored is None or stored.status != "running":
+                return stored
+            await self._turn_store.finish_turn(
+                turn_id, status="cancelled", finished_at=self._clock.now().isoformat()
+            )
+            return await self._turn_store.get_turn(turn_id)
         if state.terminal:
             return state.turn
         # A parked (waiting) turn cancels through the durable path so its
@@ -785,8 +820,13 @@ class TurnRunner:
                 state = self._turns.get(turn_id)
                 return state.turn if state is not None else None
             # Raced away: fall through to the executing-turn path.
-        if state.task is not None:
-            state.task.cancel()
+        finalized = await self._finish(
+            state, "cancelled", None, None, self._clock.now().isoformat()
+        )
+        if finalized:
+            if state.task is not None:
+                state.task.cancel()
+            await self._publish_cancellation(state)
         return state.turn
 
     # -- event stream ----------------------------------------------------
@@ -799,24 +839,17 @@ class TurnRunner:
             raise KeyError(f"unknown turn {turn_id!r}")
 
         position = last_event_id if last_event_id is not None else 0
-        # Replay everything after the requested position.
-        for seq, event in state.log.read_from(position):
-            position = seq
-            yield seq, event
-
-        # Wait for growth until the log is terminal. While the turn is parked
-        # waiting for user input the stream stays open, emitting heartbeat
-        # comments (None) instead of closing.
-        while not state.log.terminal:
-            grew = await state.log.wait_for_growth(position, heartbeat)
-            if not grew:
-                if state.log.terminal:
-                    break
-                yield None
+        while True:
+            available = state.log.read_from(position)
+            if available:
+                for seq, event in available:
+                    position = seq
+                    yield seq, event
                 continue
-            for seq, event in state.log.read_from(position):
-                position = seq
-                yield seq, event
+            if state.log.terminal:
+                return
+            if not await state.log.wait_for_growth(position, heartbeat) and not state.log.terminal:
+                yield None
 
     async def expired_replay(self, turn_id: str, last_event_id: int) -> bool:
         """True when the requested cursor sits inside a discarded replay range.
@@ -1017,18 +1050,40 @@ class TurnRunner:
             context = await session_skill_context(
                 self._store, session, self._skill_context, workspace_roots
             )
+            execution = state.turn.execution
+            model = execution.model if execution is not None else None
+            if model is not None and agent.model != model:
+                agent = replace(agent, model=model)
+            role_ids = execution.role_ids if execution is not None else active_turn_role_ids(agent)
+            captured = execution.role_values if execution is not None else None
+            if captured is None:
+                captured = resume_role_values
             if self._role_catalog is not None:
                 session_roles = (
                     await resolve_session_roles(self._store, session.selected_role_ids)
-                    if isinstance(self._store, AgentRoleStore)
+                    if captured is None and isinstance(self._store, AgentRoleStore)
                     else ()
                 )
+                if captured is None:
+                    role_ids = active_turn_role_ids(agent, session_roles)
                 agent = await capture_turn_role_settings(
                     agent,
                     replace(self._role_catalog, workspace_roots=workspace_roots),
-                    captured=resume_role_values,
+                    captured=captured,
                     session_roles=session_roles,
                 )
+            if session.agent_participant is not None:
+                running = await self._capture_execution(
+                    state,
+                    TurnExecution(
+                        session.agent_participant.id,
+                        model=agent.model or self._backend_models.get(agent.backend_id),
+                        role_ids=role_ids,
+                        role_values=agent.captured_role_values,
+                    ),
+                )
+                if not running:
+                    return
             workspace = None
             if self._tools is not None:
                 tools = self._tools
@@ -1192,6 +1247,15 @@ class TurnRunner:
                 if isinstance(core_event, (TurnFinished, TurnFailed)):
                     terminal_event = core_event
                     break
+                if isinstance(core_event, ModelResponded) and state.turn.execution is not None:
+                    if (
+                        state.turn.execution.model is None
+                        and core_event.completion.model is not None
+                    ):
+                        if not await self._capture_execution(
+                            state, replace(state.turn.execution, model=core_event.completion.model)
+                        ):
+                            return
                 await state.log.append(event_from_core(core_event, state.turn.id, agent=agent))
                 if isinstance(core_event, ToolReturned):
                     disposition = core_event.result.assignment_disposition
@@ -1320,6 +1384,15 @@ class TurnRunner:
         finally:
             reporting_context.__exit__(None, None, None)
 
+    async def _capture_execution(self, state: _TurnState, captured: TurnExecution) -> bool:
+        if not isinstance(self._turn_store, TurnExecutionStore):
+            return True
+        execution = await self._turn_store.complete_turn_execution(state.turn.id, captured)
+        if execution is None or state.terminal:
+            return False
+        state.turn = replace(state.turn, execution=execution)
+        return True
+
     async def _build_submit_tool(
         self,
         session: Session,
@@ -1439,19 +1512,8 @@ class TurnRunner:
                 source=runtime_author("turn-runner"),
             )
             return False
-        generation = event.message.generation
-        assert generation is not None and generation.interruption is not None
-        # The runtime embeds its turn id in the durable interruption record.
-        message = replace(
-            event.message,
-            generation=replace(
-                generation,
-                interruption=replace(generation.interruption, turn_id=state.turn.id),
-            ),
-        )
-        state.interruption_event = event_from_core(
-            replace(event, message=message), state.turn.id, agent=agent
-        )
+        message = event.message
+        state.interruption_event = event_from_core(event, state.turn.id, agent=agent)
         finished_at = self._clock.now().isoformat()
         try:
             committed = await finalizer.finalize_interruption(
@@ -1487,26 +1549,27 @@ class TurnRunner:
 
     async def _publish_interruption_pair(self, state: _TurnState) -> None:
         """Publish ``model.interrupted`` then ``turn.failed``, exactly once each."""
-        if state.interruption_event is None:
-            return
-        if not state.interruption_published:
-            await state.log.append(state.interruption_event)
-            state.interruption_published = True
-            state.event_count += 1
-        if not state.interruption_terminal_published:
-            await state.log.append(
-                event_from_core(
-                    TurnFailed(
-                        reason=TurnFailureReason.REPETITION_DETECTED,
-                        detail=state.turn.detail or INTERRUPTION_DETAIL,
-                        source=state.turn.source,
-                    ),
-                    state.turn.id,
-                    turn=turn_to_dto(state.turn),
+        async with state.interruption_lock:
+            if state.interruption_event is None:
+                return
+            if not state.interruption_published:
+                await state.log.append(state.interruption_event)
+                state.interruption_published = True
+                state.event_count += 1
+            if not state.interruption_terminal_published:
+                await state.log.append(
+                    event_from_core(
+                        TurnFailed(
+                            reason=TurnFailureReason.REPETITION_DETECTED,
+                            detail=state.turn.detail or INTERRUPTION_DETAIL,
+                            source=state.turn.source,
+                        ),
+                        state.turn.id,
+                        turn=turn_to_dto(state.turn),
+                    )
                 )
-            )
-            state.interruption_terminal_published = True
-            state.event_count += 1
+                state.interruption_terminal_published = True
+                state.event_count += 1
 
     async def _finish(
         self,
@@ -1541,25 +1604,35 @@ class TurnRunner:
             **worker_options,
         )
         if not ok:
-            # The store already recorded a competing outcome. When it is the
-            # interruption, sync state and finish publishing its pair.
-            if state.interruption_event is not None:
-                stored = await self._turn_store.get_turn(state.turn.id)
-                if (
-                    stored is not None
-                    and stored.status == "failed"
-                    and stored.reason == TurnFailureReason.REPETITION_DETECTED.value
+            stored = await self._turn_store.get_turn(state.turn.id)
+            if stored is not None and stored.status != "running":
+                await self._finalize_state(
+                    state,
+                    status=stored.status,
+                    reason=stored.reason,
+                    error_kind=stored.error_kind,
+                    detail=stored.detail,
+                    finished_at=stored.finished_at,
+                    source=stored.source,
+                )
+                if state.interruption_event is not None and (
+                    stored.reason == TurnFailureReason.REPETITION_DETECTED.value
                 ):
-                    await self._finalize_state(
-                        state,
-                        status=stored.status,
-                        reason=stored.reason,
-                        error_kind=stored.error_kind,
-                        detail=stored.detail,
-                        finished_at=stored.finished_at,
-                        source=stored.source,
-                    )
                     await self._publish_interruption_pair(state)
+                elif not state.log.terminal:
+                    state.interruption_event = None
+                    await state.log.append(
+                        event_models.TurnEvent(
+                            type=event_models.Type(f"turn.{stored.status}"),
+                            turn_id=stored.id,
+                            turn=event_models.Turn.model_validate(
+                                turn_to_dto(stored).model_dump(mode="json")
+                            ),
+                            source=event_models.Author(**asdict(stored.source))
+                            if stored.source is not None
+                            else None,
+                        )
+                    )
             return False
         # A competing terminal outcome won; drop any pending interruption.
         state.interruption_event = None
@@ -1895,6 +1968,7 @@ class TurnRunner:
                         tool_call_id=call_id,
                         author=client_executor_author(),
                         participant_id=agent_participant_id,
+                        turn_id=turn_id,
                     )
                     for call_id in unresolved
                 ]

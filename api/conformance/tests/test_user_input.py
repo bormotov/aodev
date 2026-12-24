@@ -379,17 +379,24 @@ def test_answer_resumes_the_turn_with_one_linked_result(user_input_api: httpx.Cl
     turn = start_ask_turn(client, session)
 
     with open_stream(client, session, turn["id"]) as records:
-        requested = read_until(records, "user_input.requested")[-1]
-        request = requested["data"]["request"]
+        before_answer = read_until(records, "user_input.requested")
+        request = before_answer[-1]["data"]["request"]
+        assert request["turn_id"] == turn["id"]
 
         receipt = answer_request(client, session, request, mixed_answer(request))
         assert (receipt["request_id"], receipt["turn_id"]) == (request["id"], turn["id"])
         assert receipt["outcome"] == "answered"
 
-        resolved = read_until(records, "user_input.resolved")[-1]
-        assert resolved["data"]["outcome"] == "answered"
-        terminal = read_until_terminal(records)[-1]
-        assert terminal["event"] == "turn.finished"
+        resolution = read_until(records, "user_input.resolved")
+        assert resolution[-1]["data"]["outcome"] == "answered"
+        after_answer = read_until_terminal(records)
+        assert after_answer[-1]["event"] == "turn.finished"
+        assert after_answer[-1]["data"]["turn"]["id"] == turn["id"]
+        for record in before_answer + resolution + after_answer:
+            data = record["data"]
+            assert data["turn_id"] == turn["id"]
+            if "message" in data:
+                assert data["message"]["turn_id"] == turn["id"]
 
         # The request disappears and the session stops waiting.
         assert pending_items(client, session) == []
@@ -397,8 +404,11 @@ def test_answer_resumes_the_turn_with_one_linked_result(user_input_api: httpx.Cl
         assert detail["waiting_for_user"] is False
 
         # Exactly one result linked to the original tool call.
-        call_id = ask_call_ids(_messages(client, session))[-1]
-        assert len(linked_results(client, session, call_id)) == 1
+        messages = _messages(client, session)
+        call_id = ask_call_ids(messages)[-1]
+        (result,) = linked_results(client, session, call_id)
+        assert result["turn_id"] == turn["id"]
+        assert all(message["turn_id"] == turn["id"] for message in messages)
 
 
 def test_dismissal_records_one_declined_result(user_input_api: httpx.Client) -> None:

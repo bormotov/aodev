@@ -31,6 +31,7 @@ from aodev_core.domain import (
     MemorySaveActivity,
     Message,
     Page,
+    ParticipantState,
     Project,
     Session,
     SessionSummary,
@@ -41,6 +42,7 @@ from aodev_core.domain import (
     ToolResult,
     ToolSpec,
     Turn,
+    TurnExecution,
 )
 
 if TYPE_CHECKING:
@@ -510,6 +512,34 @@ class SessionStore(Protocol):
     async def aclose(self) -> None: ...
 
 
+@runtime_checkable
+class ParticipantStateStore(Protocol):
+    """Persists context by session and membership."""
+
+    async def get_participant_state(self, session_id: str, participant_id: str) -> ParticipantState:
+        """Read context or default values for a member with no context yet.
+
+        Raise SessionNotFound or ParticipantReferenceError for invalid ownership.
+        """
+        ...
+
+    async def append_model_step(
+        self,
+        session_id: str,
+        turn_id: str,
+        step: int,
+        message: AssistantMessage,
+        *,
+        expected_count: int,
+        context_size_bytes: int,
+    ) -> AssistantMessage:
+        """Commit one model response and its accounting under the same write.
+
+        A committed step cannot append again or add its usage again.
+        """
+        ...
+
+
 class MemoryList(Protocol):
     author: Author
 
@@ -663,6 +693,15 @@ class TurnStore(Protocol):
 
         Terminal turns are unchanged, and durably suspended turns — waiting for
         an answer or holding one until resumption — remain active."""
+        ...
+
+
+@runtime_checkable
+class TurnExecutionStore(Protocol):
+    async def complete_turn_execution(
+        self, turn_id: str, captured: TurnExecution
+    ) -> TurnExecution | None:
+        """Fill missing execution metadata on the matching running turn."""
         ...
 
 

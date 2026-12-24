@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import threading
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -571,13 +572,44 @@ async def test_session_reused_for_matching_history() -> None:
     sdk = _FakeSdk(scripts=[[("text", "hello")], [("text", "more")]])
     backend = AppleFmBackend(backend_id="apple-1", sdk=sdk)
 
-    first = CompletionRequest(messages=_turn_one_messages(), conversation_id="conv-1")
+    first = CompletionRequest(
+        messages=(replace(_turn_one_messages()[0], turn_id="turn-1"),),
+        conversation_id="conv-1",
+        participant_id="member-1",
+    )
     [chunk async for chunk in backend.stream(first)]
-    second = CompletionRequest(messages=_turn_two_messages(), conversation_id="conv-1")
+    second = replace(
+        first,
+        messages=tuple(
+            replace(message, turn_id="turn-2" if index == 2 else "turn-1")
+            for index, message in enumerate(_turn_two_messages())
+        ),
+    )
     [chunk async for chunk in backend.stream(second)]
 
     assert len(sdk.sessions) == 1  # the session was reused
     assert sdk.sessions[0].prompts == ["User: hi", "User: again"]
+
+
+@pytest.mark.parametrize(
+    ("conversation_id", "participant_id"), [("conv-1", "member-2"), ("conv-2", "member-1")]
+)
+async def test_session_cache_isolated_by_conversation_and_member(conversation_id, participant_id):
+    sdk = _FakeSdk(scripts=[[("text", "hello")], [("text", "more")]])
+    backend = AppleFmBackend(backend_id="apple-1", sdk=sdk)
+    first = CompletionRequest(
+        messages=_turn_one_messages(), conversation_id="conv-1", participant_id="member-1"
+    )
+    [chunk async for chunk in backend.stream(first)]
+    second = CompletionRequest(
+        messages=_turn_two_messages(),
+        conversation_id=conversation_id,
+        participant_id=participant_id,
+    )
+    [chunk async for chunk in backend.stream(second)]
+    assert len(sdk.sessions) == 2
+    assert sdk.sessions[0].prompts == ["User: hi"]
+    assert sdk.sessions[1].prompts == ["User: hi\nAssistant: hello\nUser: again"]
 
 
 async def test_compacted_history_rebuilds_the_session_for_the_same_conversation() -> None:

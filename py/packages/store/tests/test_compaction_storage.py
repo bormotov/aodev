@@ -52,8 +52,9 @@ async def test_compaction_migration_preserves_history_and_backup(tmp_path, monke
         assert backup.execute("SELECT count(*) FROM messages").fetchone() == (2,)
 
 
-async def test_publish_is_atomic_and_advances_only_with_a_reservation(tmp_path):
-    store = SqliteSessionStore(tmp_path / "sessions.db")
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_publish_is_atomic_and_advances_only_with_a_reservation(tmp_path, persistent):
+    store = SqliteSessionStore(tmp_path / "sessions.db") if persistent else InMemorySessionStore()
     session = await store.create(AgentConfig("agent", "Agent"))
     await store.append(
         session.id,
@@ -110,8 +111,33 @@ async def test_publish_is_atomic_and_advances_only_with_a_reservation(tmp_path):
     assert compacted.compaction is not None
     assert compacted.compaction.summary == "summary"
     assert compacted.compaction.boundary_message_id == "m2"
+    owner = await store.get_participant_state(session.id, session.agent_participant.id)
+    assert owner.compaction == compacted.compaction
+    assert (
+        await store.get_participant_state(session.id, session.user_participant.id)
+    ).compaction is None
     assert (await store.list_command_events(session.id, 10)).items == (success,)
     assert not await store.compaction_reserved(session.id)
+    assert await store.claim_compaction(
+        session.id,
+        token="next",
+        boundary_message_id="m2",
+        expected_message_count=3,
+        previous_boundary_id="m2",
+        claimed_at="200",
+        stale_before="100",
+    )
+    with pytest.raises(ValueError, match="summary is required"):
+        await store.publish_compaction(
+            session.id,
+            token="next",
+            summary="",
+            boundary_message_id="m2",
+            event=event(session.id, "invalid"),
+            published_at="2026-12-05T00:01:00+00:00",
+        )
+    assert await store.get_participant_state(session.id, session.agent_participant.id) == owner
+    assert (await store.list_command_events(session.id, 10)).items == (success,)
     await store.aclose()
 
 

@@ -906,3 +906,17 @@ Every model request built from session history SHALL use the acting agent's part
 - **WHEN** a one-user, one-agent chat with a digest, compacted history and linked tool results continues with identical settings and inputs
 - **THEN** serialized prompt roles, text, call data, cache controls and conversation affinity match the previous request construction
 - **AND** no membership metadata or new labels enter the prompt
+
+### Requirement: Accounting follows the acting context
+The system SHALL attribute reported usage once per completed model step to the acting participant and keep the latest measured context size distinct from cumulative usage. Unreported counts SHALL remain unknown. History measurements SHALL use the same participant view as generation.
+
+#### Scenario: Resume after a tool step
+- **WHEN** a completed model step reports usage before a pause and a second step runs after recovery
+- **THEN** each reported count contributes once and the latest context measurement reflects the resumed view
+
+### Requirement: Prompt cache continuity
+Reusable prompt state SHALL be isolated by session and participant while preserving backend validity rules. Turn and ownership metadata MUST NOT alter provider prompts or invalidate otherwise reusable prefixes.
+
+#### Scenario: Consecutive turns
+- **WHEN** two turns with distinct IDs use the same eligible prefix in an existing single-agent chat
+- **THEN** provider input and cache eligibility match the equivalent execution before migration

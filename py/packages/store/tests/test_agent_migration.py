@@ -12,7 +12,7 @@ from aodev_core.authors import agent_author
 from aodev_core.domain import Agent, AgentConfig, Turn
 from aodev_core.errors import AgentConflict, StorageError
 from aodev_store import SqliteSessionStore
-from aodev_store.sqlite import MIGRATIONS
+from aodev_store.sqlite import MIGRATIONS, SCHEMA_VERSION
 
 TIMESTAMP = "2026-01-01T00:00:00Z"
 EARLY = AgentConfig(id="agent-1", name="Original", system_prompt="First", backend_id="one")
@@ -68,7 +68,7 @@ async def test_v5_agent_migration_preserves_snapshots_authors_and_turns(tmp_path
     path = tmp_path / "sessions.db"
     _create_v5(path)
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 37
+    assert await store.schema_version() == SCHEMA_VERSION
     await store.aclose()
 
     reopened = SqliteSessionStore(path)

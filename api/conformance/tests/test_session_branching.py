@@ -36,7 +36,12 @@ def submit(client, source, payload):
 
 def finish(client, session, turn):
     with open_stream(client, session, turn["id"]) as records:
-        assert read_until_terminal(records)[-1]["event"] == "turn.finished"
+        events = read_until_terminal(records)
+    assert events[-1]["event"] == "turn.finished"
+    assert events[-1]["data"]["turn"]["id"] == turn["id"]
+    for event in events:
+        data = event["data"]
+        assert data["turn_id"] == turn["id"]
 
 
 def _without_participant(record: dict) -> dict:
@@ -69,6 +74,42 @@ def _assert_inherited_prefix(source_messages, child_messages, source, child):
             if "participant_id" in original_call:
                 kind = kind_by_source_id[original_call["participant_id"]]
                 assert projected_call["participant_id"] == child_members[kind]
+
+
+@pytest.mark.parametrize("history", ["inherited", "fresh"])
+def test_text_branch_turn_provenance(branch_api, history):
+    client = branch_api
+    source = create_session(client)
+    original = assert_json(
+        client.post(f"/sessions/{source['id']}/turns", json={"text": "Original context"}),
+        202,
+        "turn",
+    )
+    finish(client, source, original)
+    prefix = _messages(client, source)
+    body = {
+        "kind": "text",
+        "operation_id": uuid4().hex,
+        "expected_boundary": session_detail(client, source)["branch_boundary"],
+        "text": "Explore B",
+    }
+    receipt = assert_json(submit(client, source, body), 202, "session_branch_receipt")
+    child = receipt["session"]
+    child_turn = receipt["turn"]
+    finish(client, child, child_turn)
+    child_messages = _messages(client, child)
+
+    if history == "inherited":
+        assert {message["turn_id"] for message in prefix} == {original["id"]}
+        _assert_inherited_prefix(prefix, child_messages[: len(prefix)], source, child)
+        inherited_turn = f"/sessions/{child['id']}/turns/{original['id']}"
+        assert_problem(client.get(inherited_turn), 404, "turn_not_found")
+        assert_problem(client.get(inherited_turn + "/events"), 404, "turn_not_found")
+    else:
+        assert child_turn["id"] != original["id"]
+        assert {message["turn_id"] for message in child_messages[len(prefix) :]} == {
+            child_turn["id"]
+        }
 
 
 def test_text_branch_retry_and_protected_deletion(branch_api):
@@ -171,6 +212,11 @@ def test_branch_preserves_answer_and_unfinished_batch(branch_api):
 
     source_messages = _messages(client, source)
     child_messages = _messages(client, child)
+    child_turn_id = receipt["turn"]["id"]
+    assert child_turn_id != turn["id"]
+    assert {message["turn_id"] for message in prefix} == {turn["id"]}
+    assert {message["turn_id"] for message in source_messages[len(prefix) :]} == {turn["id"]}
+    assert {message["turn_id"] for message in child_messages[len(prefix) :]} == {child_turn_id}
     assert source_messages[: len(prefix)] == prefix
     _assert_inherited_prefix(prefix, child_messages[: len(prefix)], source, child)
     for messages in (source_messages, child_messages):

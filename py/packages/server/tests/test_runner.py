@@ -14,6 +14,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -57,6 +58,7 @@ from aodev_core.errors import (
     StorageError,
 )
 from aodev_core.events import TurnFailureReason
+from aodev_core.loop import AgentLoop
 from aodev_core.memory import MemoryService
 from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger
 from aodev_core.participant_context import SYSTEM_INFORMATION_TOOL_NAMES
@@ -70,7 +72,7 @@ from aodev_core.user_input import (
     UserInputPhase,
 )
 from aodev_inference.ollama.backend import OllamaBackend
-from aodev_server import managed_config
+from aodev_server import cli, managed_config
 from aodev_server.composition import SYSTEM_GUIDE_SKILL_NAMES
 from aodev_server.config import ServerSettings
 from aodev_server.projects import register_project
@@ -714,6 +716,70 @@ async def test_second_turn_on_busy_session_rejected():
     await asyncio.sleep(0.1)
 
 
+async def test_cancelled_cli_turn_keeps_its_input_and_blocks_competing_http_turn(tmp_path):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    peer = SqliteSessionStore(store.db_path)
+    agent = AgentConfig(id="agent-1", name="aodev")
+    session = await store.create(agent)
+    backend = BlockingBackend()
+    graph = SimpleNamespace(
+        agent=agent,
+        session_id=session.id,
+        loop=AgentLoop(backend, store, StubMemory(), FakeTools()),
+    )
+    runner = _build_runner(store=peer, backends={"stub": backend})
+    task = asyncio.create_task(
+        cli._run_turn(graph, "CLI input", show_events=False, store=store, turn_id="cli-turn")
+    )
+    try:
+        await asyncio.wait_for(backend.started.wait(), 2)
+        await runner.start()
+        assert (await peer.get_turn("cli-turn")).status == "running"
+        with pytest.raises(SessionConflict):
+            await runner.start_turn(session.id, _user_message("HTTP input"))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        recorded = await peer.get_turn("cli-turn")
+        assert recorded.status == "cancelled"
+        assert recorded.finished_at
+        (entry,) = (await peer.get(session.id)).messages
+        assert (entry.id, entry.turn_id, entry.text) == (
+            recorded.input_message_id,
+            "cli-turn",
+            "CLI input",
+        )
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await runner.shutdown(0)
+        await store.aclose()
+        await peer.aclose()
+
+
+async def test_repeated_late_cancel_cannot_release_a_new_turn():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev"))
+    backend = BlockingBackend()
+    runner = _build_runner(
+        store=store,
+        backends={"stub": ScriptedBackend(Completion(content="done")), "slow": backend},
+    )
+    first = await runner.start_turn(session.id, _user_message())
+    finished = await _wait_for_terminal(runner, first.id)
+    second = await runner.start_turn(session.id, _user_message("another"), backend_id="slow")
+    await asyncio.wait_for(backend.started.wait(), 2)
+    try:
+        assert await runner.cancel_turn(first.id) == finished
+        assert await runner.cancel_turn(first.id) == finished
+        assert (await runner.active_turn_for_session(session.id)).id == second.id
+        assert _event_types(await _collect(runner, first.id)).count("turn.finished") == 1
+    finally:
+        await runner.cancel_turn(second.id)
+        await runner.shutdown(0)
+
+
 @pytest.mark.asyncio
 async def test_cancel_during_backend_stream_marks_cancelled():
     store = InMemorySessionStore()
@@ -913,10 +979,11 @@ async def test_turn_store_storage_error_names_turn_store():
 async def test_startup_marks_orphaned_turns_server_restarted():
     store = InMemorySessionStore()
     now = datetime(2026, 1, 1, tzinfo=UTC)
+    session = await store.create(AgentConfig(id="agent-1", name="aodev"))
     await store.create_turn(
         Turn(
             id="orphan-1",
-            session_id="session-1",
+            session_id=session.id,
             status="running",
             backend_id="stub",
             input_message_id="msg-1",
@@ -1248,6 +1315,8 @@ async def test_turn_uses_agent_backend_and_model_binding():
     turn = await runner.start_turn(session.id, _user_message())
     await _wait_for_terminal(runner, turn.id)
     assert turn.backend_id == "stub"
+    assert turn.execution.participant_id == session.agent_participant.id
+    assert (await store.get_turn(turn.id)).execution.model == "captured-model"
     assert stub.calls == 1
     stored = await store.get(session.id)
     assert stored.agent.backend_id == "stub"
@@ -1270,6 +1339,7 @@ async def test_backend_override_is_temporary_and_current_agent_resumes():
     turn = await runner.start_turn(session.id, _user_message(), backend_id="other")
     await _wait_for_terminal(runner, turn.id)
     assert turn.backend_id == "other"
+    assert (await store.get_turn(turn.id)).execution.model is None
     assert other.calls == 1
     assert stub.calls == 0
     stored = await store.get(session.id)
@@ -1283,6 +1353,20 @@ async def test_backend_override_is_temporary_and_current_agent_resumes():
     stored = await store.get(session.id)
     assert stored.agent.backend_id == "stub"
     assert stored.agent.model == "captured-model"
+
+
+async def test_early_backend_failure_keeps_actor_and_unknown_model():
+    store = InMemorySessionStore()
+    session = await store.create(AgentConfig(id="agent-1", name="aodev"))
+    backend = ScriptedBackend(error=BackendError(BackendErrorKind.UNAVAILABLE, "offline"))
+    runner = _build_runner(store=store, backends={"stub": backend})
+    turn = await runner.start_turn(session.id, _user_message())
+    await _wait_for_terminal(runner, turn.id)
+    failed = await store.get_turn(turn.id)
+    assert failed.status == "failed"
+    assert failed.finished_at and failed.detail
+    assert failed.execution.participant_id == session.agent_participant.id
+    assert failed.execution.model is None
 
 
 @pytest.mark.asyncio

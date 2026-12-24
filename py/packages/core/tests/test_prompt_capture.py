@@ -470,6 +470,7 @@ async def test_turn_and_tool_continuation_keep_the_prompt_prefix_and_affinity(tm
                 == json.dumps(messages, ensure_ascii=False).encode()
             )
             assert request.conversation_id == session.id
+            assert request.participant_id == session.agent_participant.id
             assert request.temperature is request.max_tokens is None
         assert len(memory.list_calls) == 2
     finally:

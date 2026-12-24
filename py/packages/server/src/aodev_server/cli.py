@@ -13,6 +13,8 @@ import os
 import socket
 import sys
 import webbrowser
+from contextlib import aclosing, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Any
@@ -20,8 +22,16 @@ from urllib.parse import urlencode
 
 import typer
 import uvicorn
-from aodev_core.authors import AGENT_KIND
-from aodev_core.domain import BackendConfig, ReasoningPart, SkillContext, TextPart
+from aodev_core.authors import AGENT_KIND, local_human_author, runtime_author
+from aodev_core.domain import (
+    BackendConfig,
+    ReasoningPart,
+    SkillContext,
+    TextPart,
+    Turn,
+    TurnExecution,
+    UserMessage,
+)
 from aodev_core.error_reporting import (
     enable_server_error_reporting,
     report_server_error,
@@ -31,6 +41,7 @@ from aodev_core.events import (
     AgentEvent,
     ModelDelta,
     ModelInterrupted,
+    ModelResponded,
     TurnFailed,
     TurnFinished,
 )
@@ -563,51 +574,149 @@ async def _run_turn(
     user_input: str,
     *,
     show_events: bool,
-    store=None,
+    store: InMemorySessionStore | SqliteSessionStore,
     turn_id: str | None = None,
 ) -> str | None:
-    """Consume one turn, stream the reply to stdout, and return it (or None on failure)."""
+    """Admit and finalize one CLI turn while streaming its reply to stdout."""
 
-    reply_written = False
+    turn_id = turn_id or Uuid4IdGenerator().new_id()
+    owner = store.hold_cli_turn(turn_id) if isinstance(store, SqliteSessionStore) else nullcontext()
+    try:
+        with owner:
+            return await _run_owned_turn(
+                graph, user_input, show_events=show_events, store=store, turn_id=turn_id
+            )
+    except OSError as exc:
+        _echo_error(f"could not run the turn: {exc}")
+        return None
+
+
+async def _run_owned_turn(
+    graph,
+    user_input: str,
+    *,
+    show_events: bool,
+    store: InMemorySessionStore | SqliteSessionStore,
+    turn_id: str,
+) -> str | None:
+    clock = SystemClock()
+    ids = Uuid4IdGenerator()
     agent = getattr(graph, "turn_agent", None)
     if agent is None:
         agent = resolve_effective_agent(
             graph.agent, getattr(graph, "skill_context", SkillContext())
         )
-    async for event in graph.loop.run(
-        agent, graph.session_id, user_input=user_input, turn_id=turn_id
-    ):
-        if show_events:
-            _echo_service(_format_event(event))
-        if isinstance(event, ModelInterrupted):
-            # Standalone loop use persists the partial message through the
-            # ordinary guarded append; the loop owns no write of its own.
-            try:
-                await store.append(
-                    graph.session_id, [event.message], expected_count=event.expected_count
-                )
-            except (SessionConflict, StorageError) as exc:
-                _echo_error(f"failed to persist interrupted output: {exc}")
-            continue
-        if isinstance(event, ModelDelta) and event.part == "text":
-            if not reply_written:
-                reply_written = True
-            typer.echo(event.text, nl=False, color=_color_mode())
-        elif isinstance(event, TurnFinished):
-            if not reply_written:
-                typer.echo(event.message.text)
-            reply_written = True
-        elif isinstance(event, TurnFailed):
-            if reply_written:
-                typer.echo("", color=_color_mode())
-            _echo_error(
-                f"{event.reason.value}: {event.detail}"
-                + (f" (kind={event.error_kind.value})" if event.error_kind is not None else "")
+    try:
+        session = await store.get(graph.session_id)
+        participant = session.agent_participant
+        if participant is None:
+            raise StorageError("turn execution requires an agent membership")
+        message = UserMessage(
+            id=ids.new_id(),
+            content=(TextPart(user_input),),
+            author=local_human_author(),
+            participant_id=session.user_participant.id if session.user_participant else None,
+            turn_id=turn_id,
+        )
+        execution = TurnExecution(
+            participant.id,
+            model=agent.model or getattr(graph, "backend_model", None),
+            role_ids=getattr(graph, "turn_role_ids", ()),
+            role_values=agent.captured_role_values,
+        )
+        turn = Turn(
+            turn_id,
+            session.id,
+            "running",
+            backend_id=agent.backend_id,
+            input_message_id=message.id,
+            started_at=clock.now().isoformat(),
+            execution=execution,
+        )
+        await store.admit_turn(turn, message, expected_count=len(session.messages))
+    except (SessionConflict, SessionNotFound, StorageError) as exc:
+        _echo_error(str(exc))
+        return None
+
+    reply_written = False
+    finalized = False
+    try:
+        async with aclosing(
+            graph.loop.run(
+                agent, session.id, user_message=message, already_persisted=True, turn_id=turn_id
             )
-            return None
-    if reply_written:
-        typer.echo("")
-    return "" if reply_written else None
+        ) as events:
+            async for event in events:
+                if show_events:
+                    _echo_service(_format_event(event))
+                if isinstance(event, ModelInterrupted):
+                    finalized = await store.finalize_interruption(
+                        turn_id,
+                        session_id=session.id,
+                        message=event.message,
+                        expected_count=event.expected_count,
+                        detail="Generation stopped after the response repeated the same fragment.",
+                        finished_at=clock.now().isoformat(),
+                        source=event.message.author,
+                    )
+                elif isinstance(event, ModelResponded):
+                    if execution.model is None and event.completion.model is not None:
+                        stored_execution = await store.complete_turn_execution(
+                            turn_id, replace(execution, model=event.completion.model)
+                        )
+                        if stored_execution is not None:
+                            execution = stored_execution
+                elif isinstance(event, ModelDelta) and event.part == "text":
+                    reply_written = True
+                    typer.echo(event.text, nl=False, color=_color_mode())
+                elif isinstance(event, TurnFinished):
+                    finished = await store.finish_turn(
+                        turn_id, status="finished", finished_at=clock.now().isoformat()
+                    )
+                    finalized = True
+                    if not finished:
+                        return None
+                    if reply_written:
+                        typer.echo("")
+                    else:
+                        typer.echo(event.message.text)
+                    return ""
+                elif isinstance(event, TurnFailed):
+                    if not finalized:
+                        await store.finish_turn(
+                            turn_id,
+                            status="failed",
+                            reason=event.reason.value,
+                            detail=event.detail,
+                            error_kind=event.error_kind.value if event.error_kind else None,
+                            finished_at=clock.now().isoformat(),
+                            source=event.source,
+                        )
+                        finalized = True
+                    if reply_written:
+                        typer.echo("", color=_color_mode())
+                    _echo_error(
+                        f"{event.reason.value}: {event.detail}"
+                        + (f" (kind={event.error_kind.value})" if event.error_kind else "")
+                    )
+                    return None
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        await store.finish_turn(turn_id, status="cancelled", finished_at=clock.now().isoformat())
+        finalized = True
+        raise
+    except (SessionConflict, StorageError) as exc:
+        _echo_error(str(exc))
+    finally:
+        if not finalized:
+            await store.finish_turn(
+                turn_id,
+                status="failed",
+                reason="storage_error",
+                detail="The CLI turn ended before committing an outcome.",
+                finished_at=clock.now().isoformat(),
+                source=runtime_author("turn-runner"),
+            )
+    return None
 
 
 async def _save_cli_memory(

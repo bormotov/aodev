@@ -1756,6 +1756,9 @@ export interface paths {
          *     for an interrupted generation: after SSE retention expires, the
          *     interrupted assistant message is read here with generation.finish_reason
          *     `interrupted` and its interruption object.
+         *     Linked messages carry the originating turn ID independently of authorship.
+         *     Inherited messages retain their original linkage. An inherited link does
+         *     not grant access to the originating turn. Unlinked messages omit the field.
          */
         get: operations["listMessages"];
         put?: never;
@@ -1877,7 +1880,8 @@ export interface paths {
          *     streamTurnEvents; closing that connection does not cancel the turn.
          *     The body carries exactly one of text (shorthand) or content (typed
          *     parts), and optional overrides (backend_id, max_steps) that apply to
-         *     this turn only.
+         *     this turn only. The server assigns the turn ID and links the admitted
+         *     input to it. A client-supplied turn_id is a validation error.
          */
         post: operations["createTurn"];
         delete?: never;
@@ -1921,6 +1925,8 @@ export interface paths {
          *     may reconnect with Last-Event-ID; events no longer retained fail with
          *     410 events_expired. Closing this connection does not cancel the turn.
          *     The live stream and replay omit model.delta events with empty text.
+         *     Events produced by the turn carry its turn_id. This ID matches the
+         *     turn_id of an embedded message and the id of an embedded terminal Turn.
          *     Implementations advertising user-input stream user_input.requested and
          *     user_input.resolved here and keep the stream open with heartbeats while
          *     waiting.
@@ -4195,6 +4201,8 @@ export interface components {
              *     system, automated and cross-session records.
              */
             participant_id?: string;
+            /** @description Originating turn ID. Omitted for unlinked messages. */
+            turn_id?: string;
         };
         AssistantMessage: {
             author: components["schemas"]["Author"];
@@ -4214,6 +4222,8 @@ export interface components {
              *     system, automated and cross-session records.
              */
             participant_id?: string;
+            /** @description Originating turn ID. Omitted for unlinked messages. */
+            turn_id?: string;
         };
         ToolMessage: {
             author: components["schemas"]["Author"];
@@ -4232,6 +4242,8 @@ export interface components {
              *     system, automated and cross-session records.
              */
             participant_id?: string;
+            /** @description Originating turn ID. Omitted for unlinked messages. */
+            turn_id?: string;
         };
         Message: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolMessage"];
         ContentPart: components["schemas"]["TextPart"] | components["schemas"]["ReasoningPart"] | components["schemas"]["UnknownPart"];
@@ -4335,7 +4347,7 @@ export interface components {
              * @enum {string}
              */
             type: "turn.started" | "memory.recalled" | "model.requested" | "model.delta" | "model.responded" | "model.interrupted" | "tool.called" | "tool.returned" | "turn.finished" | "turn.failed" | "turn.cancelled" | "user_input.requested" | "user_input.resolved";
-            /** @description Id of the turn this event belongs to. */
+            /** @description Originating turn ID. Matches message.turn_id or turn.id when present. */
             turn_id?: string;
             /** @description Backend step number (model.requested, model.delta, model.responded, model.interrupted). */
             step?: number;

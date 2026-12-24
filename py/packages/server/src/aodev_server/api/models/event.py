@@ -252,6 +252,11 @@ class ToolMessage(BaseModel):
         ),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    turn_id: str | None = Field(
+        None,
+        description=("Originating turn ID. Omitted for unlinked messages."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class Mode(Enum):
@@ -440,6 +445,11 @@ class UserMessage(BaseModel):
         ),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    turn_id: str | None = Field(
+        None,
+        description=("Originating turn ID. Omitted for unlinked messages."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
 
 
 class AssistantMessage(BaseModel):
@@ -461,6 +471,11 @@ class AssistantMessage(BaseModel):
             "tem, automated and cross-session"
             " records."
         ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    turn_id: str | None = Field(
+        None,
+        description=("Originating turn ID. Omitted for unlinked messages."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
 
@@ -524,7 +539,7 @@ class TurnEvent(BaseModel):
     type: Type = Field(..., description="Event type.")
     turn_id: str | None = Field(
         None,
-        description=("Id of the turn this event belongs to."),
+        description=("Originating turn ID. Matches message.turn_id or turn.id when present."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
     step: int | None = Field(

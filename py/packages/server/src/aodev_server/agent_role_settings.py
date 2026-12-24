@@ -318,6 +318,14 @@ def legacy_patch_settings(
     )
 
 
+def active_turn_role_ids(
+    agent: AgentConfig, session_roles: Sequence[AgentRole] = ()
+) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(role.id for role in (agent.role, *session_roles) if role is not None)
+    )
+
+
 async def capture_turn_role_settings(
     agent: AgentConfig,
     catalog: AgentDefaultsCatalog,

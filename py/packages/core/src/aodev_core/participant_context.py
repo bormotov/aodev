@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import TypeGuard
 
@@ -83,6 +84,20 @@ class ViewedMessage:
     source_positions: tuple[int, ...]
     # Keep legacy compaction estimates for replay placeholders.
     original_text_bytes: int | None = None
+
+
+def projection_bytes(messages: Sequence[ViewedMessage]) -> int:
+    # Fixed per-message overhead is only used to compare projections; it never
+    # enters the prompt itself.
+    return sum(
+        32
+        + (
+            message.original_text_bytes
+            if message.original_text_bytes is not None
+            else len(message.message.text.encode("utf-8"))
+        )
+        for message in messages
+    )
 
 
 def _local_user(message: Message) -> TypeGuard[UserMessage]:

@@ -1816,7 +1816,14 @@ def test_session_backend_error_history_survives_restart_and_stays_out_of_prompts
     second_app = _build_app(backends={"stub": backend}, store=SqliteSessionStore(database))
     with TestClient(second_app) as client:
         assert last_event_id > 0
-        assert client.get(f"/v1/sessions/{session_id}/turns/{turn['id']}").status_code == 404
+        turn_path = f"/v1/sessions/{session_id}/turns/{turn['id']}"
+        recovered = client.get(turn_path)
+        assert recovered.status_code == 200
+        assert recovered.json()["status"] == "failed"
+        assert recovered.json()["reason"] == "backend_error"
+        expired = client.get(f"{turn_path}/events", headers={"Last-Event-ID": str(last_event_id)})
+        assert expired.status_code == 410
+        assert expired.json()["code"] == "events_expired"
         (failure,) = client.get(f"/v1/sessions/{session_id}/backend-errors").json()["items"]
         assert failure["turn_id"] == turn["id"]
         assert failure["detail"] == "The inference backend could not complete the request."

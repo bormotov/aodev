@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from aodev_core.agent_roles import AccessScope, AgentRole, AgentRoleSettings, AgentSettingValues
 from aodev_core.delegation import AssignmentDisposition, DelegatedAssignment, DelegationSettings
-from aodev_core.errors import ProjectWorkspaceMismatch
+from aodev_core.errors import ParticipantReferenceError, ProjectWorkspaceMismatch
 from aodev_core.session_panel import SessionPanel
 from aodev_core.skill_refs import SkillAttachment, legacy_attachments
 
@@ -169,6 +169,11 @@ def _validate_participant_id(participant_id: str | None) -> None:
         raise ValueError("participant id must be nonempty text")
 
 
+def _validate_turn_id(turn_id: str | None) -> None:
+    if turn_id is not None and (not isinstance(turn_id, str) or not turn_id):
+        raise ValueError("turn id must be nonempty text")
+
+
 class _MessageText:
     __slots__ = ()
     content: tuple[ContentPart, ...]
@@ -251,6 +256,7 @@ class UserMessage(_MessageText):
     allow_unknown: InitVar[bool] = False
     command: CommandProvenance | None = None
     delegation: DelegatedAssignment | None = None
+    turn_id: str | None = None
     role: Literal["user"] = field(default="user", init=False)
 
     def __post_init__(self, allow_unknown: bool) -> None:
@@ -259,6 +265,7 @@ class UserMessage(_MessageText):
         _validate_parts(self.content, reasoning=False, unknown=allow_unknown)
         _validate_author(self.author)
         _validate_participant_id(self.participant_id)
+        _validate_turn_id(self.turn_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +278,7 @@ class AssistantMessage(_MessageText):
     author: Author | None = None
     participant_id: str | None = None
     allow_unknown: InitVar[bool] = False
+    turn_id: str | None = None
     role: Literal["assistant"] = field(default="assistant", init=False)
 
     def __post_init__(self, allow_unknown: bool) -> None:
@@ -279,6 +287,7 @@ class AssistantMessage(_MessageText):
         _validate_parts(self.content, reasoning=True, unknown=allow_unknown)
         _validate_author(self.author)
         _validate_participant_id(self.participant_id)
+        _validate_turn_id(self.turn_id)
         if not isinstance(self.tool_calls, tuple) or not all(
             isinstance(c, ToolCall) for c in self.tool_calls
         ):
@@ -294,6 +303,7 @@ class ToolMessage(_MessageText):
     author: Author | None = None
     participant_id: str | None = None
     allow_unknown: InitVar[bool] = False
+    turn_id: str | None = None
     role: Literal["tool"] = field(default="tool", init=False)
 
     def __post_init__(self, allow_unknown: bool) -> None:
@@ -304,6 +314,7 @@ class ToolMessage(_MessageText):
         _validate_parts(self.content, reasoning=False, unknown=allow_unknown)
         _validate_author(self.author)
         _validate_participant_id(self.participant_id)
+        _validate_turn_id(self.turn_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,6 +403,7 @@ class CompletionRequest:
     conversation_id: str | None = None
     tool_executor: ToolExecutor | None = None
     model: str | None = None
+    participant_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -856,6 +868,34 @@ class SessionCompaction:
 
 
 @dataclass(frozen=True, slots=True)
+class ParticipantState:
+    """Stored context for one membership in a session."""
+
+    compaction: SessionCompaction | None = None
+    usage: Usage = Usage()
+    context_size_bytes: int | None = None
+
+    def __post_init__(self) -> None:
+        size = self.context_size_bytes
+        if size is not None and (type(size) is not int or size < 0):
+            raise ValueError("context size must be a nonnegative byte count")
+
+    def with_model_step(self, usage: Usage | None, context_size_bytes: int) -> ParticipantState:
+        def add(known: int | None, count: int | None) -> int | None:
+            return known if count is None else (known or 0) + count
+
+        reported = usage or Usage()
+        return replace(
+            self,
+            usage=Usage(
+                add(self.usage.prompt_tokens, reported.prompt_tokens),
+                add(self.usage.completion_tokens, reported.completion_tokens),
+            ),
+            context_size_bytes=context_size_bytes,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class SessionLineage:
     """Immediate parent and inclusive inherited message position."""
 
@@ -927,6 +967,12 @@ class Session:
             (participant for participant in self.participants if participant.kind == "agent"),
             None,
         )
+
+    def require_participant(self, participant_id: str) -> SessionParticipant:
+        for participant in self.participants:
+            if participant.id == participant_id:
+                return participant
+        raise ParticipantReferenceError(participant_id, self.id)
 
     @property
     def selected_role_ids(self) -> tuple[str, ...]:
@@ -1212,6 +1258,45 @@ class SaveCoverage:
 
 
 @dataclass(frozen=True, slots=True)
+class TurnExecution:
+    """Internal snapshot of the acting membership and effective selection."""
+
+    participant_id: str
+    model: str | None = None
+    role_ids: tuple[str, ...] = ()
+    role_values: AgentSettingValues | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.participant_id, str) or not self.participant_id:
+            raise ValueError("acting participant id is required")
+        if self.model is not None and (not isinstance(self.model, str) or not self.model):
+            raise ValueError("model must be nonempty text when known")
+        if not isinstance(self.role_ids, tuple) or any(
+            not isinstance(role_id, str) or not role_id for role_id in self.role_ids
+        ):
+            raise ValueError("turn role IDs must be a tuple of nonempty strings")
+        if len(set(self.role_ids)) != len(self.role_ids):
+            raise ValueError("turn role IDs must be distinct")
+        if self.role_values is not None and not isinstance(self.role_values, AgentSettingValues):
+            raise ValueError("turn role values must be AgentSettingValues")
+
+    def validate_membership(self, session: Session) -> None:
+        participant = session.require_participant(self.participant_id)
+        if participant.kind != "agent":
+            raise ValueError("a turn must be executed by an agent participant")
+
+    def complete_from(self, captured: TurnExecution) -> TurnExecution:
+        if self.participant_id != captured.participant_id:
+            raise ValueError("turn execution cannot change its acting participant")
+        return replace(
+            self,
+            model=self.model if self.model is not None else captured.model,
+            role_ids=self.role_ids if self.role_values is not None else captured.role_ids,
+            role_values=self.role_values if self.role_values is not None else captured.role_values,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Turn:
     """A durable turn record, decoupled from any client connection.
 
@@ -1231,6 +1316,7 @@ class Turn:
     started_at: str | None = None
     finished_at: str | None = None
     source: Author | None = None
+    execution: TurnExecution | None = None
 
 
 @dataclass(frozen=True, slots=True)

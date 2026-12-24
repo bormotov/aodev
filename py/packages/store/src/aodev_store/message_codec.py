@@ -20,6 +20,7 @@ from aodev_core.domain import (
     TextPart,
     ToolCall,
     ToolMessage,
+    Turn,
     UnknownPart,
     Usage,
     UserMessage,
@@ -30,6 +31,28 @@ def stored_message(message: Message, timestamp: str) -> Message:
     if isinstance(message, SystemMessage):
         raise ValueError("system messages cannot be stored in sessions")
     return replace(message, created_at=message.created_at or timestamp, allow_unknown=True)
+
+
+def bind_turn_input(turn: Turn, message: UserMessage) -> UserMessage:
+    if turn.status != "running" or turn.input_message_id != message.id:
+        raise ValueError("admission requires a running turn and its input message")
+    if message.turn_id not in (None, turn.id):
+        raise ValueError("admitted input must belong to its own turn")
+    return replace(message, turn_id=turn.id, allow_unknown=True)
+
+
+def link_interrupted_message(message: AssistantMessage, turn_id: str) -> AssistantMessage:
+    if not isinstance(message, AssistantMessage):
+        raise ValueError("an interrupted generation must store an assistant message")
+    generation = message.generation
+    interruption = generation.interruption if generation else None
+    if message.turn_id not in (None, turn_id) or (
+        interruption is not None and interruption.turn_id not in (None, turn_id)
+    ):
+        raise ValueError("interrupted message must belong to the failing turn")
+    if generation is not None and interruption is not None:
+        generation = replace(generation, interruption=replace(interruption, turn_id=turn_id))
+    return replace(message, turn_id=turn_id, generation=generation, allow_unknown=True)
 
 
 def message_is_visible(message: Message) -> bool:
@@ -107,6 +130,7 @@ def row_to_message(row) -> Message:
         "created_at": row["created_at"],
         "author": author_from_json(row["author_json"]),
         "participant_id": row["participant_id"] if "participant_id" in row.keys() else None,
+        "turn_id": row["turn_id"] if "turn_id" in row.keys() else None,
         "allow_unknown": True,
     }
     if row["role"] == "user":

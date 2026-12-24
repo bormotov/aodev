@@ -79,13 +79,14 @@ from aodev_core.memory import (
     resolve_session_memory_context,
 )
 from aodev_core.memory_tools import session_memory_tools
-from aodev_core.participant_context import LOAD_SKILL_AUTHOR, LogSnapshot, view
+from aodev_core.participant_context import LOAD_SKILL_AUTHOR, LogSnapshot, projection_bytes, view
 from aodev_core.protocols import (
     Clock,
     IdGenerator,
     InferenceBackend,
     LabeledTool,
     MemoryList,
+    ParticipantStateStore,
     SessionStore,
     Tool,
     ToolRegistry,
@@ -354,6 +355,7 @@ class AgentLoop:
                 content=(TextPart(user_input),),
                 author=local_human_author(),
                 participant_id=user_participant_id,
+                turn_id=turn_id,
             )
         elif (
             not already_persisted
@@ -363,6 +365,8 @@ class AgentLoop:
             and (user_message.author is None or user_message.author.kind == HUMAN_KIND)
         ):
             user_message = replace(user_message, participant_id=user_participant_id)
+        if not already_persisted and user_message is not None and turn_id is not None:
+            user_message = replace(user_message, turn_id=turn_id, allow_unknown=True)
 
         # The caller resolves the current agent once at turn start. Session
         # reads here are for transcript history; never replace that stable
@@ -371,6 +375,10 @@ class AgentLoop:
         messages = list(session.messages)
         historical_count = expected_count = len(messages)
         compaction = session.compaction
+        if agent_participant_id is not None and isinstance(self._sessions, ParticipantStateStore):
+            compaction = (
+                await self._sessions.get_participant_state(session_id, agent_participant_id)
+            ).compaction
         if not already_persisted:
             try:
                 await self._sessions.append(
@@ -621,6 +629,7 @@ class AgentLoop:
                         tool_call_id=result.tool_call_id,
                         author=result_author,
                         participant_id=agent_participant_id,
+                        turn_id=turn_id,
                     )
                 ]
                 if result.assignment_disposition is not None:
@@ -633,6 +642,7 @@ class AgentLoop:
                             tool_call_id=skipped.id,
                             author=result_author,
                             participant_id=agent_participant_id,
+                            turn_id=turn_id,
                         )
                         for skipped in pending_calls[index + 1 :]
                     )
@@ -682,6 +692,7 @@ class AgentLoop:
             prompt = self._build_prompt(
                 system_prompt, digest, tuple(item.message for item in history)
             )
+            context_size_bytes = projection_bytes(history)
             yield ModelRequested(
                 step=steps,
                 message_count=len(prompt),
@@ -711,7 +722,9 @@ class AgentLoop:
                     participant_id=agent_participant_id,
                     session_id=session_id,
                     turn_id=resolved_turn_id,
+                    message_turn_id=turn_id,
                     prompt=prompt,
+                    context_size_bytes=context_size_bytes,
                     tool_specs=tool_specs,
                     skill_loader=skill_loader,
                     memory_tools=memory_tools,
@@ -738,6 +751,14 @@ class AgentLoop:
                     messages = list(latest.messages)
                     historical_count = expected_count = len(messages)
                     compaction = latest.compaction
+                    if agent_participant_id is not None and isinstance(
+                        self._sessions, ParticipantStateStore
+                    ):
+                        compaction = (
+                            await self._sessions.get_participant_state(
+                                session_id, agent_participant_id
+                            )
+                        ).compaction
                     system_prompt = retry_prompt
                     pending_calls = ()
                     continue
@@ -753,6 +774,7 @@ class AgentLoop:
                             tools=tool_specs,
                             conversation_id=session_id,
                             model=agent.model,
+                            participant_id=agent_participant_id,
                         ),
                         session_id,
                         resolved_turn_id,
@@ -795,6 +817,7 @@ class AgentLoop:
                                     agent=agent,
                                     author=author,
                                     participant_id=agent_participant_id,
+                                    turn_id=turn_id,
                                     steps=steps,
                                     started=started,
                                     expected_count=expected_count,
@@ -864,6 +887,7 @@ class AgentLoop:
                 tool_calls=labeled_calls,
                 author=author,
                 participant_id=agent_participant_id,
+                turn_id=turn_id,
                 generation=GenerationInfo(
                     backend_id=agent.backend_id,
                     model=completion.model,
@@ -873,8 +897,13 @@ class AgentLoop:
                 ),
             )
             try:
-                stored = await self._sessions.append(
-                    session_id, [assistant_message], expected_count=expected_count
+                stored_assistant = await self._append_model_response(
+                    session_id,
+                    resolved_turn_id,
+                    steps,
+                    assistant_message,
+                    expected_count=expected_count,
+                    context_size_bytes=context_size_bytes,
                 )
             except SessionConflict as exc:
                 yield self._failure(
@@ -893,7 +922,6 @@ class AgentLoop:
                     source=runtime_author("session-store"),
                 )
                 return
-            stored_assistant = stored[0]
             messages.append(stored_assistant)
             expected_count += 1
 
@@ -926,6 +954,30 @@ class AgentLoop:
 
             pending_calls = tuple(completion.tool_calls)
 
+    async def _append_model_response(
+        self,
+        session_id: str,
+        turn_id: str,
+        step: int,
+        message: AssistantMessage,
+        *,
+        expected_count: int,
+        context_size_bytes: int,
+    ) -> Message:
+        if message.participant_id is not None and isinstance(self._sessions, ParticipantStateStore):
+            return await self._sessions.append_model_step(
+                session_id,
+                turn_id,
+                step,
+                message,
+                expected_count=expected_count,
+                context_size_bytes=context_size_bytes,
+            )
+        (stored,) = await self._sessions.append(
+            session_id, (message,), expected_count=expected_count
+        )
+        return stored
+
     async def _run_native_turn(
         self,
         *,
@@ -935,7 +987,9 @@ class AgentLoop:
         participant_id: str | None = None,
         session_id: str,
         turn_id: str,
+        message_turn_id: str | None,
         prompt: Sequence[Message],
+        context_size_bytes: int,
         tool_specs: tuple[ToolSpec, ...],
         skill_loader: LoadSkillTool | None,
         memory_tools: ToolRegistry,
@@ -979,6 +1033,7 @@ class AgentLoop:
                         conversation_id=session_id,
                         tool_executor=executor,
                         model=agent.model,
+                        participant_id=participant_id,
                     ),
                     session_id,
                     turn_id,
@@ -1023,6 +1078,7 @@ class AgentLoop:
                                     agent=agent,
                                     author=author,
                                     participant_id=participant_id,
+                                    turn_id=message_turn_id,
                                     steps=steps,
                                     started=started,
                                     expected_count=expected_count,
@@ -1068,6 +1124,7 @@ class AgentLoop:
                             author=author,
                             participant_id=participant_id,
                             generation=GenerationInfo(backend_id=agent.backend_id),
+                            turn_id=message_turn_id,
                         )
                         stored = await self._sessions.append(
                             session_id, [assistant], expected_count=expected_count
@@ -1116,6 +1173,7 @@ class AgentLoop:
                             tool_call_id=result.tool_call_id,
                             author=result.author,
                             participant_id=participant_id,
+                            turn_id=message_turn_id,
                         )
                         stored_tool = await self._sessions.append(
                             session_id, [tool_message], expected_count=expected_count
@@ -1173,6 +1231,7 @@ class AgentLoop:
             content=tuple(segment),
             author=author,
             participant_id=participant_id,
+            turn_id=message_turn_id,
             generation=GenerationInfo(
                 backend_id=agent.backend_id,
                 model=done.model,
@@ -1182,7 +1241,14 @@ class AgentLoop:
             ),
         )
         try:
-            stored = await self._sessions.append(session_id, [final], expected_count=expected_count)
+            stored_final = await self._append_model_response(
+                session_id,
+                turn_id,
+                steps,
+                final,
+                expected_count=expected_count,
+                context_size_bytes=context_size_bytes,
+            )
         except SessionConflict as exc:
             yield self._failure(
                 log,
@@ -1209,9 +1275,9 @@ class AgentLoop:
                 model=done.model,
             ),
             duration_ms=duration_ms,
-            message=stored[0],
+            message=stored_final,
         )
-        yield TurnFinished(message=stored[0])
+        yield TurnFinished(message=stored_final)
         log.info("turn finished steps={}", steps)
 
     def _resolve_tool(
@@ -1299,6 +1365,7 @@ class AgentLoop:
         agent: AgentConfig,
         author: Author,
         participant_id: str | None = None,
+        turn_id: str | None = None,
         steps: int,
         started: datetime,
         expected_count: int,
@@ -1317,6 +1384,7 @@ class AgentLoop:
             content=tuple(content),
             author=author,
             participant_id=participant_id,
+            turn_id=turn_id,
             generation=GenerationInfo(
                 backend_id=agent.backend_id,
                 finish_reason="interrupted",
@@ -1325,6 +1393,7 @@ class AgentLoop:
                     kind="repetition_detected",
                     part=detection.part,
                     sample=detection.sample,
+                    turn_id=turn_id,
                 ),
             ),
         )

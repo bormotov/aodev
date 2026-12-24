@@ -64,7 +64,7 @@ async def test_upgrade_from_27_and_restore_verified_backup(tmp_path, monkeypatch
 async def test_nested_history_paginates_and_deletion_rechecks_membership(tmp_path):
     store = SqliteSessionStore(tmp_path / "sessions.db")
     root = await store.create(AgentConfig("agent", "Agent"))
-    original = UserMessage("original", (TextPart("original"),))
+    original = UserMessage("original", (TextPart("original"),), turn_id="origin-turn")
     await store.append(root.id, [original])
     child = await text_branch(store, root.id, "child")
     await store.finish_turn(child.id, status="finished")
@@ -93,6 +93,7 @@ async def test_nested_history_paginates_and_deletion_rechecks_membership(tmp_pat
         child.input_message_id,
         grandchild.input_message_id,
     ]
+    assert [m.turn_id for m in messages] == ["origin-turn", child.id, grandchild.id]
     with pytest.raises(SessionBranchError, match="session_has_descendants"):
         await store.delete(root.id)
     _, refreshed = await store.preview_deletion(root.id, None)
@@ -208,6 +209,12 @@ async def test_branch_preserves_compaction_and_only_captured_command_results(tmp
     branch = await store.get(child.session_id)
     assert branch.compaction.summary == "First summary"
     assert (await store.get(root.id)).compaction.summary == "Later summary"
+    assert (
+        await store.get_participant_state(branch.id, branch.agent_participant.id)
+    ).compaction == branch.compaction
+    assert (
+        await store.get_participant_state(branch.id, branch.user_participant.id)
+    ).compaction is None
     invocations = (await store.list_command_invocations(branch.id, 10)).items
     assert [invocation.id for invocation in invocations] == ["old", pending.id]
     assert invocations[1].status == "running"

@@ -121,7 +121,9 @@ def test_http_turn_keeps_role_snapshot_and_disabled_features_stay_unavailable(
         assert agent["settings"]["effective"]["access_scope"] == "project"
         assert agent["settings"]["effective"]["tools"]["exec"] is True
         assert agent["id"] in {item["id"] for item in client.get("/v1/agents").json()["items"]}
-        session = client.post("/v1/sessions", json={"agent_id": agent["id"]}).headers["location"]
+        session = client.post(
+            "/v1/sessions", json={"agent_id": agent["id"], "session_role_ids": [role["id"]]}
+        ).headers["location"]
         turn = client.post(f"{session}/turns", json={"text": "First turn"})
         assert turn.status_code == 202, turn.text
         try:
@@ -139,6 +141,9 @@ def test_http_turn_keeps_role_snapshot_and_disabled_features_stay_unavailable(
             client, turn.headers["location"], lambda data: data["status"] != "running"
         )
         assert terminal["status"] == "finished", terminal
+        recorded = asyncio.run(store.get_turn(turn.json()["id"]))
+        assert recorded.execution.role_ids == (role["id"],)
+        assert recorded.execution.role_values.tools["pwd"] is True
         run_turn(client, session, "Next turn in the same session")
         assert len(backend.advertised) == 3
         assert all("pwd" in tools for tools in backend.advertised[:2])
@@ -575,6 +580,10 @@ def test_waiting_turn_retains_its_role_values_after_restart(tmp_path: Path) -> N
             client, turn.headers["location"], lambda data: data["status"] != "running"
         )
         assert terminal["status"] == "finished", terminal
+        persisted_store = SqliteSessionStore(database)
+        recorded = asyncio.run(persisted_store.get_turn(turn.json()["id"]))
+        assert recorded.execution.role_ids == (role.json()["id"],)
+        assert recorded.execution.role_values.tools.get("echo", True) is True
         run_turn(client, session, "Next turn")
         assert "echo" in after.advertised[0]
         assert "echo" not in after.advertised[-1]

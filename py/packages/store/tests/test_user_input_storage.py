@@ -14,6 +14,7 @@ from aodev_core.domain import (
     Turn,
     UserMessage,
 )
+from aodev_core.errors import StorageError
 from aodev_core.user_input import (
     UserInputOutcome,
     UserInputPhase,
@@ -94,6 +95,113 @@ async def _seed_turn(store, turn_id: str = "turn-1", *, agent_name: str = "agent
         )
     )
     return session, call
+
+
+async def _seed_v37(path, monkeypatch):
+    with monkeypatch.context() as legacy:
+        legacy.setattr(sqlite_store, "SCHEMA_VERSION", 37)
+        legacy.setattr(
+            sqlite_store,
+            "MIGRATIONS",
+            tuple(entry for entry in sqlite_store.MIGRATIONS if entry[0] <= 37),
+        )
+        store = SqliteSessionStore(path)
+        session, call = await _seed_turn(store)
+        checkpoint = await store.publish_user_input(
+            "turn-1",
+            session_id=session.id,
+            request=_request(),
+            call_id=call.id,
+            actor=local_human_author(),
+            history_position=2,
+            continuation={"step": 1},
+        )
+        await store.aclose()
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """UPDATE sessions SET compaction_summary = 'Earlier context',
+               compaction_boundary_id = 'm-1', compaction_created_at = ? WHERE id = ?""",
+            (checkpoint.created_at, session.id),
+        )
+    return session, checkpoint
+
+
+async def test_v38_migrates_compaction_and_preserves_suspended_turn(tmp_path, monkeypatch):
+    path = tmp_path / "sessions.db"
+    session, checkpoint = await _seed_v37(path, monkeypatch)
+    store = SqliteSessionStore(path)
+    assert await store.schema_version() == 38
+    assert await store.get_user_input("turn-1") == checkpoint
+    turn = await store.active_turn_for_session(session.id)
+    assert turn is not None and turn.id == "turn-1" and turn.execution is None
+    assert session.agent_participant is not None
+    await store.aclose()
+
+    backup = path.with_suffix(".db.bak-37")
+    with sqlite3.connect(backup) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (37,)
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert db.execute("SELECT compaction_boundary_id FROM sessions").fetchone() == ("m-1",)
+        assert db.execute("SELECT phase FROM user_input_checkpoints").fetchone() == ("pending",)
+    stamp = backup.stat().st_mtime_ns
+
+    with sqlite3.connect(path) as db:
+        state = db.execute(
+            "SELECT participant_id, compaction_summary, compaction_boundary_id,"
+            " compaction_created_at, prompt_tokens, completion_tokens, context_size_bytes"
+            " FROM participant_state"
+        ).fetchall()
+        assert state == [
+            (
+                session.agent_participant.id,
+                "Earlier context",
+                "m-1",
+                checkpoint.created_at,
+                None,
+                None,
+                None,
+            )
+        ]
+        assert db.execute("SELECT id, turn_id FROM messages ORDER BY seq").fetchall() == [
+            ("m-1", None),
+            ("m-2", None),
+        ]
+        db.execute("UPDATE messages SET turn_id = 'turn-1' WHERE id = 'm-2'")
+
+    reopened = SqliteSessionStore(path)
+    assert await reopened.schema_version() == 38
+    assert await reopened.get_user_input("turn-1") == checkpoint
+    assert [message.turn_id for message in (await reopened.get(session.id)).messages] == [
+        None,
+        "turn-1",
+    ]
+    await reopened.aclose()
+    assert backup.stat().st_mtime_ns == stamp
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT id, turn_id FROM messages ORDER BY seq").fetchall() == [
+            ("m-1", None),
+            ("m-2", "turn-1"),
+        ]
+
+
+async def test_v38_aborts_on_missing_checkpoint_owner(tmp_path, monkeypatch):
+    path = tmp_path / "sessions.db"
+    session, _ = await _seed_v37(path, monkeypatch)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "DELETE FROM session_participants WHERE session_id = ? AND kind = 'agent'",
+            (session.id,),
+        )
+    with pytest.raises(StorageError):
+        await SqliteSessionStore(path).schema_version()
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (37,)
+        assert db.execute("SELECT compaction_boundary_id FROM sessions").fetchone() == ("m-1",)
+        assert (
+            db.execute("SELECT name FROM sqlite_master WHERE name = 'participant_state'").fetchone()
+            is None
+        )
+    assert path.with_suffix(".db.bak-37").is_file()
 
 
 async def test_user_input_migration_preserves_transcript_and_turns(tmp_path, monkeypatch):

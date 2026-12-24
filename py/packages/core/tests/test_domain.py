@@ -12,6 +12,7 @@ from aodev_core.domain import (
     CompletionRequest,
     Done,
     MemoryRecord,
+    ParticipantState,
     Session,
     SessionParticipant,
     SystemMessage,
@@ -22,9 +23,11 @@ from aodev_core.domain import (
     ToolMessage,
     ToolResult,
     ToolSpec,
+    TurnExecution,
     Usage,
     UserMessage,
 )
+from aodev_core.errors import ParticipantReferenceError
 
 DOMAIN_OBJECTS = [
     ToolCall(id="call-1", name="echo"),
@@ -70,6 +73,55 @@ def test_messages_support_four_roles() -> None:
     )
     assert tuple(message.role for message in messages) == ROLES
     assert all(message.text == "text" for message in messages)
+
+
+def test_turn_links_are_optional_and_independent_of_authorship() -> None:
+    author = Author("tool", "executor")
+    messages = (
+        UserMessage("input", (), turn_id="turn-a"),
+        AssistantMessage("reply", (), turn_id="turn-a"),
+        ToolMessage("result", "call", (), author=author, participant_id="agent", turn_id="turn-a"),
+    )
+    for message in messages:
+        assert message.turn_id == "turn-a"
+        assert dataclasses.replace(message, turn_id=None).turn_id is None
+        with pytest.raises(ValueError, match="turn id"):
+            dataclasses.replace(message, turn_id="")
+    assert messages[-1].author == author
+    assert messages[-1].participant_id == "agent"
+
+
+def test_execution_actor_uses_local_membership_without_altering_session_settings() -> None:
+    session = Session(
+        "chat",
+        title="Working session",
+        project_id="project",
+        participants=(
+            SessionParticipant("person", "user"),
+            SessionParticipant("actor", "agent", "configured-agent", ("session-role",)),
+        ),
+    )
+    execution = TurnExecution("actor", role_ids=("agent-role", "session-role"))
+    execution.validate_membership(session)
+    with pytest.raises(ParticipantReferenceError):
+        TurnExecution("configured-agent").validate_membership(session)
+    with pytest.raises(ValueError, match="agent participant"):
+        TurnExecution("person").validate_membership(session)
+    assert execution.model is None
+    assert execution.role_values is None
+    assert session.title == "Working session"
+    assert session.project_id == "project"
+    assert session.selected_role_ids == ("session-role",)
+
+
+def test_participant_state_preserves_unknown_measurements() -> None:
+    assert ParticipantState().usage == Usage()
+    assert ParticipantState().context_size_bytes is None
+    measured = ParticipantState(usage=Usage(prompt_tokens=0), context_size_bytes=0)
+    assert measured.usage.prompt_tokens == measured.context_size_bytes == 0
+    assert measured.usage.completion_tokens is None
+    with pytest.raises(ValueError, match="context size"):
+        ParticipantState(context_size_bytes=-1)
 
 
 def test_agent_config_defaults_to_100_steps() -> None:

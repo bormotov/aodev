@@ -128,4 +128,25 @@ POST /v1/sessions
 - Branches project inherited references into the reading branch's own memberships; source history is
   never rewritten. Entries without a matching member stay unassigned.
 - Client input stays strict: `session_participants` is rejected in session creation and patch bodies,
-  and `participant_id` in turn input.
+  and `participant_id` and `turn_id` in turn input.
+
+## Chat settings, participant context, and turns
+
+The title, project, panel, lineage, and transcript belong to the chat. A
+compaction checkpoint belongs to the acting membership in that chat. The agent
+uses its checkpoint and retained transcript suffix for generation. A branch
+starts with its own checkpoint for the inherited prefix.
+
+The acting membership also owns accumulated provider token counts and the
+latest projected history size in bytes. A completed tool-producing model step
+can contribute usage before the turn finishes. Unreported counts remain
+unknown. Resuming a wait adds newly completed steps once. Reusable local model
+sessions are scoped by chat and membership.
+
+An admitted turn records the acting membership, backend, effective model when
+known, and resolved roles internally. Later configuration edits do not change
+that record. For example, a person's input, an assistant's tool call, and the
+executor's tool result may all carry `turn_id: "turn-17"` while keeping their
+own authors and participant references. A branch keeps the original link on
+inherited messages and assigns its own turn ID to newly produced output.
+History with no recorded link omits the field.

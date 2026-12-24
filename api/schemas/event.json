@@ -28,7 +28,7 @@
     "turn_id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
-      "description": "Id of the turn this event belongs to."
+      "description": "Originating turn ID. Matches message.turn_id or turn.id when present."
     },
     "step": {
       "type": "integer",

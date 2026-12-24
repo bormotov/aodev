@@ -5110,7 +5110,7 @@ def create_app(
     async def get_turn(request: Request) -> Response:
         turn_id = request.path_params["turn_id"]
         turn = await runner.get_turn(turn_id)
-        if turn is None:
+        if turn is None or turn.session_id != request.path_params["session_id"]:
             return _problem_response(
                 request,
                 typ="https://aodev.dev/problems/turn-not-found",
@@ -5143,6 +5143,16 @@ def create_app(
 
     async def stream_turn_events(request: Request) -> Response:
         turn_id = request.path_params["turn_id"]
+        turn = await runner.get_turn(turn_id)
+        if turn is not None and turn.session_id != request.path_params["session_id"]:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/turn-not-found",
+                title="Turn not found",
+                status=404,
+                code="turn_not_found",
+                detail=f"No turn exists with id {turn_id!r} in this session.",
+            )
         try:
             last_event_id = int(request.headers.get("last-event-id", "0") or "0")
         except ValueError:
@@ -5156,7 +5166,9 @@ def create_app(
             )
         # Validate the cursor before opening the response: a replay range
         # discarded by a restart can never be served.
-        if last_event_id > 0 and await runner.expired_replay(turn_id, last_event_id):
+        if (turn is not None and not runner.has_event_stream(turn_id)) or (
+            last_event_id > 0 and await runner.expired_replay(turn_id, last_event_id)
+        ):
             return _problem_response(
                 request,
                 typ="https://aodev.dev/problems/events-expired",

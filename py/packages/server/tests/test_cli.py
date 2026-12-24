@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -609,7 +610,7 @@ def test_serve_rejects_external_bind_without_auth(tmp_path, monkeypatch):
 
 
 class FailingLoop:
-    async def run(self, agent, session_id, user_input, *, turn_id=None):
+    async def run(self, agent, session_id, user_message, *, already_persisted=False, turn_id=None):
         yield TurnFailed(reason=TurnFailureReason.BACKEND_ERROR, detail="boom")
 
 
@@ -619,7 +620,7 @@ class ScriptedLoop:
     def __init__(self, text: str = "hello back"):
         self._text = text
 
-    async def run(self, agent, session_id, user_input, *, turn_id=None):
+    async def run(self, agent, session_id, user_message, *, already_persisted=False, turn_id=None):
         yield TurnStarted(turn_id="t-1", session_id=session_id, agent_id=agent.id)
         for chunk in self._text.split(" "):
             yield ModelDelta(step=1, text=chunk + " ", author=agent_author("a-1"))
@@ -643,23 +644,29 @@ async def load_graph_stub(
 ):
     if backend_id not in _VALID_BACKEND_IDS:
         raise ConfigError(f"unknown backend id {backend_id!r}")
+    store = InMemorySessionStore()
+    agent = AgentConfig(id="agent-1", name="aodev", backend_id=backend_id)
+    stored = await store.create(agent)
     graph = SimpleNamespace(
         loop=ScriptedLoop(),
-        agent=AgentConfig(id="agent-1", name="aodev", backend_id=backend_id),
-        session_id="s",
+        agent=agent,
+        session_id=stored.id,
         project_id=None,
     )
-    return graph, make_loaded_backends(), InMemorySessionStore(), None, None
+    return graph, make_loaded_backends(), store, None, None
 
 
 async def load_graph_failing(*args, **kwargs):
+    store = InMemorySessionStore()
+    agent = AgentConfig(id="agent-1", name="aodev")
+    stored = await store.create(agent)
     graph = SimpleNamespace(
         loop=FailingLoop(),
-        agent=AgentConfig(id="agent-1", name="aodev"),
-        session_id="s",
+        agent=agent,
+        session_id=stored.id,
         project_id=None,
     )
-    return graph, make_loaded_backends(), InMemorySessionStore(), None, None
+    return graph, make_loaded_backends(), store, None, None
 
 
 def make_loaded_backends():
@@ -835,6 +842,7 @@ def test_cli_retains_interrupted_output_and_reports_repetition(
     assert interruption.kind == "repetition_detected"
     assert interruption.part == "reasoning"
     assert interruption.sample == sample
+    assert interruption.turn_id == assistant.turn_id == session.messages[0].turn_id
     reasoning = "".join(part.text for part in assistant.content if isinstance(part, ReasoningPart))
     assert reasoning == unit * 8
     assert assistant.text == ""
@@ -1429,6 +1437,14 @@ def test_run_creates_session_and_prints_id_to_stderr(tmp_path):
     session_id = _session_id_from_stderr(result)
     assert session_id
     assert os.path.exists(db)
+    with sqlite3.connect(db) as connection:
+        (turn,) = connection.execute(
+            "SELECT id, status, input_message_id FROM turns WHERE session_id = ?", (session_id,)
+        ).fetchall()
+        assert turn[1] == "finished"
+        assert connection.execute(
+            "SELECT id, turn_id FROM messages WHERE session_id = ? AND role = 'user'", (session_id,)
+        ).fetchall() == [(turn[2], turn[0])]
 
 
 def test_run_continue_by_full_id(tmp_path):

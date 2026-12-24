@@ -360,6 +360,8 @@ def message_to_dto(
     participant_id = getattr(message, "participant_id", None)
     if participant_id is not None:
         data["participant_id"] = participant_id
+    if getattr(message, "turn_id", None) is not None:
+        data["turn_id"] = message.turn_id
     if include_command and isinstance(message, UserMessage) and message.command is not None:
         data["command"] = asdict(message.command)
     if isinstance(message, UserMessage) and message.delegation is not None:
@@ -393,6 +395,7 @@ def message_dto_to_domain(message: message_models.Message) -> Message:
         created_at=data.get("created_at"),
         author=Author(**data["author"]) if data.get("author") is not None else None,
         participant_id=data.get("participant_id"),
+        turn_id=data.get("turn_id"),
         allow_unknown=True,
     )
     if data["role"] == "user":

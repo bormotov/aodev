@@ -12,7 +12,7 @@ import os
 from dataclasses import replace
 
 import pytest
-from aodev_core.agent_roles import AgentRole
+from aodev_core.agent_roles import AgentRole, AgentSettingValues
 from aodev_core.authors import builtin_tool_author, client_executor_author, local_human_author
 from aodev_core.domain import (
     Agent,
@@ -21,6 +21,7 @@ from aodev_core.domain import (
     Author,
     GenerationInfo,
     Interruption,
+    ParticipantState,
     ReasoningPart,
     SessionSummary,
     SystemMessage,
@@ -28,6 +29,7 @@ from aodev_core.domain import (
     ToolCall,
     ToolMessage,
     Turn,
+    TurnExecution,
     Usage,
     UserMessage,
 )
@@ -72,12 +74,12 @@ async def session_store(
 
 
 @pytest.fixture(params=[InMemorySessionStore, SqliteSessionStore], ids=["in-memory", "sqlite"])
-async def turn_store(request: pytest.FixtureRequest, tmp_path) -> TurnStore:
+async def turn_store(request: pytest.FixtureRequest, tmp_path):
     if request.param is SqliteSessionStore:
         db_path = os.path.join(str(tmp_path), "turns.db")
-        store: TurnStore = request.param(db_path)  # type: ignore[arg-type]
+        store = request.param(db_path)
     else:
-        store = request.param()  # type: ignore[call-arg]
+        store = request.param()
     yield store
     await store.aclose()
 
@@ -814,13 +816,27 @@ async def _prepared_store(session_store, *, turn_id: str = "turn-1"):
         expected_count=0,
     )
     await session_store.create_turn(
-        Turn(id=turn_id, session_id=session.id, status="running", started_at="2026-11-11T15:30:00Z")
+        Turn(
+            id=turn_id,
+            session_id=session.id,
+            status="running",
+            started_at="2026-11-11T15:30:00Z",
+            backend_id="stub",
+            execution=TurnExecution(
+                session.agent_participant.id,
+                model="chosen-model",
+                role_ids=("role-1",),
+                role_values=AgentSettingValues(tools={"memory_read": True}),
+            ),
+        )
     )
     return session
 
 
 async def test_finalize_interruption_commits_both_writes_once(session_store) -> None:
     session = await _prepared_store(session_store)
+    admitted = await session_store.get_turn("turn-1")
+    assert admitted is not None and admitted.execution is not None
 
     committed = await session_store.finalize_interruption(
         "turn-1",
@@ -835,15 +851,20 @@ async def test_finalize_interruption_commits_both_writes_once(session_store) -> 
 
     stored = await session_store.get(session.id)
     assert [item.id for item in stored.messages] == ["m-1", "m-2"]
+    assert [item.turn_id for item in stored.messages] == [None, "turn-1"]
     assert stored.messages[1].generation == GenerationInfo(
         backend_id="stub",
         finish_reason="interrupted",
-        interruption=Interruption(kind="repetition_detected", part="text", sample="abcd"),
+        interruption=Interruption(
+            kind="repetition_detected", part="text", sample="abcd", turn_id="turn-1"
+        ),
     )
     turn = await session_store.get_turn("turn-1")
     assert turn is not None
     assert turn.status == "failed"
     assert turn.reason == "repetition_detected"
+    assert turn.execution == admitted.execution
+    assert turn.execution.role_values == AgentSettingValues(tools={"memory_read": True})
     assert turn.error_kind is None
     assert turn.detail == "stopped after 8 copies of a 128-character fragment"
     assert turn.finished_at == "2026-11-11T15:31:00Z"
@@ -866,6 +887,71 @@ async def test_finalize_interruption_commits_both_writes_once(session_store) -> 
     assert turn.finished_at == "2026-11-11T15:31:00Z"
     # A competing terminal transition cannot overwrite the outcome either.
     assert not await session_store.finish_turn("turn-1", status="cancelled")
+
+
+async def test_participant_state_membership_isolation(session_store) -> None:
+    left = await _create(session_store)
+    right = await _create(session_store)
+    assert left.agent_participant is not None and right.agent_participant is not None
+    assert left.user_participant is not None
+    assert await session_store.get_participant_state(left.id, left.agent_participant.id) == (
+        ParticipantState()
+    )
+    assert await session_store.get_participant_state(left.id, left.user_participant.id) == (
+        ParticipantState()
+    )
+    with pytest.raises(ParticipantReferenceError):
+        await session_store.get_participant_state(left.id, right.agent_participant.id)
+    with pytest.raises(SessionNotFound):
+        await session_store.get_participant_state("missing", right.agent_participant.id)
+
+
+async def test_model_step_accounting_is_atomic_and_counts_each_step_once(session_store) -> None:
+    session = await _create(session_store)
+    actor_id = session.agent_participant.id
+    message = AssistantMessage(
+        "first",
+        (),
+        participant_id=actor_id,
+        generation=GenerationInfo(backend_id="stub", usage=Usage(prompt_tokens=4)),
+    )
+    kwargs = {"expected_count": 0, "context_size_bytes": 13}
+    with pytest.raises(SessionConflict):
+        await session_store.append_model_step(
+            session.id, "run", 1, message, expected_count=1, context_size_bytes=99
+        )
+    assert await session_store.get_participant_state(session.id, actor_id) == ParticipantState()
+    await session_store.append_model_step(session.id, "run", 1, message, **kwargs)
+    with pytest.raises(SessionConflict):
+        await session_store.append_model_step(
+            session.id, "run", 1, message, expected_count=1, context_size_bytes=99
+        )
+    state = await session_store.get_participant_state(session.id, actor_id)
+    assert state.usage == Usage(prompt_tokens=4)
+    assert state.context_size_bytes == 13
+
+    await session_store.append_model_step(
+        session.id,
+        "run",
+        3,
+        replace(
+            message,
+            id="resumed",
+            generation=GenerationInfo("stub", usage=Usage(completion_tokens=7)),
+        ),
+        expected_count=1,
+        context_size_bytes=42,
+    )
+    state = await session_store.get_participant_state(session.id, actor_id)
+    assert state.usage == Usage(prompt_tokens=4, completion_tokens=7)
+    assert state.context_size_bytes == 42
+    assert [message.id for message in (await session_store.get(session.id)).messages] == [
+        "first",
+        "resumed",
+    ]
+    assert not (
+        await session_store.get_participant_state(session.id, session.user_participant.id)
+    ).context_size_bytes
 
 
 async def test_finalize_interruption_rejects_a_stale_position(session_store) -> None:
@@ -961,11 +1047,11 @@ async def test_messages_without_an_author_stay_without_one(
     assert stored.messages[0].author is None
 
 
-async def test_turn_create_and_get(turn_store: TurnStore) -> None:
+async def test_turn_create_and_get(turn_store: InMemorySessionStore | SqliteSessionStore) -> None:
     assert isinstance(turn_store, TurnStore)
     turn = Turn(
         id="turn-1",
-        session_id="session-1",
+        session_id=(await _create(turn_store)).id,
         status="running",
         input_message_id="msg-1",
         started_at="2026-11-11T15:30:00Z",
@@ -976,8 +1062,10 @@ async def test_turn_create_and_get(turn_store: TurnStore) -> None:
     assert await turn_store.get_turn("missing") is None
 
 
-async def test_turn_create_rejects_second_running_turn(turn_store: TurnStore) -> None:
-    session = "session-1"
+async def test_turn_create_rejects_second_running_turn(
+    turn_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    session = (await _create(turn_store)).id
     first = Turn(id="t-1", session_id=session, status="running", started_at="2026-11-11T15:30:00Z")
     second = Turn(id="t-2", session_id=session, status="running", started_at="2026-11-11T15:30:00Z")
     await turn_store.create_turn(first)
@@ -985,9 +1073,65 @@ async def test_turn_create_rejects_second_running_turn(turn_store: TurnStore) ->
         await turn_store.create_turn(second)
 
 
+async def test_competing_turn_admissions_leave_only_the_winning_input(session_store) -> None:
+    session = await _create(session_store)
+    other = (
+        SqliteSessionStore(session_store.db_path)
+        if isinstance(session_store, SqliteSessionStore)
+        else session_store
+    )
+    first = UserMessage("input-a", (TextPart("first"),))
+    second = UserMessage("input-b", (TextPart("second"),))
+    candidates = [
+        Turn("turn-a", session.id, "running", input_message_id=first.id),
+        Turn("turn-b", session.id, "running", input_message_id=second.id),
+    ]
+    try:
+        results = await asyncio.gather(
+            session_store.admit_turn(candidates[0], first, expected_count=0),
+            other.admit_turn(candidates[1], second, expected_count=0),
+            return_exceptions=True,
+        )
+        assert sum(result is None for result in results) == 1
+        winner = candidates[results.index(None)]
+        loser = candidates[1 - results.index(None)]
+        assert any(isinstance(result, SessionConflict) for result in results)
+        (message,) = (await session_store.get(session.id)).messages
+        assert (message.id, message.turn_id) == (winner.input_message_id, winner.id)
+        assert await session_store.get_turn(loser.id) is None
+
+        assert await session_store.finish_turn(winner.id, status="finished")
+        await other.create_turn(loser)
+        assert not await session_store.finish_turn(winner.id, status="cancelled")
+        assert await other.active_turn_for_session(session.id) == loser
+    finally:
+        if other is not session_store:
+            await other.aclose()
+
+
+async def test_turn_admission_rejects_unavailable_session_and_foreign_input(session_store):
+    with pytest.raises(SessionNotFound):
+        await session_store.create_turn(Turn("unknown", "missing", "running"))
+    session = await _create(session_store)
+    turn = Turn("turn", session.id, "running", input_message_id="input")
+    with pytest.raises(ValueError, match="its own turn"):
+        await session_store.admit_turn(
+            turn, UserMessage("input", (), turn_id="another"), expected_count=0
+        )
+    assert await session_store.get_turn(turn.id) is None
+    assert (await session_store.get(session.id)).messages == ()
+
+
 @pytest.mark.parametrize("status", ["finished", "failed", "cancelled"])
-async def test_turn_finish_marks_terminal(turn_store: TurnStore, status: str) -> None:
-    turn = Turn(id="turn-1", session_id="s-1", status="running", started_at="2026-11-11T15:30:00Z")
+async def test_turn_finish_marks_terminal(
+    turn_store: InMemorySessionStore | SqliteSessionStore, status: str
+) -> None:
+    turn = Turn(
+        id="turn-1",
+        session_id=(await _create(turn_store)).id,
+        status="running",
+        started_at="2026-11-11T15:30:00Z",
+    )
     await turn_store.create_turn(turn)
     source = Author(kind="agent", id=AGENT.id)
     assert await turn_store.finish_turn(
@@ -1003,9 +1147,14 @@ async def test_turn_finish_marks_terminal(turn_store: TurnStore, status: str) ->
     assert await turn_store.get_turn("turn-1") == fetched
 
 
-async def test_turn_finish_on_terminal_is_noop(turn_store: TurnStore) -> None:
+async def test_turn_finish_on_terminal_is_noop(
+    turn_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
     turn = Turn(
-        id="turn-1", session_id="s-1", status="finished", finished_at="2026-11-11T15:31:00Z"
+        id="turn-1",
+        session_id=(await _create(turn_store)).id,
+        status="finished",
+        finished_at="2026-11-11T15:31:00Z",
     )
     await turn_store.create_turn(turn)
     assert not await turn_store.finish_turn("turn-1", status="failed")
@@ -1116,8 +1265,10 @@ async def test_backend_error_history_pages_by_completion_and_deletes_with_sessio
         await session_store.list_backend_errors(session.id, 1)
 
 
-async def test_active_turn_for_session(turn_store: TurnStore) -> None:
-    session = "session-1"
+async def test_active_turn_for_session(
+    turn_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    session = (await _create(turn_store)).id
     turn = Turn(
         id="turn-1", session_id=session, status="running", started_at="2026-11-11T15:30:00Z"
     )
@@ -1128,8 +1279,10 @@ async def test_active_turn_for_session(turn_store: TurnStore) -> None:
     assert await turn_store.active_turn_for_session("other") is None
 
 
-async def test_mark_orphans_marks_running_only(turn_store: TurnStore) -> None:
-    session = "session-1"
+async def test_mark_orphans_marks_running_only(
+    turn_store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    session = (await _create(turn_store)).id
     running = Turn(
         id="t-1", session_id=session, status="running", started_at="2026-11-11T15:30:00Z"
     )

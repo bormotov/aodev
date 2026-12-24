@@ -75,10 +75,11 @@ from aodev_core.memory import (
     MemoryService,
     render_memory,
 )
-from aodev_core.protocols import InferenceBackend
+from aodev_core.protocols import InferenceBackend, SessionStore
 from aodev_core.protocols import ToolRegistry as ToolRegistryProtocol
 from aodev_core.tools import StubTool, ToolRegistry
 from aodev_core.user_input import ASK_USER_TOOL_NAME, TextAnswer, UserInputAnswer
+from aodev_store import InMemorySessionStore
 from helpers import (
     BlockingBackend,
     FakeClock,
@@ -94,7 +95,7 @@ from helpers import (
 def build_loop(
     backend: InferenceBackend,
     *,
-    store: FakeStore | None = None,
+    store: SessionStore | None = None,
     memory: FakeMemory | None = None,
     tools: ToolRegistryProtocol | None = None,
     clock: FakeClock | None = None,
@@ -2152,15 +2153,17 @@ async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
     call_user = ToolCall(id="call-2", name=ASK_USER_TOOL_NAME, arguments=ASK_USER_QUESTIONS)
     call_c = ToolCall(id="call-3", name="echo", arguments={"raw": "c"})
     backend = ScriptedBackend(
-        Completion(tool_calls=(call_a, call_user, call_c)),
-        Completion(content=(TextPart("done"),)),
+        Completion(tool_calls=(call_a, call_user, call_c), usage=Usage(prompt_tokens=11)),
+        Completion(content=(TextPart("done"),), usage=Usage(completion_tokens=4)),
     )
     adapter = _AnsweringAdapter()
-    store = FakeStore()
+    store = InMemorySessionStore()
     tool = RecordingTool("echo")
     loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
     agent = AgentConfig(id="agent-1", name="aodev")
-    session_id = (await store.create(agent)).id
+    session = await store.create(agent)
+    session_id = session.id
+    actor_id = session.agent_participant.id
 
     # First run: advertise ask_user, then suspend at the committed call.
     first = [
@@ -2180,6 +2183,9 @@ async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
     assert ASK_USER_TOOL_NAME in [spec.name for spec in backend.requests[0].tools]
     # No wait was created: the adapter was not asked for an answer.
     assert adapter.requests == []
+    state = await store.get_participant_state(session_id, actor_id)
+    assert state.usage == Usage(prompt_tokens=11)
+    assert state.context_size_bytes == 34
 
     suspended = [event for event in first if isinstance(event, TurnSuspended)][0]
     turn_id = suspended.turn_id
@@ -2240,6 +2246,9 @@ async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
     assert echo_calls == ["call-1", "call-3"]
     replay = backend.requests[1].messages
     assert [message.role for message in replay] == ["user", "assistant", "tool", "tool", "tool"]
+    state = await store.get_participant_state(session_id, actor_id)
+    assert state.usage == Usage(prompt_tokens=11, completion_tokens=4)
+    assert state.context_size_bytes == sum(32 + len(message.text.encode()) for message in replay)
     assert (
         [call.id for call in replay[1].tool_calls]
         == [message.tool_call_id for message in replay[2:]]

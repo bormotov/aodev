@@ -4065,6 +4065,9 @@ paths:
         for an interrupted generation: after SSE retention expires, the
         interrupted assistant message is read here with generation.finish_reason
         `interrupted` and its interruption object.
+        Linked messages carry the originating turn ID independently of authorship.
+        Inherited messages retain their original linkage. An inherited link does
+        not grant access to the originating turn. Unlinked messages omit the field.
       security:
         - bearerAuth: []
       parameters:
@@ -4390,7 +4393,8 @@ paths:
         streamTurnEvents; closing that connection does not cancel the turn.
         The body carries exactly one of text (shorthand) or content (typed
         parts), and optional overrides (backend_id, max_steps) that apply to
-        this turn only.
+        this turn only. The server assigns the turn ID and links the admitted
+        input to it. A client-supplied turn_id is a validation error.
       security:
         - bearerAuth: []
       parameters:
@@ -4502,6 +4506,8 @@ paths:
         may reconnect with Last-Event-ID; events no longer retained fail with
         410 events_expired. Closing this connection does not cancel the turn.
         The live stream and replay omit model.delta events with empty text.
+        Events produced by the turn carry its turn_id. This ID matches the
+        turn_id of an embedded message and the id of an embedded terminal Turn.
         Implementations advertising user-input stream user_input.requested and
         user_input.resolved here and keep the stream open with heartbeats while
         waiting.
@@ -4541,7 +4547,7 @@ paths:
 
                     event: tool.returned
                     id: 4
-                    data: {"type":"tool.returned","turn_id":"turn-3d8e","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"tool_call_id":"call-1","tool_result":"[tool error] The conformance tool failed as requested.","message":{"id":"msg-7a1d","role":"tool","tool_call_id":"call-1","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"content":[{"type":"text","text":"[tool error] The conformance tool failed as requested."}]}}
+                    data: {"type":"tool.returned","turn_id":"turn-3d8e","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"tool_call_id":"call-1","tool_result":"[tool error] The conformance tool failed as requested.","message":{"id":"msg-7a1d","turn_id":"turn-3d8e","role":"tool","tool_call_id":"call-1","author":{"kind":"tool","id":"client-executor_diagnostic_0123456789abcdef"},"content":[{"type":"text","text":"[tool error] The conformance tool failed as requested."}]}}
 
                     event: turn.finished
                     id: 5
@@ -10687,6 +10693,10 @@ components:
           description: |
             Responsible session membership for this message. Omitted for
             system, automated and cross-session records.
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Originating turn ID. Omitted for unlinked messages.
       additionalProperties: false
     AssistantMessage:
       type: object
@@ -10729,6 +10739,10 @@ components:
           description: |
             Responsible session membership for this message. Omitted for
             system, automated and cross-session records.
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Originating turn ID. Omitted for unlinked messages.
       additionalProperties: false
     ToolMessage:
       type: object
@@ -10764,6 +10778,10 @@ components:
           description: |
             Responsible session membership for this message. Omitted for
             system, automated and cross-session records.
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Originating turn ID. Omitted for unlinked messages.
       additionalProperties: false
     Message:
       oneOf:
@@ -10980,7 +10998,7 @@ components:
         turn_id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Id of the turn this event belongs to.
+          description: Originating turn ID. Matches message.turn_id or turn.id when present.
         step:
           type: integer
           minimum: 1

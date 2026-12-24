@@ -31,9 +31,10 @@ from aodev_core.participant_context import (
     ViewedMessage,
     compaction_prompt,
     complete_exchange_starts,
+    projection_bytes,
     view,
 )
-from aodev_core.protocols import Clock, IdGenerator, SessionStore
+from aodev_core.protocols import Clock, IdGenerator, ParticipantStateStore, SessionStore
 
 DEFAULT_SUMMARY_BUDGET_BYTES = 2048
 _PREVIOUS_SUMMARY_BYTES = 1024
@@ -149,20 +150,6 @@ def build_summary(
     return "\n".join(lines + list(reversed(entries)))
 
 
-def _projection_bytes(messages: Sequence[ViewedMessage]) -> int:
-    # Fixed per-message overhead is only used to compare projections; it never
-    # enters the prompt itself.
-    return sum(
-        32
-        + (
-            message.original_text_bytes
-            if message.original_text_bytes is not None
-            else len(message.message.text.encode("utf-8"))
-        )
-        for message in messages
-    )
-
-
 def plan_compaction(
     messages: Sequence[Message],
     compaction: SessionCompaction | None,
@@ -204,9 +191,9 @@ def plan_compaction(
         return None
 
     boundary = removed[-1]
-    before = _projection_bytes(view(log, participant))
+    before = projection_bytes(view(log, participant))
     suffix = view(LogSnapshot(retained, historical_count=len(retained)), participant)
-    after = _projection_bytes((ViewedMessage(compaction_prompt(summary), ()), *suffix))
+    after = projection_bytes((ViewedMessage(compaction_prompt(summary), ()), *suffix))
     if after >= before:
         return None
 
@@ -279,10 +266,16 @@ class CompactionService:
             await self.settle_memory_saves(session_id)
 
         session = await self.sessions.get(session_id)
+        participant = session.agent_participant
+        checkpoint = session.compaction
+        if participant is not None and isinstance(self.sessions, ParticipantStateStore):
+            checkpoint = (
+                await self.sessions.get_participant_state(session_id, participant.id)
+            ).compaction
         plan = plan_compaction(
             session.messages,
-            session.compaction,
-            participant=session.agent_participant,
+            checkpoint,
+            participant=participant,
             summary_budget_bytes=self.summary_budget_bytes,
         )
         if plan is None:
@@ -300,9 +293,7 @@ class CompactionService:
             token=token,
             boundary_message_id=plan.boundary_message_id,
             expected_message_count=len(session.messages),
-            previous_boundary_id=(
-                session.compaction.boundary_message_id if session.compaction else None
-            ),
+            previous_boundary_id=checkpoint.boundary_message_id if checkpoint else None,
             claimed_at=str(now.timestamp()),
             stale_before=str(stale_before),
         )
@@ -319,6 +310,7 @@ class CompactionService:
                 memory_result = await self._save_uncovered(
                     session,
                     plan,
+                    checkpoint=checkpoint,
                     user_id=user_id,
                     workspace_id=workspace_id,
                     turn_id=invocation.turn_id if invocation is not None else None,
@@ -387,6 +379,7 @@ class CompactionService:
         session: Session,
         plan: CompactionPlan,
         *,
+        checkpoint: SessionCompaction | None,
         user_id: str | None,
         workspace_id: str | None,
         turn_id: str | None = None,
@@ -416,9 +409,7 @@ class CompactionService:
         )
         if summary is None:
             return {"write": "skipped", "covered_ranges": []}
-        previous_boundary = (
-            session.compaction.boundary_message_id if session.compaction is not None else ""
-        )
+        previous_boundary = checkpoint.boundary_message_id if checkpoint is not None else ""
         operation_id = hashlib.sha256(
             f"{session.id}|{previous_boundary}|{plan.boundary_message_id}".encode()
         ).hexdigest()[:32]

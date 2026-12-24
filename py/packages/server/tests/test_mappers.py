@@ -278,6 +278,7 @@ def test_message_dto_preserves_membership_and_round_trips_author() -> None:
         tool_calls=(call,),
         author=agent_author("a-1"),
         participant_id="p-2",
+        turn_id="turn-1",
     )
     dto = message_to_dto(message)
     data = dto.model_dump(mode="json", exclude_none=True)
@@ -286,6 +287,7 @@ def test_message_dto_preserves_membership_and_round_trips_author() -> None:
     back = message_dto_to_domain(dto)
     assert back.participant_id == "p-2"
     assert back.author == agent_author("a-1")
+    assert data["turn_id"] == back.turn_id == "turn-1"
     assert back.tool_calls[0].participant_id == "p-2"
 
     tool = ToolMessage(
@@ -297,6 +299,7 @@ def test_message_dto_preserves_membership_and_round_trips_author() -> None:
     )
     tool_data = message_to_dto(tool).model_dump(mode="json", exclude_none=True)
     assert tool_data["participant_id"] == "p-2"
+    assert "turn_id" not in tool_data
     restored = message_dto_to_domain(message_to_dto(tool))
     assert restored.participant_id == "p-2"
     assert restored.author == builtin_tool_author("echo")

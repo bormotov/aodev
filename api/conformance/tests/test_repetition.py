@@ -193,7 +193,7 @@ def test_repeat_publishes_ordered_interruption_and_terminal_failure(
 def test_interrupted_message_recovers_from_history(repetition_api: httpx.Client) -> None:
     """listMessages returns the preserved partial generation and interruption."""
     session = create_session(repetition_api)
-    _, events = run_repeat_turn(repetition_api, session)
+    turn, events = run_repeat_turn(repetition_api, session)
 
     record = interrupted_event(events)
     message = interrupted_message(repetition_api, session)
@@ -201,6 +201,8 @@ def test_interrupted_message_recovers_from_history(repetition_api: httpx.Client)
     # The durable record matches the live event and names the originating turn.
     assert message["id"] == record["message_id"]
     assert message["author"] == record["author"]
+    assert message["turn_id"] == record["turn_id"] == turn["id"]
+    assert all(event["turn_id"] == turn["id"] for _, event in events)
     generation = message["generation"]
     assert generation["finish_reason"] == "interrupted"
     assert generation["interruption"] == record["interruption"]

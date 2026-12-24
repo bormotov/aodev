@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "add-turns-and-participant-state",
+  "from": "3.7.0",
+  "to": "3.8.0",
+  "level": "minor",
+  "rationale": "Add durable turn identity and participant-scoped execution state",
+  "archived_at": "2026-12-24T10:25:39.881118Z"
+}

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, cast
 
@@ -31,6 +31,7 @@ from aodev_core.domain import (
     MemorySaveActivity,
     Message,
     Page,
+    ParticipantState,
     Project,
     Session,
     SessionCompaction,
@@ -41,6 +42,7 @@ from aodev_core.domain import (
     TextPart,
     ToolMessage,
     Turn,
+    TurnExecution,
     UserMessage,
 )
 from aodev_core.errors import (
@@ -88,7 +90,12 @@ from aodev_store.backend_error_history import (
     failure_key,
     history_entry,
 )
-from aodev_store.message_codec import message_is_visible, stored_message
+from aodev_store.message_codec import (
+    bind_turn_input,
+    link_interrupted_message,
+    message_is_visible,
+    stored_message,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +110,8 @@ class _Record:
     updated_at: datetime
     project_id: str | None
     memory_save_seq: int = 0
-    compaction: SessionCompaction | None = None
+    participant_state: Mapping[str, ParticipantState] = field(default_factory=dict)
+    completed_steps: frozenset[tuple[str, str, int]] = frozenset()
     panel: SessionPanel = SessionPanel()
     participants: tuple[SessionParticipant, ...] = ()
 
@@ -125,6 +133,12 @@ class _Record:
             None,
         )
         return agent.id if agent is not None else None
+
+    @property
+    def compaction(self) -> SessionCompaction | None:
+        return self.participant_state.get(
+            self.agent_participant_id or "", ParticipantState()
+        ).compaction
 
 
 @dataclass(frozen=True, slots=True)
@@ -857,6 +871,15 @@ class InMemorySessionStore:
             participants=participants,
         )
 
+    async def get_participant_state(self, session_id: str, participant_id: str) -> ParticipantState:
+        self._ensure_open()
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        if participant_id not in record.participant_ids():
+            raise ParticipantReferenceError(participant_id, session_id)
+        return record.participant_state.get(participant_id, ParticipantState())
+
     async def get(self, session_id: str) -> Session:
         record = self._sessions.get(session_id)
         if record is None:
@@ -896,6 +919,9 @@ class InMemorySessionStore:
             raise SessionConflict(session_id, expected_count, len(record.messages))
         for message in messages:
             self._require_known_participant(record, message)
+            turn = self._turns.get(getattr(message, "turn_id", None))
+            if turn is not None and (turn.session_id != session_id or turn.status != "running"):
+                raise SessionConflict(session_id, len(record.messages), len(record.messages))
         now = self._clock.now()
         stored: list[Message] = []
         for message in messages:
@@ -903,6 +929,34 @@ class InMemorySessionStore:
         updated = replace(record, messages=record.messages + tuple(stored), updated_at=now)
         self._sessions[session_id] = updated
         return stored
+
+    async def append_model_step(
+        self,
+        session_id: str,
+        turn_id: str,
+        step: int,
+        message: AssistantMessage,
+        *,
+        expected_count: int,
+        context_size_bytes: int,
+    ) -> AssistantMessage:
+        participant_id = message.participant_id or ""
+        state = await self.get_participant_state(session_id, participant_id)
+        record = self._sessions[session_id]
+        identity = (participant_id, turn_id, step)
+        if identity in record.completed_steps:
+            raise SessionConflict(session_id, expected_count, len(record.messages))
+        state = state.with_model_step(
+            message.generation.usage if message.generation else None, context_size_bytes
+        )
+        (stored,) = await self.append(session_id, (message,), expected_count)
+        current = self._sessions[session_id]
+        self._sessions[session_id] = replace(
+            current,
+            participant_state={**current.participant_state, participant_id: state},
+            completed_steps=current.completed_steps | {identity},
+        )
+        return cast(AssistantMessage, stored)
 
     async def claim_memory_save_activity(
         self, session_id: str, through_message_id: str, *, limit: int
@@ -1242,6 +1296,11 @@ class InMemorySessionStore:
             return False
         if event.session_id != session_id or event.id in self._command_event_ids:
             return False
+        agent_id = record.agent_participant_id
+        if agent_id is None:
+            raise StorageError("compaction requires an agent membership")
+        checkpoint = SessionCompaction(summary, boundary_message_id, published_at)
+        state = record.participant_state.get(agent_id, ParticipantState())
         owner = self._command_owners.get(event.id)
         if owner is not None:
             if token != event.id or not self._complete_command_invocation(
@@ -1253,7 +1312,10 @@ class InMemorySessionStore:
             self._append_command_result(event)
         self._sessions[session_id] = replace(
             record,
-            compaction=SessionCompaction(summary, boundary_message_id, published_at),
+            participant_state={
+                **record.participant_state,
+                agent_id: replace(state, compaction=checkpoint),
+            },
             updated_at=self._clock.now(),
         )
         return True
@@ -1264,8 +1326,35 @@ class InMemorySessionStore:
         self._validate_turn_admission(turn)
         self._turns[turn.id] = replace(turn, source=None) if turn.status != "failed" else turn
 
+    async def complete_turn_execution(
+        self, turn_id: str, captured: TurnExecution
+    ) -> TurnExecution | None:
+        turn = self._turns.get(turn_id)
+        if turn is None or turn.status != "running":
+            return None
+        record = self._sessions.get(turn.session_id)
+        if record is None:
+            raise SessionNotFound(turn.session_id)
+        if record.agent_participant_id != captured.participant_id:
+            raise ParticipantReferenceError(captured.participant_id, turn.session_id)
+        execution = (
+            turn.execution.complete_from(captured) if turn.execution is not None else captured
+        )
+        self._turns[turn.id] = replace(turn, execution=execution)
+        return execution
+
     def _validate_turn_admission(self, turn: Turn) -> None:
         self._ensure_open()
+        record = self._sessions.get(turn.session_id)
+        if record is None:
+            raise SessionNotFound(turn.session_id)
+        if (
+            turn.execution is not None
+            and turn.execution.participant_id != record.agent_participant_id
+        ):
+            raise ParticipantReferenceError(turn.execution.participant_id, turn.session_id)
+        if turn.id in self._turns:
+            raise SessionConflict(turn.session_id, 1, 1)
         if self._compaction_reserved(turn.session_id):
             raise SessionConflict(turn.session_id, 1, 1)
         if turn.status == "running" and any(
@@ -1275,6 +1364,7 @@ class InMemorySessionStore:
 
     async def admit_turn(self, turn: Turn, message: UserMessage, *, expected_count: int) -> None:
         self._validate_turn_admission(turn)
+        message = bind_turn_input(turn, message)
         record = self._sessions.get(turn.session_id)
         if record is None:
             raise SessionNotFound(turn.session_id)
@@ -1313,22 +1403,20 @@ class InMemorySessionStore:
         finished_at: str | None = None,
         source: Author | None = None,
     ) -> bool:
+        if status not in {"finished", "failed", "cancelled"}:
+            raise ValueError("turn finalization requires a terminal status")
         turn = self._turns.get(turn_id)
         if turn is None or turn.status != "running":
             return False
         backend_error = status == "failed" and reason == "backend_error"
-        if backend_error and finished_at is None:
+        if finished_at is None:
             finished_at = self._clock.now().isoformat()
-        updated = Turn(
-            id=turn.id,
-            session_id=turn.session_id,
+        updated = replace(
+            turn,
             status=status,
             reason=reason,
             error_kind=error_kind,
             detail=detail,
-            backend_id=turn.backend_id,
-            input_message_id=turn.input_message_id,
-            started_at=turn.started_at,
             finished_at=finished_at,
             source=source if status == "failed" else None,
         )
@@ -1411,18 +1499,15 @@ class InMemorySessionStore:
         if len(record.messages) != expected_count:
             raise SessionConflict(session_id, expected_count, len(record.messages))
         self._require_known_participant(record, message)
+        message = link_interrupted_message(message, turn_id)
         now = self._clock.now()
         stored = stored_message(message, now.isoformat())
-        updated_turn = Turn(
-            id=turn.id,
-            session_id=turn.session_id,
+        updated_turn = replace(
+            turn,
             status="failed",
             reason="repetition_detected",
             detail=detail,
-            backend_id=turn.backend_id,
-            input_message_id=turn.input_message_id,
-            started_at=turn.started_at,
-            finished_at=finished_at,
+            finished_at=finished_at or now.isoformat(),
             source=source,
         )
         # One non-yielding section: both mutations become visible together.
@@ -1613,6 +1698,7 @@ class InMemorySessionStore:
             # The linked result belongs to the agent that asked; the human
             # answer stays an actor record, not the result producer.
             participant_id=record.agent_participant_id,
+            turn_id=checkpoint.turn_id,
         )
         self._sessions[checkpoint.session_id] = replace(
             record,
@@ -1679,20 +1765,16 @@ class InMemorySessionStore:
         )
         turn = self._turns.get(turn_id)
         if turn is not None and turn.status == "running":
-            self._turns[turn_id] = Turn(
-                id=turn.id,
-                session_id=turn.session_id,
+            self._turns[turn_id] = replace(
+                turn,
                 status="cancelled",
                 reason=reason,
                 error_kind=None,
                 detail=detail,
-                backend_id=turn.backend_id,
-                input_message_id=turn.input_message_id,
-                started_at=turn.started_at,
                 finished_at=finished_at,
                 source=None,
             )
-        if closing:
+        if closing and turn is not None and turn.status == "running":
             # Close unresolved calls in the suspended batch so a later turn
             # receives coherent tool history.
             record = self._sessions.get(checkpoint.session_id)
@@ -1702,14 +1784,10 @@ class InMemorySessionStore:
                 projected = tuple(
                     replace(
                         message,
-                        participant_id=(
-                            message.participant_id
-                            if message.participant_id is not None
-                            else agent_participant
-                        ),
+                        participant_id=message.participant_id or agent_participant,
+                        turn_id=turn_id,
+                        allow_unknown=True,
                     )
-                    if message.participant_id is None and agent_participant is not None
-                    else message
                     for message in closing
                 )
                 self._sessions[checkpoint.session_id] = replace(

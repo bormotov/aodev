@@ -15,6 +15,7 @@ from loguru import logger
 
 from aodev_server.agent_defaults import AgentDefaultsCatalog, AgentDefaultsUnavailable
 from aodev_server.agent_role_settings import (
+    active_turn_role_ids,
     capture_turn_role_settings,
     migrate_role_settings,
     resolve_session_roles,
@@ -52,6 +53,8 @@ class Graph:
     skill_context: SkillContext = SkillContext()
     project_id: str | None = None
     turn_agent: AgentConfig | None = None
+    turn_role_ids: tuple[str, ...] = ()
+    backend_model: str | None = None
 
 
 async def build_graph(
@@ -144,6 +147,7 @@ async def build_graph(
         write_enabled,
         initial_directory=context.project_root,
     )
+    session_roles = ()
     if role_catalog is not None:
         session_roles = (
             await resolve_session_roles(store, session.selected_role_ids)
@@ -181,4 +185,6 @@ async def build_graph(
         skill_context=context,
         project_id=session.project_id,
         turn_agent=turn_agent,
+        turn_role_ids=active_turn_role_ids(turn_agent, session_roles),
+        backend_model=backend_models.get(backend_id),
     )
