@@ -15,6 +15,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("highlights recognized mentions and marks assistant messages that need attention", () => {
+  const { container } = render(
+    <TranscriptMessage
+      message={{
+        id: "mention-user",
+        role: "assistant",
+        author: { kind: "agent", id: "agent-1" },
+        content: [{ type: "text", text: "@Reviewer, typo @Reviewr and @user" }],
+        needs_user_attention: true,
+      }}
+      mentionsEnabled
+      mentionNames={["Reviewer"]}
+    />,
+  );
+  expect(container.querySelectorAll(".chat-mention")).toHaveLength(2);
+  expect(screen.getByRole("img", { name: "Mentioned you" })).toBeTruthy();
+  expect(container.textContent).toContain("typo @Reviewr");
+});
+
 it("does not render empty reasoning parts", () => {
   const { container } = render(
     <TranscriptMessage

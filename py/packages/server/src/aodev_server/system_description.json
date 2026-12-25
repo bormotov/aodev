@@ -270,6 +270,14 @@
           "proposal": "Excluded from configuration proposals."
         },
         {
+          "name": "mentions_enabled",
+          "type": "boolean",
+          "required": false,
+          "description": "Present with group-chat-mentions; true when this session has at least two eligible agent participants.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
           "name": "pending_turns",
           "type": "array",
           "required": false,
@@ -739,6 +747,7 @@
         "subagent-delegation",
         "session-backend-errors",
         "multi-agent-chats",
+        "group-chat-mentions",
         "agent-roles",
         "session-roles"
       ]

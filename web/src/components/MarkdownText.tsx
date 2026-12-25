@@ -62,6 +62,74 @@ export function SafeMarkdown({
 }
 
 /** Safe Markdown shared by assistant output and Skill instructions. */
-export function MarkdownText({ value }: { value: string }) {
-  return <SafeMarkdown value={value} />;
+function remarkMentions(names: string[]) {
+  const known = new Set(
+    [...names, "all", "user"].map((name) => name.toLowerCase()),
+  );
+  return () => (tree: { children?: AstNode[] }) => {
+    const visit = (parent: { children?: AstNode[] }) => {
+      if (!parent.children) return;
+      parent.children = parent.children.flatMap((node) => {
+        if (node.type === "text" && typeof node.value === "string") {
+          const output: AstNode[] = [];
+          const pattern =
+            /(^|[^\p{L}\p{Nd}\p{M}_@-])@([\p{L}\p{Nd}][\p{L}\p{Nd}\p{M}_-]{0,63})/gu;
+          let last = 0;
+          for (const match of node.value.matchAll(pattern)) {
+            const start = match.index ?? 0;
+            if (!known.has(match[2].toLowerCase())) continue;
+            const tokenStart = start + match[1].length;
+            if (tokenStart > last)
+              output.push({
+                type: "text",
+                value: node.value.slice(last, tokenStart),
+              });
+            output.push({
+              type: "mention",
+              value: `@${match[2]}`,
+              data: {
+                hName: "span",
+                hProperties: { className: ["chat-mention"] },
+              },
+            });
+            last = tokenStart + match[2].length + 1;
+          }
+          if (!output.length) return [node];
+          if (last < node.value.length)
+            output.push({ type: "text", value: node.value.slice(last) });
+          return output;
+        }
+        visit(node);
+        return [node];
+      });
+    };
+    visit(tree);
+  };
+}
+
+type AstNode = {
+  type: string;
+  value?: string;
+  children?: AstNode[];
+  data?: { hName?: string; hProperties?: Record<string, unknown> };
+};
+
+export function MarkdownText({
+  value,
+  mentionNames = [],
+}: {
+  value: string;
+  mentionNames?: string[];
+}) {
+  return mentionNames.length ? (
+    <ReactMarkdown
+      skipHtml
+      remarkPlugins={[...markdownRemarkPlugins, remarkMentions(mentionNames)]}
+      components={safeMarkdownComponents}
+    >
+      {value}
+    </ReactMarkdown>
+  ) : (
+    <SafeMarkdown value={value} />
+  );
 }

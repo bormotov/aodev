@@ -1260,6 +1260,20 @@ a {
 .transcript-message + .transcript-message {
   margin-block-start: var(--space-3);
 }
+.chat-mention {
+  color: var(--accent-ink, var(--chat-ink));
+  background: color-mix(in srgb, var(--accent, #6878d6) 16%, transparent);
+  border-radius: 0.2em;
+  padding-inline: 0.08em;
+}
+.mention-attention {
+  display: inline-block;
+  margin-inline-start: 0.4rem;
+  padding: 0.08rem 0.35rem;
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--accent, #6878d6) 18%, transparent);
+  font-size: 0.8em;
+}
 .transcript-message:has(> .transcript-author-heading) {
   margin-block-start: var(--space-4);
 }
@@ -1708,6 +1722,33 @@ details[open] > .transcript-disclosure .transcript-chevron {
   display: flex;
   align-items: flex-end;
   gap: 0.35rem;
+}
+.mention-suggestions {
+  position: absolute;
+  z-index: 11;
+  inset-inline-start: 0;
+  bottom: calc(100% + 0.35rem);
+  display: grid;
+  max-height: min(14rem, 35vh);
+  overflow-y: auto;
+  min-width: 12rem;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.mention-suggestions button {
+  border: 0;
+  border-radius: 0.25rem;
+  padding: 0.35rem 0.5rem;
+  color: inherit;
+  background: transparent;
+  text-align: start;
+}
+.mention-suggestions button[aria-selected="true"],
+.mention-suggestions button:hover {
+  background: var(--surface-raised);
 }
 .composer-chip {
   display: flex;

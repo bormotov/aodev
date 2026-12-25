@@ -223,6 +223,7 @@ def session_to_dto(
         "created_at": _parse_aware(summary.created_at),
         "updated_at": _parse_aware(summary.updated_at),
         "message_count": summary.message_count,
+        "mentions_enabled": session.mentions_enabled,
         "participants": participants_from_session(session),
         "session_participants": [
             session_models.SessionParticipant.model_validate(
@@ -408,7 +409,14 @@ def message_to_dto(
         data["command"] = asdict(message.command)
     if isinstance(message, UserMessage) and message.delegation is not None:
         data["delegation"] = asdict(message.delegation)
+    if isinstance(message, UserMessage):
+        if message.addressed_participant_ids is not None:
+            data["addressed_participant_ids"] = list(message.addressed_participant_ids)
+        if message.mentions_applied is not None:
+            data["mentions_applied"] = message.mentions_applied
     if isinstance(message, AssistantMessage):
+        if message.needs_user_attention is not None:
+            data["needs_user_attention"] = message.needs_user_attention
         data["tool_calls"] = [asdict(call) for call in message.tool_calls]
         if message.generation:
             generation = asdict(message.generation)

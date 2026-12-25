@@ -292,3 +292,14 @@ receipt order, and remains pending across restart until the runner admits it.
 Existing sessions have no inbox records. To roll back from version 42, stop the
 server and restore the verified `<session-db>.bak-41` with matching version 41
 code; reconcile deliveries accepted after that backup before reverting.
+
+## Session database version 43
+
+Version 43 snapshots each named agent membership's initial active role labels in
+membership order. Existing membership names and IDs are unchanged. It adds
+nullable group mention provenance to messages: ordered effective recipient
+membership IDs and whether parsing was applied to user inputs, plus a user-
+attention flag for assistant messages. Existing rows remain null and do not
+acquire retroactive mention or attention state. To roll back from version
+43, stop the server and restore the verified `<session-db>.bak-42` with matching
+version 42 code; reconcile later session writes before reverting.

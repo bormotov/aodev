@@ -77,6 +77,7 @@ from aodev_core.events import (
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger, save_session_memory
+from aodev_core.mentions import has_user_mention, resolve_agent_mentions
 from aodev_core.protocols import (
     AgentRoleStore,
     AgentStore,
@@ -534,6 +535,7 @@ class TurnRunner:
         max_steps: int | None = None,
         participant_id: str | None = None,
         recipient_ids: Sequence[str] | None = None,
+        group_mentions: bool = False,
     ) -> Turn:
         """Start a detached turn and return its :class:`Turn` (status ``running``)."""
 
@@ -548,6 +550,7 @@ class TurnRunner:
             max_steps=max_steps,
             participant_id=participant_id,
             recipient_ids=recipient_ids,
+            group_mentions=group_mentions,
         )
 
     async def deliver_system_input(
@@ -666,6 +669,7 @@ class TurnRunner:
         max_steps: int | None = None,
         participant_id: str | None = None,
         recipient_ids: Sequence[str] | None = None,
+        group_mentions: bool = False,
     ) -> Turn:
         if self._closed:
             raise RuntimeError("server is shutting down")
@@ -673,9 +677,26 @@ class TurnRunner:
         session_id = session.id
         agents = session.agent_participants
         is_group = len(agents) > 1
+        if group_mentions and (not is_group or not session.mentions_enabled):
+            raise ValueError("group mentions require an eligible mention-enabled group")
+        if recipient_ids is not None:
+            requested = tuple(recipient_ids)
+            ordered_agent_ids = tuple(item.id for item in agents)
+            if (
+                not requested
+                or len(set(requested)) != len(requested)
+                or any(item not in ordered_agent_ids for item in requested)
+            ):
+                raise ValueError("recipient_ids must contain distinct group agent memberships")
         selected = (
             tuple(recipient_ids) if recipient_ids is not None else session.selected_participant_ids
         )
+        update_default = True
+        if group_mentions and isinstance(user_message, UserMessage):
+            resolution = resolve_agent_mentions(user_message.content, session.participants)
+            if resolution.participant_ids:
+                selected = resolution.participant_ids
+                update_default = False
         actor_id = participant_id or (selected[0] if is_group and selected else agents[0].id)
         if is_group and (not selected or actor_id != selected[0]):
             raise ValueError("the first group turn must match the first selected recipient")
@@ -727,6 +748,10 @@ class TurnRunner:
                 participant_id=participant_id,
                 command=user_message.command if isinstance(user_message, UserMessage) else None,
                 turn_id=turn_id,
+                addressed_participant_ids=selected
+                if is_group and session.mentions_enabled
+                else None,
+                mentions_applied=group_mentions if is_group and session.mentions_enabled else None,
             )
             expected_count = len(session.messages)
             turn = Turn(
@@ -769,6 +794,7 @@ class TurnRunner:
                     expected_count=expected_count,
                     recipient_ids=selected,
                     queued_turns=queued,
+                    update_default=update_default,
                 )
             elif self._store is self._turn_store and isinstance(self._store, TurnAdmissionStore):
                 await self._store.admit_turn(turn, stored_user, expected_count=expected_count)
@@ -1101,6 +1127,11 @@ class TurnRunner:
                 author=state.partial_author or agent_author(participant.agent_id),
                 participant_id=participant.id,
                 turn_id=state.turn.id,
+                needs_user_attention=(
+                    has_user_mention((TextPart(state.partial_visible_text),))
+                    if session.mentions_enabled
+                    else None
+                ),
             )
         stopped = await self._turn_store.stop_group_message(
             session_id,

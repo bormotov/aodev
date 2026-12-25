@@ -19,7 +19,17 @@ class AgentParticipantCreate(BaseModel):
     )
     display_name: str = Field(
         ...,
-        description=("Session-local name, trimmed and compared case-insensitively for uniqueness."),
+        description=(
+            "Session-local name, trimmed and "
+            "compared case-insensitively for "
+            "uniqueness. For new multi-member"
+            " groups, it must start with a Un"
+            "icode letter or decimal digit an"
+            "d contain only letters, decimal "
+            "digits, combining marks, undersc"
+            "ores and hyphens; folded user an"
+            "d all are reserved."
+        ),
         max_length=64,
         min_length=1,
     )

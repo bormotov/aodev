@@ -962,6 +962,7 @@ it("sends the selected group recipients in membership order", async () => {
     response: { status: 202 },
   });
   renderChat(groupConnection);
+  await screen.findByText("First");
   const input = screen.getByRole("textbox", { name: "Message" });
   const dialog = await openResponders();
   fireEvent.click(within(dialog).getByLabelText("First"));
@@ -972,6 +973,73 @@ it("sends the selected group recipients in membership order", async () => {
   expect(mocks.post).toHaveBeenCalledWith("/sessions/{session_id}/turns", {
     params: { path: { session_id: "s1" } },
     body: { text: "compare", recipient_ids: ["member-b"] },
+  });
+});
+
+it("completes known group mentions and sends with mention parsing enabled", async () => {
+  const groupConnection = {
+    ...connection,
+    capabilities: ["sessions", "multi-agent-chats", "group-chat-mentions"],
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Group chat",
+          active_turn_id: null,
+          mentions_enabled: true,
+          recipient_ids: ["member-a", "member-b"],
+          session_participants: [
+            { id: "user", kind: "user" },
+            { id: "member-a", kind: "agent", display_name: "First" },
+            { id: "member-b", kind: "agent", display_name: "Rëviewer" },
+          ],
+        },
+      };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+  mocks.post.mockResolvedValueOnce({
+    data: { id: "t1", user_message_id: "question-1" },
+    response: { status: 202 },
+  });
+  renderChat(groupConnection);
+  await screen.findByText("First");
+  const input = screen.getByRole("textbox", { name: "Message" });
+  fireEvent.change(input, {
+    target: { value: "hello @Rëv", selectionStart: "hello @Rëv".length },
+  });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(
+    screen.queryByRole("listbox", { name: "Mention participants" }),
+  ).toBeNull();
+  fireEvent.change(input, {
+    target: { value: "hello @Rëvx", selectionStart: "hello @Rëvx".length },
+  });
+  fireEvent.change(input, {
+    target: { value: "hello @Rëv", selectionStart: "hello @Rëv".length },
+  });
+  expect(
+    screen.getByRole("listbox", { name: "Mention participants" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("option", { name: "@Rëviewer" }));
+  expect((input as HTMLTextAreaElement).value).toBe("hello @Rëviewer ");
+  fireEvent.change(input, {
+    target: { value: "hello @Rëv", selectionStart: "hello @Rëv".length },
+  });
+  fireEvent.keyDown(input, { key: "Tab" });
+  expect((input as HTMLTextAreaElement).value).toBe("hello @Rëviewer ");
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(mocks.post).toHaveBeenCalled());
+  expect(mocks.post).toHaveBeenCalledWith("/sessions/{session_id}/turns", {
+    params: { path: { session_id: "s1" } },
+    body: {
+      text: "hello @Rëviewer ",
+      group_mentions: true,
+      recipient_ids: ["member-a", "member-b"],
+    },
   });
 });
 

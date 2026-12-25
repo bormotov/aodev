@@ -266,6 +266,7 @@ class AgentStore(Protocol):
         expected_count: int,
         recipient_ids: Sequence[str],
         queued_turns: Sequence[Turn],
+        update_default: bool = True,
     ) -> None:
         """Atomically append one input, start its first recipient and queue the rest."""
         ...

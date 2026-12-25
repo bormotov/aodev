@@ -265,6 +265,15 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,128}$",
           "description": "Originating turn ID. Omitted for unlinked messages."
+        },
+        "addressed_participant_ids": {
+          "type": "array",
+          "description": "Present with group-chat-mentions for eligible sessions; effective agent recipients in membership order.",
+          "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        },
+        "mentions_applied": {
+          "type": "boolean",
+          "description": "Present with group-chat-mentions for eligible sessions; whether mention parsing was enabled for this message."
         }
       },
       "additionalProperties": false
@@ -336,6 +345,10 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{1,128}$",
           "description": "Originating turn ID. Omitted for unlinked messages."
+        },
+        "needs_user_attention": {
+          "type": "boolean",
+          "description": "Present with group-chat-mentions; true when visible assistant text contains a recognized @user mention."
         }
       },
       "additionalProperties": false

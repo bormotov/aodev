@@ -1031,6 +1031,77 @@ async def test_group_admission_commits_input_selection_and_ordered_queue(session
     assert await session_store.get_turn(active.id) == active
 
 
+async def test_group_mention_override_persists_addressing_without_updating_default(
+    session_store,
+) -> None:
+    agent = await session_store.create_agent(Agent("group-mention-agent", "Agent"))
+    created = await session_store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "A"),
+            SessionAgentMemberConfig(agent.id, "B"),
+            SessionAgentMemberConfig(agent.id, "C"),
+        )
+    )
+    first, second, third = created.agent_participants
+    original_default = (first.id,)
+    default_message = UserMessage(
+        "default-input", (TextPart("Remember A"),), participant_id=created.user_participant.id
+    )
+    default_turn = Turn(
+        "default-turn",
+        created.id,
+        "running",
+        input_message_id=default_message.id,
+        started_at="2026-12-24T00:00:00Z",
+        participant_id=first.id,
+    )
+    await session_store.admit_group_turn(
+        default_turn,
+        default_message,
+        expected_count=0,
+        recipient_ids=original_default,
+        queued_turns=(),
+    )
+    await session_store.finish_turn(default_turn.id, status="finished")
+    message = UserMessage(
+        "mention-input",
+        (TextPart("@B"),),
+        participant_id=created.user_participant.id,
+        addressed_participant_ids=(second.id,),
+        mentions_applied=True,
+    )
+    active = Turn(
+        "mention-active",
+        created.id,
+        "running",
+        input_message_id=message.id,
+        started_at="2026-12-24T00:00:00Z",
+        participant_id=second.id,
+    )
+
+    await session_store.admit_group_turn(
+        active,
+        message,
+        expected_count=1,
+        recipient_ids=(second.id,),
+        queued_turns=(),
+        update_default=False,
+    )
+
+    restored = await session_store.get(created.id)
+    assert restored.selected_participant_ids == original_default
+    assert restored.messages[1].addressed_participant_ids == (second.id,)
+    assert restored.messages[1].mentions_applied is True
+    if isinstance(session_store, SqliteSessionStore):
+        path = session_store.db_path
+        await session_store.aclose()
+        reopened = SqliteSessionStore(path)
+        after_restart = await reopened.get(created.id)
+        assert after_restart.selected_participant_ids == original_default
+        assert after_restart.messages[1].addressed_participant_ids == (second.id,)
+        await reopened.aclose()
+
+
 async def test_group_admission_race_has_one_winner_and_invalid_queue_is_atomic(
     session_store,
 ) -> None:

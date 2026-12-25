@@ -50,7 +50,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "description": "Session-local name, trimmed and compared case-insensitively for uniqueness."
+          "description": "Session-local name, trimmed and compared case-insensitively for uniqueness. For new multi-member groups, it must start with a Unicode letter or decimal digit and contain only letters, decimal digits, combining marks, underscores and hyphens; folded user and all are reserved."
         },
         "session_role_ids": {
           "type": "array",

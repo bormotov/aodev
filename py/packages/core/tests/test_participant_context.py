@@ -205,3 +205,78 @@ def test_previous_group_answers_become_visible_after_a_new_question() -> None:
     assert any("A answered" in text for text in all_text)
     assert any("B answered" in text for text in incoming)
     assert incoming[-1].endswith("Second question")
+
+
+def test_group_audiences_are_projected_after_peer_filtering() -> None:
+    writer = SessionParticipant("writer", "agent", "agent-w", display_name="Writer")
+    reviewer = SessionParticipant("reviewer", "agent", "agent-r", display_name="Reviewer")
+    question = UserMessage(
+        "question-1",
+        (TextPart("Compare these"),),
+        participant_id="user",
+        addressed_participant_ids=(writer.id, reviewer.id),
+        mentions_applied=True,
+        turn_id="turn-1",
+    )
+    messages = (
+        question,
+        AssistantMessage(
+            "writer-answer",
+            (TextPart("Writer answer"),),
+            participant_id=writer.id,
+            turn_id="turn-1",
+        ),
+        AssistantMessage(
+            "reviewer-answer",
+            (TextPart("Reviewer answer"),),
+            participant_id=reviewer.id,
+            turn_id="turn-2",
+        ),
+        UserMessage(
+            "question-2",
+            (TextPart("Review this"),),
+            participant_id="user",
+            addressed_participant_ids=(writer.id,),
+            mentions_applied=False,
+            turn_id="turn-3",
+        ),
+    )
+    projected = view(
+        LogSnapshot(
+            messages,
+            turn_inputs=(("turn-1", question.id), ("turn-2", question.id)),
+            group_participants=(writer, reviewer),
+            mentions_enabled=True,
+        ),
+        reviewer,
+    )
+    text = "\n".join(item.message.text for item in projected)
+    assert "[To Writer, Reviewer]" in text
+    assert "[Reviewer to user]" in text
+    assert "[To Writer]" in text
+    assert "Writer answer" in text
+    assert "Reviewer answer" in text
+    isolated = view(
+        LogSnapshot(
+            messages[:3],
+            turn_inputs=(("turn-1", question.id), ("turn-2", question.id)),
+            group_participants=(writer, reviewer),
+            mentions_enabled=True,
+        ),
+        reviewer,
+    )
+    assert all("Writer answer" not in item.message.text for item in isolated)
+
+
+def test_old_eligible_group_input_with_unknown_audience_is_marked_unknown() -> None:
+    writer = SessionParticipant("writer", "agent", "agent-w", display_name="Writer")
+    reviewer = SessionParticipant("reviewer", "agent", "agent-r", display_name="Reviewer")
+    [projected] = view(
+        LogSnapshot(
+            (UserMessage("old", (TextPart("Old question"),), participant_id="user"),),
+            group_participants=(writer, reviewer),
+            mentions_enabled=True,
+        ),
+        reviewer,
+    )
+    assert projected.message.text.startswith("[To unknown]")

@@ -175,6 +175,11 @@ class ConformanceBackend:
             return
 
         text = last.text
+        # Group participant context prepends the durable audience label to user
+        # input. Keep the HTTP conformance slash fixtures recognizable without
+        # changing the actual message stored in session history.
+        if text.startswith("[To ") and "\n" in text:
+            text = text.split("\n", 1)[1]
 
         if text.startswith("/approval "):
             case = text.removeprefix("/approval ").strip()

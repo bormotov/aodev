@@ -6,6 +6,88 @@ test.beforeEach(async ({ request }) => {
   await resetSessions(request);
 });
 
+test("completes and highlights group mentions and marks a reply for the user", async ({
+  page,
+  request,
+}) => {
+  const first = await seedAgent(request, "Mention Reviewer");
+  const second = await seedAgent(request, "Mention Editor");
+  const created = await request.post("/v1/sessions", {
+    headers: AUTH,
+    data: {
+      title: "Mention chat",
+      agent_participants: [
+        { agent_id: first.id, display_name: "Reviewer" },
+        { agent_id: second.id, display_name: "Editor" },
+      ],
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const session = (await created.json()) as {
+    id: string;
+    mentions_enabled: boolean;
+    session_participants: {
+      id: string;
+      kind: string;
+      display_name?: string | null;
+    }[];
+  };
+  expect(session.mentions_enabled).toBe(true);
+  const members = session.session_participants.filter(
+    (participant) => participant.kind === "agent",
+  );
+  const info = await request.get("/v1/info", { headers: AUTH });
+  expect((await info.json()).capabilities).toContain("group-chat-mentions");
+
+  await page.goto("/#token=e2e-secret");
+  await page.getByRole("link", { name: /Mention chat/ }).click();
+  await expect(page.getByText("Reviewer", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const composer = page.getByLabel("Message", { exact: true });
+  const submitted = page.waitForRequest((item) =>
+    item.url().includes(`/sessions/${session.id}/turns`),
+  );
+  await composer.fill("Please @Editor check this, typo @Edtor and @user");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  expect((await submitted).postDataJSON().group_mentions).toBe(true);
+
+  const transcript = page.getByRole("region", { name: "Chat transcript" });
+  await expect(transcript.locator(".chat-mention")).toHaveCount(4);
+  await expect(
+    transcript.getByRole("img", { name: "Mentioned you" }),
+  ).toHaveCount(1);
+  await expect(transcript).toContainText("typo @Edtor");
+  await page.reload();
+  await expect(transcript.locator(".chat-mention")).toHaveCount(4);
+  await expect(
+    transcript.getByRole("img", { name: "Mentioned you" }),
+  ).toHaveCount(1);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await composer.fill("Follow up without a mention");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(transcript).toContainText("Follow up without a mention");
+  const history = await request.get(`/v1/sessions/${session.id}/messages`, {
+    headers: AUTH,
+  });
+  const userMessages = (
+    (await history.json()) as {
+      items: {
+        role: string;
+        addressed_participant_ids?: string[];
+        mentions_applied?: boolean;
+      }[];
+    }
+  ).items.filter((message) => message.role === "user");
+  expect(userMessages).toHaveLength(2);
+  expect(userMessages[0].mentions_applied).toBe(true);
+  expect(userMessages[0].addressed_participant_ids).toEqual([members[1].id]);
+  expect(userMessages[1].mentions_applied).toBe(true);
+  expect(userMessages[1].addressed_participant_ids).toEqual(
+    members.map((participant) => participant.id),
+  );
+});
+
 test("restores a stopped group answer and queued cancellation after reload", async ({
   page,
   request,
@@ -44,7 +126,10 @@ test("restores a stopped group answer and queued cancellation after reload", asy
 
   await page.goto("/#token=e2e-secret");
   await page.getByRole("link", { name: /Comparison chat/ }).click();
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Responders" }).click();
   await expect(page.getByRole("group", { name: "Responders" })).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
   const composer = page.getByLabel("Message", { exact: true });
   await composer.fill("//slow-after-text");
   await page.keyboard.press("Enter");
@@ -53,6 +138,8 @@ test("restores a stopped group answer and queued cancellation after reload", asy
   const stopAll = page.getByRole("button", { name: "Stop all" });
   await expect(stopAll).toBeEnabled();
   await stopAll.click();
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Responders" }).click();
   await expect(
     page.getByText("Cancelled before starting: Editor"),
   ).toBeVisible();
@@ -60,6 +147,8 @@ test("restores a stopped group answer and queued cancellation after reload", asy
   await page.reload();
   await expect(page.getByText("Partial answer before waiting.")).toHaveCount(1);
   await expect(page.getByText("Turn cancelled.")).toBeVisible();
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Responders" }).click();
   await expect(
     page.getByText("Cancelled before starting: Editor"),
   ).toBeVisible();

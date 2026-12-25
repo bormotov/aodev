@@ -35,6 +35,23 @@ export function rememberAgent(baseUrl: string, id: string): void {
   }
 }
 
+function foldMentionName(value: string): string {
+  return value
+    .toLowerCase()
+    .replaceAll("ß", "ss")
+    .replaceAll("ς", "σ")
+    .replaceAll("ſ", "s");
+}
+
+function isMentionableName(value: string): boolean {
+  const name = value.trim();
+  return (
+    /^[\p{L}\p{Nd}][\p{L}\p{Nd}\p{M}_-]{0,63}$/u.test(name) &&
+    foldMentionName(name) !== "user" &&
+    foldMentionName(name) !== "all"
+  );
+}
+
 export function NewChat({
   connection,
   initialProjectId,
@@ -199,7 +216,7 @@ export function NewChat({
   }, [inheritedRoleId]);
   const selectedAgentEligible = active.some((agent) => agent.id === agentId);
   const normalizedNames = groupMembers.map((member) =>
-    member.displayName.trim().toLocaleLowerCase(),
+    foldMentionName(member.displayName.trim()),
   );
   const groupValid =
     groupMembers.length >= 2 &&
@@ -207,8 +224,7 @@ export function NewChat({
     groupMembers.every(
       (member) =>
         active.some((agent) => agent.id === member.agentId) &&
-        member.displayName.trim().length > 0 &&
-        member.displayName.trim().length <= 64 &&
+        isMentionableName(member.displayName) &&
         member.roleIds.every((id) =>
           roleItems.some((role) => role.id === id && !role.archived),
         ),
@@ -388,6 +404,13 @@ export function NewChat({
                     ))}
                   </select>
                 </label>
+                {!isMentionableName(member.displayName) && (
+                  <output>
+                    Use a unique name starting with a letter or number. Names
+                    may also contain combining marks, underscores, and hyphens;
+                    “user” and “all” are reserved.
+                  </output>
+                )}
                 <label>
                   Display name
                   <input

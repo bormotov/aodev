@@ -106,6 +106,7 @@ class SessionParticipant:
     agent_id: str | None = None
     role_ids: tuple[str, ...] = ()
     display_name: str | None = None
+    role_labels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
@@ -118,6 +119,10 @@ class SessionParticipant:
             raise ValueError("session participant role IDs must be nonempty strings")
         if len(set(self.role_ids)) != len(self.role_ids):
             raise ValueError("session participant role IDs must be distinct")
+        if not isinstance(self.role_labels, tuple) or any(
+            not isinstance(label, str) or not label for label in self.role_labels
+        ):
+            raise ValueError("session participant role labels must be nonempty strings")
         if self.kind == "agent":
             if not isinstance(self.agent_id, str) or not self.agent_id:
                 raise ValueError("the agent participant references an agent")
@@ -321,6 +326,8 @@ class UserMessage(_MessageText):
     command: CommandProvenance | None = None
     delegation: DelegatedAssignment | None = None
     turn_id: str | None = None
+    addressed_participant_ids: tuple[str, ...] | None = None
+    mentions_applied: bool | None = None
     role: Literal["user"] = field(default="user", init=False)
 
     def __post_init__(self, allow_unknown: bool) -> None:
@@ -330,6 +337,12 @@ class UserMessage(_MessageText):
         _validate_author(self.author)
         _validate_participant_id(self.participant_id)
         _validate_turn_id(self.turn_id)
+        if self.addressed_participant_ids is not None and (
+            not isinstance(self.addressed_participant_ids, tuple)
+            or any(not isinstance(item, str) or not item for item in self.addressed_participant_ids)
+            or len(set(self.addressed_participant_ids)) != len(self.addressed_participant_ids)
+        ):
+            raise ValueError("addressed participant IDs must be distinct nonempty strings")
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +356,7 @@ class AssistantMessage(_MessageText):
     participant_id: str | None = None
     allow_unknown: InitVar[bool] = False
     turn_id: str | None = None
+    needs_user_attention: bool | None = None
     role: Literal["assistant"] = field(default="assistant", init=False)
 
     def __post_init__(self, allow_unknown: bool) -> None:
@@ -1091,6 +1105,13 @@ class Session:
         return tuple(
             participant for participant in self.participants if participant.kind == "agent"
         )
+
+    @property
+    def mentions_enabled(self) -> bool:
+        """Whether this roster can use group mention syntax."""
+        from aodev_core.mentions import mention_eligible
+
+        return mention_eligible(self.participants)
 
     def require_participant(self, participant_id: str) -> SessionParticipant:
         for participant in self.participants:

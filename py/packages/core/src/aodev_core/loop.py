@@ -69,6 +69,7 @@ from aodev_core.events import (
     TurnStarted,
     TurnSuspended,
 )
+from aodev_core.group_chat import group_chat_instructions
 from aodev_core.inference import CompletionAccumulator, CompletionDiagnosticStore
 from aodev_core.memory import (
     DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
@@ -80,6 +81,7 @@ from aodev_core.memory import (
     resolve_session_memory_context,
 )
 from aodev_core.memory_tools import session_memory_tools
+from aodev_core.mentions import has_user_mention
 from aodev_core.participant_context import LOAD_SKILL_AUTHOR, LogSnapshot, projection_bytes, view
 from aodev_core.protocols import (
     Clock,
@@ -485,6 +487,12 @@ class AgentLoop:
             log.info("memory recalled records={}", len(records))
 
         system_prompt = agent.system_prompt
+        if agent_participant_id is not None:
+            group_prompt = group_chat_instructions(session, agent_participant_id)
+            if group_prompt:
+                system_prompt = (
+                    f"{system_prompt}\n\n{group_prompt}" if system_prompt else group_prompt
+                )
 
         def build_memory_tools(model: str | None) -> ToolRegistry:
             return session_memory_tools(
@@ -761,7 +769,14 @@ class AgentLoop:
 
             steps += 1
             history = view(
-                LogSnapshot(tuple(messages), compaction, historical_count, session.turn_inputs),
+                LogSnapshot(
+                    tuple(messages),
+                    compaction,
+                    historical_count,
+                    session.turn_inputs,
+                    session.agent_participants,
+                    session.mentions_enabled,
+                ),
                 actor_participant,
             )
             prompt = self._build_prompt(
@@ -1039,6 +1054,9 @@ class AgentLoop:
         expected_count: int,
         context_size_bytes: int,
     ) -> Message:
+        session = await self._sessions.get(session_id)
+        if session.mentions_enabled:
+            message = replace(message, needs_user_attention=has_user_mention(message.content))
         if message.participant_id is not None and isinstance(self._sessions, ParticipantStateStore):
             return await self._sessions.append_model_step(
                 session_id,
@@ -1201,6 +1219,12 @@ class AgentLoop:
                             generation=GenerationInfo(backend_id=agent.backend_id),
                             turn_id=message_turn_id,
                         )
+                        session = await self._sessions.get(session_id)
+                        if session.mentions_enabled:
+                            assistant = replace(
+                                assistant,
+                                needs_user_attention=has_user_mention(assistant.content),
+                            )
                         stored = await self._sessions.append(
                             session_id, [assistant], expected_count=expected_count
                         )

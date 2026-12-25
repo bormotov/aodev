@@ -108,7 +108,12 @@ test("reconnects a group chat after server restart and keeps its draft", async (
 
     await page.goto(`http://127.0.0.1:${port}/#token=e2e-secret`);
     await page.getByRole("link", { name: /Restart comparison/ }).click();
+    await page
+      .getByRole("button", { name: "More actions", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: "Responders" }).click();
     await expect(page.getByRole("group", { name: "Responders" })).toBeVisible();
+    await page.getByRole("button", { name: "Close" }).click();
     const composer = page.getByLabel("Message", { exact: true });
     await composer.fill("//approval echo-a");
     await composer.press("Enter");

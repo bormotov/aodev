@@ -160,6 +160,9 @@ it("blocks blank or duplicate group names and caps the group at four members", a
   await screen.findByRole("option", { name: "Helper" });
   fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
   fireEvent.click(screen.getByRole("button", { name: "Add another agent" }));
+  fireEvent.change(screen.getAllByLabelText("Agent")[1], {
+    target: { value: "a1" },
+  });
   const names = screen.getAllByLabelText("Display name");
   fireEvent.change(names[0], { target: { value: "Same" } });
   fireEvent.change(names[1], { target: { value: " same " } });
@@ -175,6 +178,40 @@ it("blocks blank or duplicate group names and caps the group at four members", a
     fireEvent.click(screen.getByRole("button", { name: "Add participant" }));
   expect(screen.getAllByLabelText("Display name")).toHaveLength(4);
   expect(screen.queryByRole("button", { name: "Add participant" })).toBeNull();
+});
+
+it("rejects reserved or non-mentionable group names before creation", async () => {
+  connection.capabilities = ["agents", "multi-agent-chats"];
+  mocks.get.mockResolvedValue({
+    data: {
+      items: [{ id: "a1", name: "Helper", archived: false }],
+      next_cursor: null,
+    },
+  });
+  renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add another agent" }));
+  fireEvent.change(screen.getAllByLabelText("Agent")[1], {
+    target: { value: "a1" },
+  });
+  const names = screen.getAllByLabelText("Display name");
+  fireEvent.change(names[0], { target: { value: "user" } });
+  fireEvent.change(names[1], { target: { value: "Second" } });
+  expect(
+    (screen.getByRole("button", { name: "Create" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  fireEvent.change(names[0], { target: { value: "First Name" } });
+  expect(
+    (screen.getByRole("button", { name: "Create" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  fireEvent.change(names[0], { target: { value: "Fïrst_1" } });
+  expect(
+    (screen.getByRole("button", { name: "Create" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
 });
 
 it("finds active agents on later pages and excludes archived records", async () => {

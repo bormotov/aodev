@@ -131,6 +131,17 @@ def row_to_message(row) -> Message:
         "author": author_from_json(row["author_json"]),
         "participant_id": row["participant_id"] if "participant_id" in row.keys() else None,
         "turn_id": row["turn_id"] if "turn_id" in row.keys() else None,
+        "addressed_participant_ids": (
+            tuple(json.loads(row["addressed_participant_ids_json"]))
+            if "addressed_participant_ids_json" in row.keys()
+            and row["addressed_participant_ids_json"] is not None
+            else None
+        ),
+        "mentions_applied": (
+            bool(row["mentions_applied"])
+            if "mentions_applied" in row.keys() and row["mentions_applied"] is not None
+            else None
+        ),
         "allow_unknown": True,
     }
     if row["role"] == "user":
@@ -173,9 +184,22 @@ def row_to_message(row) -> Message:
         # back into the structured record.
         if data is not None and data.get("interruption") is not None:
             data["interruption"] = Interruption(**data["interruption"])
+        assistant_kwargs = dict(kwargs)
+        assistant_kwargs.pop("addressed_participant_ids")
+        assistant_kwargs.pop("mentions_applied")
+        assistant_kwargs["needs_user_attention"] = (
+            bool(row["needs_user_attention"])
+            if "needs_user_attention" in row.keys() and row["needs_user_attention"] is not None
+            else None
+        )
         return AssistantMessage(
-            **kwargs, tool_calls=calls, generation=GenerationInfo(**data) if data else None
+            **assistant_kwargs,
+            tool_calls=calls,
+            generation=GenerationInfo(**data) if data else None,
         )
     if row["role"] == "tool":
-        return ToolMessage(**kwargs, tool_call_id=row["tool_call_id"])
+        tool_kwargs = dict(kwargs)
+        tool_kwargs.pop("addressed_participant_ids")
+        tool_kwargs.pop("mentions_applied")
+        return ToolMessage(**tool_kwargs, tool_call_id=row["tool_call_id"])
     raise ValueError(f"unsupported stored message role: {row['role']}")

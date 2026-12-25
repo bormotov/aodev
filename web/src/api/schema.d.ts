@@ -202,6 +202,10 @@ export interface paths {
          *     multi-agent-chats requires agents and session-roles and enables ordered
          *     group membership, recipient targeting, serial answer queues and
          *     message-scoped Stop all.
+         *     group-chat-mentions builds on multi-agent-chats. It enables opt-in
+         *     group_mentions on ordinary sends, reports Session
+         *     mentions_enabled eligibility, and returns durable message addressing
+         *     and assistant user-attention metadata.
          */
         get: operations["getInfo"];
         put?: never;
@@ -1632,6 +1636,10 @@ export interface paths {
          *     With multi-agent-chats, agent_participants creates an ordered group of
          *     one to four independently named agent memberships. It cannot be combined
          *     with agent_id, inline settings or top-level session_role_ids.
+         *     With group-chat-mentions, every new multi-member group requires
+         *     mentionable participant names. mentions_enabled is derived from the
+         *     ordered roster and is false for single-agent or incompatible legacy
+         *     groups.
          */
         post: operations["createSession"];
         delete?: never;
@@ -4107,7 +4115,13 @@ export interface components {
         AgentParticipantCreate: {
             /** @description Opaque identifier of an active agent. */
             agent_id: string;
-            /** @description Session-local name, trimmed and compared case-insensitively for uniqueness. */
+            /**
+             * @description Session-local name, trimmed and compared case-insensitively for
+             *     uniqueness. For new multi-member groups, it must start with a
+             *     Unicode letter or decimal digit and contain only letters, decimal
+             *     digits, combining marks, underscores and hyphens. Folded names
+             *     user and all are reserved.
+             */
             display_name: string;
             /** @description Requires session-roles. Active global role IDs granted only to this participant. */
             session_role_ids?: string[];
@@ -4222,6 +4236,8 @@ export interface components {
             session_role_ids?: string[];
             /** @description Last accepted recipient selection for the next ordinary group message. */
             recipient_ids?: string[];
+            /** @description Present with group-chat-mentions; true when this session has at least two eligible agent participants. */
+            mentions_enabled?: boolean;
             /** @description Queued selected turns in execution order, excluding the active turn. */
             pending_turns?: components["schemas"]["PendingTurn"][];
             /** @description Group turns cancelled before dispatch, readable by message and participant and never eligible to run. */
@@ -4379,6 +4395,10 @@ export interface components {
             participant_id?: string;
             /** @description Originating turn ID. Omitted for unlinked messages. */
             turn_id?: string;
+            /** @description Present with group-chat-mentions for eligible sessions; effective agent recipients in membership order. */
+            addressed_participant_ids?: string[];
+            /** @description Present with group-chat-mentions for eligible sessions; whether mention parsing was enabled for this message. */
+            mentions_applied?: boolean;
         };
         AssistantMessage: {
             author: components["schemas"]["Author"];
@@ -4400,6 +4420,8 @@ export interface components {
             participant_id?: string;
             /** @description Originating turn ID. Omitted for unlinked messages. */
             turn_id?: string;
+            /** @description Present with group-chat-mentions; true when visible assistant text contains a recognized @user mention. */
+            needs_user_attention?: boolean;
         };
         ToolMessage: {
             author: components["schemas"]["Author"];
@@ -4714,7 +4736,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -10333,6 +10355,12 @@ export interface operations {
                     content?: components["schemas"]["TextPart"][];
                     overrides?: components["schemas"]["TurnOverrides"];
                     recipient_ids?: components["schemas"]["RecipientIds"];
+                    /**
+                     * @description Requires group-chat-mentions. On eligible groups, true
+                     *     routes this ordinary input to recognized agent mentions.
+                     *     Omission or false uses ordinary recipient selection.
+                     */
+                    group_mentions?: boolean;
                 } & (unknown | unknown);
             };
         };
@@ -10405,6 +10433,12 @@ export interface operations {
                     content?: components["schemas"]["TextPart"][];
                     overrides?: components["schemas"]["TurnOverrides"];
                     recipient_ids?: components["schemas"]["RecipientIds"];
+                    /**
+                     * @description Requires group-chat-mentions. On eligible groups, true
+                     *     routes this ordinary input to recognized agent mentions.
+                     *     Omission or false uses ordinary recipient selection.
+                     */
+                    group_mentions?: boolean;
                 } & (unknown | unknown);
             };
         };

@@ -156,11 +156,18 @@ def plan_compaction(
     *,
     participant: SessionParticipant | None = None,
     turn_inputs: tuple[tuple[str, str], ...] = (),
+    group_participants: tuple[SessionParticipant, ...] = (),
+    mentions_enabled: bool = False,
     summary_budget_bytes: int = DEFAULT_SUMMARY_BUDGET_BYTES,
 ) -> CompactionPlan | None:
     """Select an older prefix and build a smaller prompt projection."""
     log = LogSnapshot(
-        tuple(messages), compaction, historical_count=len(messages), turn_inputs=turn_inputs
+        tuple(messages),
+        compaction,
+        historical_count=len(messages),
+        turn_inputs=turn_inputs,
+        group_participants=group_participants,
+        mentions_enabled=mentions_enabled,
     )
     boundary_position = log.boundary_position
     if compaction is not None and boundary_position is None:
@@ -184,7 +191,14 @@ def plan_compaction(
     removed = active[:cutoff]
     retained = active[cutoff:]
     prefix = view(
-        LogSnapshot(removed, historical_count=len(removed), turn_inputs=turn_inputs), participant
+        LogSnapshot(
+            removed,
+            historical_count=len(removed),
+            turn_inputs=turn_inputs,
+            group_participants=group_participants,
+            mentions_enabled=mentions_enabled,
+        ),
+        participant,
     )
     raw_summary = build_summary(
         previous_summary, [item.message for item in prefix], budget_bytes=summary_budget_bytes
@@ -198,7 +212,14 @@ def plan_compaction(
     boundary = removed[-1]
     before = projection_bytes(view(log, participant))
     suffix = view(
-        LogSnapshot(retained, historical_count=len(retained), turn_inputs=turn_inputs), participant
+        LogSnapshot(
+            retained,
+            historical_count=len(retained),
+            turn_inputs=turn_inputs,
+            group_participants=group_participants,
+            mentions_enabled=mentions_enabled,
+        ),
+        participant,
     )
     after = projection_bytes((ViewedMessage(compaction_prompt(summary), ()), *suffix))
     if after >= before:
@@ -284,6 +305,8 @@ class CompactionService:
             checkpoint,
             participant=participant,
             turn_inputs=session.turn_inputs,
+            group_participants=session.agent_participants,
+            mentions_enabled=session.mentions_enabled,
             summary_budget_bytes=self.summary_budget_bytes,
         )
         if plan is None:
@@ -411,7 +434,11 @@ class CompactionService:
         )
         projected = view(
             LogSnapshot(
-                uncovered, historical_count=len(uncovered), turn_inputs=session.turn_inputs
+                uncovered,
+                historical_count=len(uncovered),
+                turn_inputs=session.turn_inputs,
+                group_participants=session.agent_participants,
+                mentions_enabled=session.mentions_enabled,
             ),
             session.agent_participant,
         )

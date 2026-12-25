@@ -156,6 +156,40 @@ POST /v1/sessions
   selection. Cross-session delegation results keep their existing ordered durable delivery queue and
   are admitted after the group reservation closes. Neither source changes the remembered selection.
 
+### Group mentions
+
+- Servers advertising `group-chat-mentions` require mentionable names when creating a multi-member
+  `agent_participants` group. `mentions_enabled` is derived from the saved roster. It is true when
+  the group has at least two members whose trimmed display names start with a Unicode letter
+  or decimal digit and contain only letters, decimal digits, combining marks, underscores or hyphens.
+  Folded names `user` and `all` are reserved. Existing groups with other names remain usable with
+  mention parsing disabled; single-agent sessions stay unchanged.
+- Group instructions are injected for every multi-agent chat. They include the ordered roster and
+  stable labels captured when the chat was created, and remind each participant to answer only as
+  itself, use tools only for the current request, and respect the current recipient permissions.
+  Current grants are checked independently for every turn. Eligible sessions also receive the
+  mention syntax; older incompatible groups receive the same group conduct rules without mention
+  syntax.
+- An eligible session reports `mentions_enabled`. On ordinary sends, add `group_mentions: true` to
+  either `/v1/sessions/{session_id}/turns` or `/v2/sessions/{session_id}/turns` to recognize complete
+  `@name` tokens in each text part. Recognized names select recipients for that message only and
+  leave the saved selection unchanged. If no agent name is recognized, the valid `recipient_ids`
+  selection or remembered default applies. Unknown names stay literal, so a typo beside a known
+  mention still leaves the typo in the shared request:
+
+  ```json
+  {"text": "@Reviewer please check this, @Reviever", "group_mentions": true}
+  ```
+
+- Omitting the flag or setting it to false treats every `@name` as ordinary text and follows normal
+  recipient selection. The user cannot summon an agent with `@user`; agent references in replies are
+  informational only. A visible assistant `@user` marks that reply as needing the user's attention.
+  Mention completion and highlighting use the saved roster and are available only while
+  `mentions_enabled` is true. Unknown tokens stay plain text, including across streamed updates.
+  User messages expose `addressed_participant_ids` and `mentions_applied`; assistant messages expose
+  `needs_user_attention` when supported. These fields survive reload, while older messages without
+  mention metadata remain unmarked.
+
 ## Chat settings, participant context, and turns
 
 The title, project, panel, lineage, and transcript belong to the chat. A

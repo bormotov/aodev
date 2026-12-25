@@ -73,6 +73,7 @@ from aodev_core.errors import (
     ToolApprovalDecisionConflict,
 )
 from aodev_core.integrations import IntegrationSettings
+from aodev_core.mentions import mention_eligible
 from aodev_core.openspec import OpenSpecSessionEvent
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
@@ -842,6 +843,7 @@ class InMemorySessionStore:
         *,
         workspace_id: str | None = None,
         project_id: str | None = None,
+        group_mentions: bool = False,
     ) -> Session:
         self._ensure_open()
         members = tuple(agent_participants)
@@ -859,7 +861,25 @@ class InMemorySessionStore:
             if agent.archived:
                 raise AgentArchived(member.agent_id)
             self._validated_role_ids(member.role_ids)
-        return self._insert_session(members[0].agent_id, title, project_id, members=members)
+        if len(members) > 1:
+            candidates = tuple(
+                SessionParticipant(
+                    id=f"validation-{index}",
+                    kind="agent",
+                    agent_id=member.agent_id,
+                    role_ids=member.role_ids,
+                    display_name=member.display_name,
+                )
+                for index, member in enumerate(members)
+            )
+            if not mention_eligible(candidates):
+                raise ValueError("group mentions require at least two eligible participant names")
+        return self._insert_session(
+            members[0].agent_id,
+            title,
+            project_id,
+            members=members,
+        )
 
     async def resolve_agent_for_participant(
         self, session_id: str, participant_id: str
@@ -900,16 +920,30 @@ class InMemorySessionStore:
                 ),
             )
         else:
-            agent_members = tuple(
-                SessionParticipant(
-                    id=self._ids.new_id(),
-                    kind="agent",
-                    agent_id=member.agent_id,
-                    role_ids=member.role_ids,
-                    display_name=member.display_name,
+            agent_members_list = []
+            for member in members:
+                agent = self._agents[member.agent_id]
+                assigned = (
+                    (agent.role_settings.role_id,)
+                    if agent.role_settings is not None and agent.role_settings.role_id is not None
+                    else ()
                 )
-                for member in members
-            )
+                role_labels = tuple(
+                    role.name
+                    for role_id in (*assigned, *member.role_ids)
+                    if (role := self._roles.get(RoleId(role_id))) is not None and not role.archived
+                )
+                agent_members_list.append(
+                    SessionParticipant(
+                        id=self._ids.new_id(),
+                        kind="agent",
+                        agent_id=member.agent_id,
+                        role_ids=member.role_ids,
+                        display_name=member.display_name,
+                        role_labels=role_labels,
+                    )
+                )
+            agent_members = tuple(agent_members_list)
         participants = (SessionParticipant(id=self._ids.new_id(), kind="user"), *agent_members)
         record = _Record(
             id=session_id,
@@ -1537,6 +1571,7 @@ class InMemorySessionStore:
         expected_count: int,
         recipient_ids: Sequence[str],
         queued_turns: Sequence[Turn],
+        update_default: bool = True,
     ) -> None:
         """Commit one group input, its active turn and ordered waiting turns."""
         self._validate_turn_admission(turn)
@@ -1596,7 +1631,9 @@ class InMemorySessionStore:
             record,
             messages=(*record.messages, stored),
             updated_at=now,
-            selected_participant_ids=selected,
+            selected_participant_ids=selected
+            if update_default
+            else record.selected_participant_ids,
             pending_turn_ids=tuple(item.id for item in all_turns),
         )
         self._turns[turn.id] = turn

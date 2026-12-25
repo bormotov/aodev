@@ -73,6 +73,7 @@
           "subagent-delegation",
           "session-backend-errors",
           "multi-agent-chats",
+          "group-chat-mentions",
           "agent-roles",
           "session-roles"
         ]

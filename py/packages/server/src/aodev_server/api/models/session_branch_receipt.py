@@ -315,6 +315,10 @@ class Interruption(BaseModel):
     )
 
 
+class AddressedParticipantId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class Source(Enum):
     project = "project"
     workspace = "workspace"
@@ -493,6 +497,15 @@ class Session(BaseModel):
     )
     recipient_ids: list[RecipientId] | None = Field(
         None, description=("Last accepted recipient selection for the next ordinary group message.")
+    )
+    mentions_enabled: bool | None = Field(
+        None,
+        description=(
+            "Present with group-chat-mentions"
+            "; true when this session has at "
+            "least two eligible agent partici"
+            "pants."
+        ),
     )
     pending_turns: list[PendingTurn] | None = Field(
         None, description=("Queued selected turns in execution order, excluding the active turn.")
@@ -692,6 +705,24 @@ class UserMessage(BaseModel):
         description=("Originating turn ID. Omitted for unlinked messages."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    addressed_participant_ids: list[AddressedParticipantId] | None = Field(
+        None,
+        description=(
+            "Present with group-chat-mentions"
+            " for eligible sessions; effectiv"
+            "e agent recipients in membership"
+            " order."
+        ),
+    )
+    mentions_applied: bool | None = Field(
+        None,
+        description=(
+            "Present with group-chat-mentions"
+            " for eligible sessions; whether "
+            "mention parsing was enabled for "
+            "this message."
+        ),
+    )
 
 
 class AssistantMessage(BaseModel):
@@ -719,6 +750,15 @@ class AssistantMessage(BaseModel):
         None,
         description=("Originating turn ID. Omitted for unlinked messages."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    needs_user_attention: bool | None = Field(
+        None,
+        description=(
+            "Present with group-chat-mentions"
+            "; true when visible assistant te"
+            "xt contains a recognized @user m"
+            "ention."
+        ),
     )
 
 

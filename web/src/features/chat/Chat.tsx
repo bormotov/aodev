@@ -395,6 +395,8 @@ export function TranscriptMessage({
   templateCommand,
   thinkingActive = false,
   dividerAfterCall,
+  mentionNames = [],
+  mentionsEnabled = false,
 }: {
   message: Message;
   /** Question classification for this message, when it carries any. */
@@ -417,6 +419,8 @@ export function TranscriptMessage({
   templateCommand?: TemplateProvenance;
   thinkingActive?: boolean;
   dividerAfterCall?: { id: string; divider: ReactNode };
+  mentionNames?: string[];
+  mentionsEnabled?: boolean;
 }) {
   if (questions?.hideResult) return null;
   const author = message.author;
@@ -442,7 +446,18 @@ export function TranscriptMessage({
       aria-label={userAriaLabel}
     >
       {message.role === "assistant" && showAuthorHeading && (
-        <TranscriptAuthorHeading author={author} label={authorLabel} />
+        <>
+          <TranscriptAuthorHeading author={author} label={authorLabel} />
+          {message.needs_user_attention && (
+            <span
+              className="mention-attention"
+              role="img"
+              aria-label="Mentioned you"
+            >
+              @you
+            </span>
+          )}
+        </>
       )}
       {generation?.finish_reason === "cancelled" && (
         <p className="transcript-cancelled">{ui.cancelled}</p>
@@ -463,7 +478,11 @@ export function TranscriptMessage({
           ) : block.kind === "unknown" ? (
             <TranscriptUnknownPart key={block.key} type={block.type} />
           ) : block.text ? (
-            <TranscriptProse key={block.key} text={block.text} />
+            <TranscriptProse
+              key={block.key}
+              text={block.text}
+              mentionNames={mentionsEnabled ? mentionNames : []}
+            />
           ) : null,
         )
       ) : message.role === "tool" ? (
@@ -494,7 +513,11 @@ export function TranscriptMessage({
               key={`${message.id}-${block.key}`}
               className="transcript-block transcript-block-user"
             >
-              <p>{block.text}</p>
+              <p>
+                {mentionsEnabled && message.mentions_applied
+                  ? highlightMentions(block.text, mentionNames)
+                  : block.text}
+              </p>
             </div>
           ) : null,
         )
@@ -755,10 +778,41 @@ function TranscriptUnknownPart({ type }: { type: string }) {
   return <TranscriptDisclosure label={ui.unsupportedContent(type)} />;
 }
 
-function TranscriptProse({ text }: { text: string }) {
+function highlightMentions(text: string, names: string[]): ReactNode {
+  const known = new Map<string, string>();
+  for (const name of [...names, "all", "user"])
+    known.set(name.toLocaleLowerCase(), name);
+  const parts: ReactNode[] = [];
+  const pattern =
+    /(^|[^\p{L}\p{Nd}\p{M}_@-])@([\p{L}\p{Nd}][\p{L}\p{Nd}\p{M}_-]{0,63})/gu;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    const token = match[2];
+    if (!known.has(token.toLocaleLowerCase())) continue;
+    const tokenStart = start + match[1].length;
+    if (start > last) parts.push(text.slice(last, start));
+    parts.push(
+      <span className="chat-mention" key={`${tokenStart}-${token}`}>
+        {`@${token}`}
+      </span>,
+    );
+    last = tokenStart + token.length + 1;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function TranscriptProse({
+  text,
+  mentionNames = [],
+}: {
+  text: string;
+  mentionNames?: string[];
+}) {
   return (
     <div className="transcript-block transcript-block-assistant">
-      <MarkdownText value={text} />
+      <MarkdownText value={text} mentionNames={mentionNames} />
     </div>
   );
 }
@@ -1144,6 +1198,9 @@ export function Chat({
   const sendingRef = useRef(false);
   const groupChat = connection.capabilities.includes("multi-agent-chats");
   const [selectedRecipients, setSelectedRecipients] = useState<string[]>([]);
+  const [composerCursor, setComposerCursor] = useState(0);
+  const [mentionChoice, setMentionChoice] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const dividerRef = useRef<HTMLDivElement>(null);
@@ -1212,6 +1269,30 @@ export function Chat({
     (participant) => participant.kind === "agent",
   );
   const groupSession = groupChat && agentMemberships.length > 1;
+  const mentionsEnabled = Boolean(
+    session.data?.mentions_enabled &&
+      connection.capabilities.includes("group-chat-mentions"),
+  );
+  const mentionRosterNames = agentMemberships.map(
+    (participant) =>
+      participant.display_name ?? participant.agent_id ?? participant.id,
+  );
+  const activeComposerCursor = composerCursor || input.length;
+  const mentionMatch =
+    mentionsEnabled && !mentionDismissed
+      ? /(^|[^\p{L}\p{Nd}\p{M}_@-])@([\p{L}\p{Nd}][\p{L}\p{Nd}\p{M}_-]*)?$/u.exec(
+          input.slice(0, activeComposerCursor),
+        )
+      : null;
+  const mentionStart = mentionMatch
+    ? activeComposerCursor - (mentionMatch[2]?.length ?? 0) - 1
+    : -1;
+  const mentionQuery = mentionMatch?.[2]?.toLocaleLowerCase() ?? "";
+  const mentionOptions = mentionMatch
+    ? [...mentionRosterNames, "all", "user"].filter((name) =>
+        name.toLocaleLowerCase().startsWith(mentionQuery),
+      )
+    : [];
   const composerEnabled =
     (!turnId || groupSession) && (!sending || groupSession);
   const membershipIdsKey = JSON.stringify(
@@ -1704,6 +1785,7 @@ export function Chat({
       params: { path: { session_id: sessionId } },
       body: {
         text,
+        ...(mentionsEnabled && !command ? { group_mentions: true } : {}),
         ...(backend && !command ? { overrides: { backend_id: backend } } : {}),
         ...(groupSession && !command
           ? {
@@ -2330,6 +2412,7 @@ export function Chat({
                 Choose which agents answer your next message.
               </Dialog.Description>
               <fieldset className="responders-list">
+                <legend>Responders</legend>
                 {agentMemberships.map((participant) => {
                   const label =
                     participant.display_name ??
@@ -2502,9 +2585,41 @@ export function Chat({
                 onChange={(e) => {
                   commandPicker.onEdit();
                   setInput(e.target.value);
+                  setComposerCursor(
+                    e.target.selectionStart || e.target.value.length,
+                  );
+                  setMentionChoice(0);
+                  setMentionDismissed(false);
                 }}
                 onKeyDown={(e) => {
                   commandPicker.onKeyDown(e);
+                  if (!e.defaultPrevented && mentionOptions.length) {
+                    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setMentionChoice(
+                        (choice) =>
+                          (choice +
+                            (e.key === "ArrowDown"
+                              ? 1
+                              : mentionOptions.length - 1)) %
+                          mentionOptions.length,
+                      );
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setMentionDismissed(true);
+                    } else if (e.key === "Tab" || e.key === "Enter") {
+                      e.preventDefault();
+                      const chosen = mentionOptions[mentionChoice];
+                      const end = composerCursor;
+                      const next = `${input.slice(0, mentionStart)}@${chosen} ${input.slice(end)}`;
+                      setInput(next);
+                      const caret = mentionStart + chosen.length + 2;
+                      setComposerCursor(caret);
+                      requestAnimationFrame(() =>
+                        composerRef.current?.setSelectionRange(caret, caret),
+                      );
+                    }
+                  }
                   if (
                     !e.defaultPrevented &&
                     e.key === "Enter" &&
@@ -2516,6 +2631,34 @@ export function Chat({
                   }
                 }}
               />
+              {mentionOptions.length > 0 && (
+                <div
+                  className="mention-suggestions"
+                  role="listbox"
+                  aria-label="Mention participants"
+                >
+                  {mentionOptions.map((name, index) => (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={index === mentionChoice}
+                      key={name}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        const next = `${input.slice(0, mentionStart)}@${name} ${input.slice(composerCursor)}`;
+                        const caret = mentionStart + name.length + 2;
+                        setInput(next);
+                        setComposerCursor(caret);
+                        requestAnimationFrame(() =>
+                          composerRef.current?.setSelectionRange(caret, caret),
+                        );
+                      }}
+                    >
+                      @{name}
+                    </button>
+                  ))}
+                </div>
+              )}
               {turnId ? (
                 <>
                   <button
@@ -2806,6 +2949,8 @@ export function Chat({
                 )}
               <TranscriptMessage
                 message={message}
+                mentionNames={mentionRosterNames}
+                mentionsEnabled={mentionsEnabled}
                 questions={questionPlan.byMessage.get(message.id)}
                 questionNodes={questionNodes(message)}
                 sourceLabel={agentLabel || undefined}

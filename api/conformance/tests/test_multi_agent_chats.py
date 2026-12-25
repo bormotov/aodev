@@ -29,6 +29,14 @@ def multi_agent_api(base_url: str) -> Iterator[httpx.Client]:
         yield client
 
 
+@pytest.fixture
+def mention_api(multi_agent_api: httpx.Client) -> Iterator[httpx.Client]:
+    capabilities = set(multi_agent_api.get("/info").json()["capabilities"])
+    if "group-chat-mentions" not in capabilities:
+        pytest.skip("implementation does not advertise group-chat-mentions")
+    yield multi_agent_api
+
+
 def _backend_id(client: httpx.Client) -> str:
     response = client.get("/backends")
     assert response.status_code == 200, response.text
@@ -58,6 +66,21 @@ def _two_member_group(client: httpx.Client) -> tuple[dict, list[dict]]:
         [
             {"agent_id": agent["id"], "display_name": "First"},
             {"agent_id": agent["id"], "display_name": "Second"},
+        ],
+    )
+    members = [item for item in session["session_participants"] if item["kind"] == "agent"]
+    return session, members
+
+
+def _mention_group(
+    client: httpx.Client, names: tuple[str, str] = ("First", "Second")
+) -> tuple[dict, list[dict]]:
+    agent = create_agent(client, _backend_id(client))
+    session = _create_group(
+        client,
+        [
+            {"agent_id": agent["id"], "display_name": names[0]},
+            {"agent_id": agent["id"], "display_name": names[1]},
         ],
     )
     members = [item for item in session["session_participants"] if item["kind"] == "agent"]
@@ -235,6 +258,126 @@ def test_single_agent_creation_stays_compatible_when_capability_is_enabled(
     session = response.json()
     assert len(session["session_participants"]) == 2
     assert session["agent_id"] == agent["id"]
+
+
+def test_mentions_eligibility_is_derived_and_new_invalid_names_are_rejected(
+    mention_api: httpx.Client,
+) -> None:
+    client = mention_api
+    agent = create_agent(client, _backend_id(client))
+    participants = [
+        {"agent_id": agent["id"], "display_name": "Researcher"},
+        {"agent_id": agent["id"], "display_name": "Reviewer"},
+    ]
+    eligible = client.post("/sessions", json={"agent_participants": participants})
+    assert eligible.status_code == 201, eligible.text
+    assert eligible.json()["mentions_enabled"] is True
+    for invalid in (
+        [{**participants[0], "display_name": "Lead Reviewer"}, participants[1]],
+        [{**participants[0], "display_name": "User"}, participants[1]],
+        [{**participants[0], "display_name": "ALL"}, participants[1]],
+    ):
+        response = client.post("/sessions", json={"agent_participants": invalid})
+        assert_problem(response, 400, "validation_error")
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_mentions_route_to_named_member_without_changing_default(
+    mention_api: httpx.Client, version: str
+) -> None:
+    client = mention_api
+    capabilities = set(client.get("/info").json()["capabilities"])
+    if version == "v2" and "session-commands" not in capabilities:
+        pytest.skip("implementation does not advertise session-commands")
+    session, members = _mention_group(client)
+    first, second = members
+    path = (
+        f"/sessions/{session['id']}/turns"
+        if version == "v1"
+        else _v2_turn_path(client, session["id"])
+    )
+    body = (
+        {"text": "Please @Second then @First check this", "group_mentions": True}
+        if version == "v1"
+        else {
+            "content": [
+                {"type": "text", "text": "Please @Second"},
+                {"type": "text", "text": "then @First check this"},
+            ],
+            "group_mentions": True,
+        }
+    )
+    sent = client.post(path, json=body)
+    assert sent.status_code == 202, sent.text
+    turn = sent.json()
+    assert turn["participant_id"] == first["id"]
+    after = client.get(f"/sessions/{session['id']}").json()
+    assert after["recipient_ids"] == [first["id"], second["id"]]
+    history = client.get(f"/sessions/{session['id']}/messages").json()["items"]
+    user_message = next(item for item in history if item["role"] == "user")
+    assert user_message["addressed_participant_ids"] == [first["id"], second["id"]]
+    assert user_message["mentions_applied"] is True
+    client.post(f"/sessions/{session['id']}/turns/{turn['id']}/cancel")
+
+
+def test_mention_input_is_rejected_while_group_answers_are_pending(
+    mention_api: httpx.Client,
+) -> None:
+    client = mention_api
+    session, members = _mention_group(client)
+    first, _second = members
+    started = client.post(
+        f"/sessions/{session['id']}/turns",
+        json={
+            "text": "/slow",
+            "group_mentions": True,
+            "recipient_ids": [first["id"]],
+        },
+    )
+    assert started.status_code == 202, started.text
+    turn = started.json()
+    assert turn["participant_id"] == first["id"]
+    before = client.get(f"/sessions/{session['id']}").json()
+    messages = client.get(f"/sessions/{session['id']}/messages").json()["items"]
+    rejected = client.post(
+        f"/sessions/{session['id']}/turns",
+        json={"text": "@Second do this", "group_mentions": True},
+    )
+    assert_problem(rejected, 409, "answers_pending")
+    after = client.get(f"/sessions/{session['id']}").json()
+    assert after["recipient_ids"] == before["recipient_ids"]
+    assert client.get(f"/sessions/{session['id']}/messages").json()["items"] == messages
+    client.post(f"/sessions/{session['id']}/turns/{turn['id']}/cancel")
+
+
+def test_mentions_validate_recipient_ids_and_keep_unknown_text_literal(
+    mention_api: httpx.Client,
+) -> None:
+    client = mention_api
+    session, members = _mention_group(client)
+    first, second = members
+    path = f"/sessions/{session['id']}/turns"
+    for recipient_ids in ([], ["unknown-member"], [session["session_participants"][0]["id"]]):
+        rejected = client.post(
+            path,
+            json={"text": "@Second @Typo", "group_mentions": True, "recipient_ids": recipient_ids},
+        )
+        assert_problem(rejected, 400, "validation_error")
+    assert client.get(f"/sessions/{session['id']}/messages").json()["items"] == []
+    sent = client.post(
+        path,
+        json={"text": "@Typo @user", "group_mentions": True, "recipient_ids": [first["id"]]},
+    )
+    assert sent.status_code == 202, sent.text
+    assert sent.json()["participant_id"] == first["id"]
+    message = next(
+        item
+        for item in client.get(f"/sessions/{session['id']}/messages").json()["items"]
+        if item["role"] == "user"
+    )
+    assert message["addressed_participant_ids"] == [first["id"]]
+    assert message["mentions_applied"] is True
+    client.post(f"/sessions/{session['id']}/turns/{sent.json()['id']}/cancel")
 
 
 def test_ordered_handoff_keeps_one_question_and_attributes_streams(

@@ -69,6 +69,8 @@ class LogSnapshot:
     compaction: SessionCompaction | None = None
     historical_count: int = 0
     turn_inputs: tuple[tuple[str, str], ...] = ()
+    group_participants: tuple[SessionParticipant, ...] = ()
+    mentions_enabled: bool = False
 
     @property
     def boundary_position(self) -> int | None:
@@ -227,6 +229,11 @@ def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[View
         active = tuple(message for _, message in kept)
         source_indexes = [start + position for position, _ in kept]
     labels = _incoming_authors(active, reader_id)
+    roster_names = {
+        item.id: item.display_name or "unknown"
+        for item in log.group_participants
+        if item.kind == "agent"
+    }
     batches = _tool_batches(active, reader_id)
     projected: list[ViewedMessage] = []
     if boundary is not None and log.compaction is not None:
@@ -237,6 +244,17 @@ def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[View
         if isinstance(message, ToolMessage):
             continue
         parts = tuple(part for part in message.content if isinstance(part, TextPart))
+        if log.mentions_enabled and isinstance(message, UserMessage):
+            recipients = message.addressed_participant_ids
+            audience = (
+                "unknown"
+                if recipients is None
+                else ", ".join(roster_names.get(item, "unknown") for item in recipients)
+            )
+            parts = (TextPart(f"[To {audience}]\n"), *parts)
+        elif log.mentions_enabled and isinstance(message, AssistantMessage):
+            speaker = roster_names.get(message.participant_id or "", "unknown")
+            parts = (TextPart(f"[{speaker} to user]\n"), *parts)
         if index in labels:
             parts = (TextPart(labels[index]), *parts)
         groupable = index in labels

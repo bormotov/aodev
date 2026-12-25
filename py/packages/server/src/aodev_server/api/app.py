@@ -109,6 +109,7 @@ from aodev_core.memory import (
     MemoryService,
     MemoryWriteContext,
 )
+from aodev_core.mentions import mention_name_is_valid
 from aodev_core.openspec import OpenSpecProbe, OpenSpecSessionEvent
 from aodev_core.protocols import (
     AgentRoleStore,
@@ -1094,6 +1095,7 @@ def create_app(
             capabilities.extend(("agents", "agent-scope", "memory-permissions-v2"))
             capabilities.append("agent-memory-tools")
             capabilities.append("multi-agent-chats")
+            capabilities.append("group-chat-mentions")
         if role_api is not None and role_api.ready:
             capabilities.append("agent-roles")
             capabilities.append("session-roles")
@@ -3765,6 +3767,15 @@ def create_app(
                         "participant display names must be nonempty and unique",
                         ["agent_participants.display_name"],
                     )
+                if len(root.agent_participants) > 1 and any(
+                    not mention_name_is_valid(member.display_name.strip())
+                    for member in root.agent_participants
+                ):
+                    return _agent_validation_problem(
+                        request,
+                        "group mentions require at least two eligible participant names",
+                        ["agent_participants.display_name"],
+                    )
                 members = tuple(
                     SessionAgentMemberConfig(
                         agent_id=member.agent_id,
@@ -4350,11 +4361,14 @@ def create_app(
             "content",
             "overrides",
             "recipient_ids",
+            "group_mentions",
         }
         text = body.get("text") if isinstance(body, dict) else None
         content = body.get("content") if isinstance(body, dict) else None
         overrides = body.get("overrides", {}) if isinstance(body, dict) else {}
         recipient_ids = body.get("recipient_ids") if isinstance(body, dict) else None
+        group_mentions = body.get("group_mentions", False) if isinstance(body, dict) else False
+        valid = valid and type(group_mentions) is bool
         valid = valid and (("text" in body) != ("content" in body)) if valid else False
         if valid:
             if "text" in body:
@@ -4403,7 +4417,7 @@ def create_app(
         if text is not None:
             submission = classify_session_input(text)
             if isinstance(submission, CommandInput):
-                if overrides or recipient_ids is not None:
+                if overrides or recipient_ids is not None or group_mentions:
                     return _command_validation_problem(
                         request, "command input does not accept turn overrides or recipients"
                     )
@@ -4434,6 +4448,7 @@ def create_app(
                 backend_id=backend_id,
                 max_steps=max_steps,
                 recipient_ids=recipient_ids,
+                group_mentions=group_mentions,
             )
         except SessionNotFound:
             return _session_not_found_problem(request, session_id)
@@ -4462,6 +4477,8 @@ def create_app(
             )
         except ParticipantReferenceError:
             return _command_validation_problem(request, "recipient is not a session member")
+        except ValueError as exc:
+            return _command_validation_problem(request, str(exc))
         except KeyError as exc:
             return _problem_response(
                 request,
@@ -5220,12 +5237,15 @@ def create_app(
             "content",
             "overrides",
             "recipient_ids",
+            "group_mentions",
         }
         valid = valid and (("text" in body) != ("content" in body))
         text = body.get("text") if isinstance(body, dict) else None
         content = body.get("content") if isinstance(body, dict) else None
         overrides = body.get("overrides", {}) if isinstance(body, dict) else {}
         recipient_ids = body.get("recipient_ids") if isinstance(body, dict) else None
+        group_mentions = body.get("group_mentions", False) if isinstance(body, dict) else False
+        valid = valid and type(group_mentions) is bool
         valid = valid and (
             isinstance(text, str)
             if "text" in body
@@ -5284,6 +5304,7 @@ def create_app(
                 backend_id=backend_id,
                 max_steps=max_steps,
                 recipient_ids=recipient_ids,
+                group_mentions=group_mentions,
             )
         except SessionNotFound:
             return _problem_response(
@@ -5319,6 +5340,8 @@ def create_app(
             )
         except ParticipantReferenceError:
             return _command_validation_problem(request, "recipient is not a session member")
+        except ValueError as exc:
+            return _command_validation_problem(request, str(exc))
         except KeyError as exc:
             return _problem_response(
                 request,

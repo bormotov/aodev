@@ -288,6 +288,15 @@ class Session(BaseModel):
     recipient_ids: list[RecipientId] | None = Field(
         None, description=("Last accepted recipient selection for the next ordinary group message.")
     )
+    mentions_enabled: bool | None = Field(
+        None,
+        description=(
+            "Present with group-chat-mentions"
+            "; true when this session has at "
+            "least two eligible agent partici"
+            "pants."
+        ),
+    )
     pending_turns: list[PendingTurn] | None = Field(
         None, description=("Queued selected turns in execution order, excluding the active turn.")
     )

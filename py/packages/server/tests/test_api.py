@@ -1409,6 +1409,7 @@ def test_get_info(client_and_store):
         "user-input",
         "tool-approvals",
         "multi-agent-chats",
+        "group-chat-mentions",
     }
     assert body["active_workspace_id"] is None
 
