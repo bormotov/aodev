@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "add-multi-agent-chats",
+  "from": "3.10.0",
+  "to": "3.11.0",
+  "level": "minor",
+  "rationale": "Add multi-agent group chats with participant-specific context, recipient selection, serial answers, cancellation, and WebUI controls.",
+  "archived_at": "2026-12-25T15:42:44.153195Z"
+}
