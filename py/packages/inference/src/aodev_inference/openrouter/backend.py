@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from time import monotonic
 from typing import Any
@@ -96,23 +97,32 @@ class OpenRouterBackend:
             raise
         started = monotonic()
         state = StreamState()
+        retried_provider_404 = False
         try:
-            async with (
-                self._client() as client,
-                client.stream("POST", "chat/completions", json=body) as response,
-            ):
-                if not response.is_success:
-                    await response.aread()
-                    raise _response_error(response, chat=True)
-                async for payload in sse_data(response.aiter_lines()):
-                    if payload == "[DONE]":
-                        break
-                    for delta in state.accept(payload):
-                        yield delta
-                else:
-                    raise BackendError(
-                        BackendErrorKind.BAD_RESPONSE, "OpenRouter stream ended without [DONE]"
-                    )
+            while True:
+                async with (
+                    self._client() as client,
+                    client.stream("POST", "chat/completions", json=body) as response,
+                ):
+                    if not response.is_success:
+                        await response.aread()
+                        error = _response_error(response, chat=True)
+                        if _retryable_provider_404(error) and not retried_provider_404:
+                            retried_provider_404 = True
+                            await asyncio.sleep(0.25)
+                            continue
+                        raise error
+                    async for payload in sse_data(response.aiter_lines()):
+                        if payload == "[DONE]":
+                            break
+                        for delta in state.accept(payload):
+                            yield delta
+                    else:
+                        raise BackendError(
+                            BackendErrorKind.BAD_RESPONSE,
+                            "OpenRouter stream ended without [DONE]",
+                        )
+                break
             finish, calls = state.finish()
         except BackendError as exc:
             if exc.kind is BackendErrorKind.MODEL_NOT_FOUND:
@@ -238,6 +248,17 @@ def _response_error(response: httpx.Response, *, chat: bool = False) -> BackendE
         data = None
     error = data.get("error") if isinstance(data, dict) else None
     return provider_error(error, status=response.status_code, chat=chat)
+
+
+def _retryable_provider_404(error: BackendError) -> bool:
+    """OpenRouter sometimes wraps a temporary upstream outage as a generic 404."""
+
+    return (
+        error.status_code == 404
+        and error.kind is BackendErrorKind.REJECTED
+        and error.diagnostic is not None
+        and "message=Provider returned error" in error.diagnostic
+    )
 
 
 def _transport_error(exc: httpx.HTTPError) -> BackendError:

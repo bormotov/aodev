@@ -8,6 +8,7 @@ real model, matching the profile documented in ``api/CONVENTIONS.md``:
 - ``/fail`` makes the backend fail.
 - ``/tool fail <rest>`` resolves a tool whose invocation fails.
 - ``/slow`` keeps the turn running until it is cancelled.
+- ``/slow-after-text`` streams a visible partial answer, then waits until cancelled.
 - ``/repeat`` streams an exact reasoning loop long enough for the default
   repetition thresholds, so capability-gated interruption tests can trigger it.
 - ``/ask-user`` suspends the turn on a deterministic structured input request
@@ -56,6 +57,7 @@ from aodev_server.integrations import (
 TOOL_PREFIX = "/tool "
 FAIL_MESSAGE = "/fail"
 SLOW_MESSAGE = "/slow"
+SLOW_AFTER_TEXT_MESSAGE = "/slow-after-text"
 ASK_USER_MESSAGE = "/ask-user"
 ASK_USER_BATCH_MESSAGE = "/ask-user-batch"
 REPEAT_MESSAGE = "/repeat"
@@ -231,6 +233,10 @@ class ConformanceBackend:
 
         if text == SLOW_MESSAGE:
             # Run until the task is cancelled; never emit Done on our own.
+            await asyncio.Event().wait()
+
+        if text == SLOW_AFTER_TEXT_MESSAGE:
+            yield TextDelta("Partial answer before waiting.")
             await asyncio.Event().wait()
 
         if text == REPEAT_MESSAGE:

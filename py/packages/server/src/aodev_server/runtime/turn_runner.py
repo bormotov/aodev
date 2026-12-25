@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from graphlib import TopologicalSorter
@@ -33,9 +33,12 @@ from aodev_core.compaction import CompactionStore
 from aodev_core.delegation import AssignmentDisposition, DelegatedAssignment, DelegationExecutor
 from aodev_core.domain import (
     AgentConfig,
+    AssistantMessage,
     Author,
     CommandProvenance,
+    DeferredSystemInput,
     EffectiveSkill,
+    GenerationInfo,
     Message,
     Session,
     SkillContext,
@@ -62,6 +65,7 @@ from aodev_core.errors import (
     ToolApprovalDenied,
 )
 from aodev_core.events import (
+    ModelDelta,
     ModelInterrupted,
     ModelResponded,
     ToolReturned,
@@ -76,6 +80,7 @@ from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger, save_se
 from aodev_core.protocols import (
     AgentRoleStore,
     AgentStore,
+    DeferredSystemInputStore,
     InferenceBackend,
     InterruptionStore,
     MemoryList,
@@ -264,6 +269,10 @@ class _TurnState:
     interruption_published: bool = False
     interruption_terminal_published: bool = False
     interruption_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    next_group_turn: Turn | None = None
+    group_turn: bool = False
+    partial_visible_text: str = ""
+    partial_author: Author | None = None
 
 
 class TurnRunner:
@@ -306,6 +315,7 @@ class TurnRunner:
         settings: ServerSettings,
     ) -> None:
         self._store = store
+        self._system_input_draining: set[str] = set()
         self._user_input_guide_enabled = user_input_guide_enabled
         self._turn_store = turn_store
         self._delegation_launch_enabled = delegation_launch_enabled
@@ -379,6 +389,13 @@ class TurnRunner:
         tool_approvals = self._tool_approval_store()
         if tool_approvals is not None:
             await tool_approvals.expire_interrupted_tool_approval_requests(now)
+        if hasattr(self._turn_store, "reconcile_group_turns"):
+            await self._turn_store.reconcile_group_turns(
+                reason=TurnFailureReason.SERVER_RESTARTED.value,
+                detail="server restarted before the group answer queue completed",
+                finished_at=now,
+                source=runtime_author("turn-runner"),
+            )
         await self._turn_store.mark_orphans(
             reason=TurnFailureReason.SERVER_RESTARTED.value,
             detail="previous server process exited while turns were running",
@@ -391,6 +408,15 @@ class TurnRunner:
                 await self.activate_branch(turn)
         self._janitor = asyncio.create_task(self._janitor_loop())
         self._closed = False
+        if isinstance(self._store, DeferredSystemInputStore):
+            cursor = None
+            while True:
+                page = await self._store.list(limit=200, cursor=cursor)
+                for summary in page.items:
+                    await self._drain_system_inputs(summary.id)
+                if page.cursor is None:
+                    break
+                cursor = page.cursor
         if isinstance(self._store, SqliteSessionStore) and self._store is self._turn_store:
             for turn in await self._store.delegation_dispatches():
                 await self._activate_admitted_turn(turn, delegation=True)
@@ -506,6 +532,8 @@ class TurnRunner:
         *,
         backend_id: str | None = None,
         max_steps: int | None = None,
+        participant_id: str | None = None,
+        recipient_ids: Sequence[str] | None = None,
     ) -> Turn:
         """Start a detached turn and return its :class:`Turn` (status ``running``)."""
 
@@ -514,8 +542,72 @@ class TurnRunner:
 
         session = await self._store.get(session_id)
         return await self._start_session_turn(
-            session, user_message, backend_id=backend_id, max_steps=max_steps
+            session,
+            user_message,
+            backend_id=backend_id,
+            max_steps=max_steps,
+            participant_id=participant_id,
+            recipient_ids=recipient_ids,
         )
+
+    async def deliver_system_input(
+        self, session_id: str, delivery_id: str, text: str, author: Author
+    ) -> bool:
+        """Persist system input and start it once the session has no active turn."""
+        if not isinstance(self._store, DeferredSystemInputStore):
+            raise StorageError("Durable system input delivery is unavailable.")
+        accepted = await self._store.enqueue_system_input(
+            DeferredSystemInput(
+                delivery_id,
+                session_id,
+                text,
+                author,
+                self._clock.now().isoformat(),
+            )
+        )
+        await self._drain_system_inputs(session_id)
+        return accepted
+
+    async def _drain_system_inputs(self, session_id: str) -> None:
+        if (
+            not isinstance(self._store, DeferredSystemInputStore)
+            or session_id in self._system_input_draining
+        ):
+            return
+        self._system_input_draining.add(session_id)
+        try:
+            active = await self.active_turn_for_session(session_id)
+            if active is not None:
+                return
+            pending = await self._store.pending_system_inputs(session_id)
+            if not pending or self._closed:
+                return
+            item = pending[0]
+            session = await self._store.get(session_id)
+            if any(message.id == item.delivery_id for message in session.messages):
+                await self._store.mark_system_input_delivered(
+                    session_id, item.delivery_id, self._clock.now().isoformat()
+                )
+                return
+            message = UserMessage(
+                id=item.delivery_id,
+                content=(TextPart(item.content),),
+                author=item.author,
+            )
+            await self._start_session_turn(
+                session,
+                message,
+                recipient_ids=(
+                    session.selected_participant_ids
+                    if len(session.agent_participants) > 1
+                    else None
+                ),
+            )
+            await self._store.mark_system_input_delivered(
+                session_id, item.delivery_id, self._clock.now().isoformat()
+            )
+        finally:
+            self._system_input_draining.discard(session_id)
 
     def session_commands(
         self,
@@ -572,15 +664,30 @@ class TurnRunner:
         *,
         backend_id: str | None = None,
         max_steps: int | None = None,
+        participant_id: str | None = None,
+        recipient_ids: Sequence[str] | None = None,
     ) -> Turn:
         if self._closed:
             raise RuntimeError("server is shutting down")
 
         session_id = session.id
-        agent = _agent_for(session, backend_id, max_steps)
+        agents = session.agent_participants
+        is_group = len(agents) > 1
+        selected = (
+            tuple(recipient_ids) if recipient_ids is not None else session.selected_participant_ids
+        )
+        actor_id = participant_id or (selected[0] if is_group and selected else agents[0].id)
+        if is_group and (not selected or actor_id != selected[0]):
+            raise ValueError("the first group turn must match the first selected recipient")
+        agent = (
+            await self._store.resolve_agent_for_participant(session.id, actor_id)
+            if is_group or actor_id != (agents[0].id if agents else None)
+            else _agent_for(session, backend_id, max_steps)
+        )
+        agent = agent.for_turn(backend_id=backend_id, max_steps=max_steps)
 
         backend = self._backends.get(agent.backend_id)
-        if backend is None:
+        if backend is None and not is_group:
             raise KeyError(f"unknown backend {agent.backend_id!r}")
 
         async with self._lock:
@@ -595,7 +702,13 @@ class TurnRunner:
                 raise SessionConflict(session_id, 1, 1)
 
             turn_id = self._ids.new_id()
-            user_message_id = self._ids.new_id()
+            user_message_id = (
+                user_message.id
+                if isinstance(user_message, UserMessage)
+                and user_message.author is not None
+                and user_message.author.kind == "system"
+                else self._ids.new_id()
+            )
 
             participant_id = getattr(user_message, "participant_id", None)
             if (
@@ -625,15 +738,39 @@ class TurnRunner:
                 started_at=self._clock.now().isoformat(),
                 execution=(
                     TurnExecution(
-                        session.agent_participant.id,
+                        actor_id,
                         model=agent.model or self._backend_models.get(agent.backend_id),
                         role_ids=active_turn_role_ids(agent),
                     )
-                    if session.agent_participant is not None
+                    if actor_id is not None
                     else None
                 ),
+                participant_id=actor_id,
+                max_steps_override=max_steps,
             )
-            if self._store is self._turn_store and isinstance(self._store, TurnAdmissionStore):
+            if is_group:
+                if stored_user.command is not None:
+                    raise ValueError("recipient targeting is unavailable for commands")
+                queued = tuple(
+                    Turn(
+                        id=self._ids.new_id(),
+                        session_id=session_id,
+                        status="pending",
+                        backend_id=backend_id,
+                        input_message_id=user_message_id,
+                        participant_id=member_id,
+                        max_steps_override=max_steps,
+                    )
+                    for member_id in selected[1:]
+                )
+                await self._store.admit_group_turn(
+                    turn,
+                    stored_user,
+                    expected_count=expected_count,
+                    recipient_ids=selected,
+                    queued_turns=queued,
+                )
+            elif self._store is self._turn_store and isinstance(self._store, TurnAdmissionStore):
                 await self._store.admit_turn(turn, stored_user, expected_count=expected_count)
             else:
                 if stored_user.command is not None:
@@ -642,14 +779,22 @@ class TurnRunner:
                 await self._turn_store.create_turn(turn)
 
             log = TurnEventLog()
-            state = _TurnState(turn=turn, log=log)
+            state = _TurnState(turn=turn, log=log, group_turn=is_group)
             self._turns[turn_id] = state
             self._active_by_session[session_id] = turn_id
             admitted = asyncio.Event()
 
             async def dispatch() -> None:
                 await admitted.wait()
-                await self._run_turn(state, session, agent, stored_user, backend)
+                if backend is None:
+                    await self._fail(
+                        state,
+                        TurnFailureReason.BACKEND_ERROR,
+                        f"backend {agent.backend_id!r} is unavailable",
+                        source=runtime_author("turn-runner"),
+                    )
+                else:
+                    await self._run_turn(state, session, agent, stored_user, backend)
 
             state.task = asyncio.create_task(dispatch())
 
@@ -717,6 +862,67 @@ class TurnRunner:
                             source=runtime_author("turn-runner"),
                         )
                     )
+
+    async def _activate_group_turn(self, turn: Turn) -> None:
+        """Resolve an actor at dispatch and run the claimed queued turn."""
+        async with self._lock:
+            if turn.id in self._turns or self._closed:
+                return
+            stored = await self._turn_store.get_turn(turn.id)
+            if stored is None or stored.status != "running" or stored.participant_id is None:
+                return
+            session = await self._store.get(stored.session_id)
+            actor = session.require_participant(stored.participant_id)
+            if actor.kind != "agent" or stored.input_message_id is None:
+                return
+            message = next(
+                (item for item in session.messages if item.id == stored.input_message_id), None
+            )
+            if message is None:
+                state = _TurnState(stored, TurnEventLog(), group_turn=True)
+                self._turns[stored.id] = state
+                self._active_by_session[session.id] = stored.id
+                state.task = asyncio.create_task(
+                    self._fail(
+                        state,
+                        TurnFailureReason.STORAGE_ERROR,
+                        "group input message is missing",
+                        source=runtime_author("session-store"),
+                    )
+                )
+                return
+            state = _TurnState(stored, TurnEventLog(), group_turn=True)
+            self._turns[stored.id] = state
+            self._active_by_session[session.id] = stored.id
+        try:
+            agent = await self._store.resolve_agent_for_participant(session.id, actor.id)
+            agent = (
+                _agent_for(session, stored.backend_id, stored.max_steps_override)
+                if actor.id
+                == (session.agent_participant.id if session.agent_participant is not None else None)
+                else agent.for_turn(
+                    backend_id=stored.backend_id, max_steps=stored.max_steps_override
+                )
+            )
+            backend = self._backends.get(agent.backend_id)
+            if backend is None:
+                await self._fail(
+                    state,
+                    TurnFailureReason.BACKEND_ERROR,
+                    f"backend {agent.backend_id!r} is unavailable",
+                    source=runtime_author("turn-runner"),
+                )
+                return
+            state.task = asyncio.create_task(
+                self._run_turn(state, session, agent, message, backend)
+            )
+        except Exception as exc:
+            await self._fail(
+                state,
+                TurnFailureReason.STORAGE_ERROR,
+                str(exc) or type(exc).__name__,
+                source=runtime_author("turn-runner"),
+            )
 
     async def _delegation_launcher(self, turn: Turn, agent: AgentConfig) -> DelegateTask | None:
         store = self._store
@@ -846,7 +1052,85 @@ class TurnRunner:
             if state.task is not None:
                 state.task.cancel()
             await self._publish_cancellation(state)
+            await self._launch_group_successor(state)
         return state.turn
+
+    async def stop_group_message(self, session_id: str, message_id: str) -> Session | None:
+        """Cancel the active and queued answers for one admitted group message."""
+        state = next(
+            (
+                item
+                for item in self._turns.values()
+                if item.turn.session_id == session_id
+                and item.turn.input_message_id == message_id
+                and item.group_turn
+                and not item.terminal
+            ),
+            None,
+        )
+        if state is None:
+            active = await self._turn_store.active_turn_for_session(session_id)
+            if (
+                active is None
+                or active.input_message_id != message_id
+                or active.participant_id is None
+            ):
+                session = await self._store.get(session_id)
+                return session if any(item.id == message_id for item in session.messages) else None
+            async with self._lock:
+                state = self._turns.get(active.id)
+                if state is None:
+                    state = _TurnState(active, TurnEventLog(), group_turn=True)
+                    self._turns[active.id] = state
+                    self._active_by_session[session_id] = active.id
+        if state.turn.participant_id is None:
+            session = await self._store.get(session_id)
+            return session if any(item.id == message_id for item in session.messages) else None
+        session = await self._store.get(session_id)
+        participant = session.require_participant(state.turn.participant_id)
+        partial = None
+        if state.partial_visible_text:
+            partial = AssistantMessage(
+                id=self._ids.new_id(),
+                content=(TextPart(state.partial_visible_text),),
+                generation=GenerationInfo(
+                    backend_id=state.turn.backend_id,
+                    model=state.turn.execution.model if state.turn.execution else None,
+                    finish_reason="cancelled",
+                ),
+                author=state.partial_author or agent_author(participant.agent_id),
+                participant_id=participant.id,
+                turn_id=state.turn.id,
+            )
+        stopped = await self._turn_store.stop_group_message(
+            session_id,
+            message_id,
+            state.turn.id,
+            partial_message=partial,
+            finished_at=self._clock.now().isoformat(),
+        )
+        if not stopped:
+            successor = await self._turn_store.active_turn_for_session(session_id)
+            if successor is not None and successor.input_message_id == message_id:
+                if successor.id != state.turn.id:
+                    return await self.stop_group_message(session_id, message_id)
+            return await self._store.get(session_id)
+        if state.task is not None:
+            state.task.cancel()
+        stored = await self._turn_store.get_turn(state.turn.id)
+        if stored is not None:
+            await self._finalize_state(
+                state,
+                status=stored.status,
+                reason=stored.reason,
+                error_kind=stored.error_kind,
+                detail=stored.detail,
+                finished_at=stored.finished_at,
+                source=stored.source,
+            )
+        await self._publish_cancellation(state)
+        await self._drain_system_inputs(session_id)
+        return await self._store.get(session_id)
 
     # -- event stream ----------------------------------------------------
 
@@ -1064,6 +1348,10 @@ class TurnRunner:
         )
         reporting_context.__enter__()
         try:
+            actor = session.require_participant(
+                state.turn.participant_id
+                or (session.agent_participant.id if session.agent_participant is not None else "")
+            )
             workspace_roots = await self._plan_workspace_roots()
             human_input = None if session.assignment is not None else _HUMAN_INPUT
             context = await session_skill_context(
@@ -1079,7 +1367,7 @@ class TurnRunner:
                 captured = resume_role_values
             if self._role_catalog is not None:
                 session_roles = (
-                    await resolve_session_roles(self._store, session.selected_role_ids)
+                    await resolve_session_roles(self._store, actor.role_ids)
                     if captured is None and isinstance(self._store, AgentRoleStore)
                     else ()
                 )
@@ -1091,11 +1379,11 @@ class TurnRunner:
                     captured=captured,
                     session_roles=session_roles,
                 )
-            if session.agent_participant is not None:
+            if actor.kind == "agent":
                 running = await self._capture_execution(
                     state,
                     TurnExecution(
-                        session.agent_participant.id,
+                        actor.id,
                         model=agent.model or self._backend_models.get(agent.backend_id),
                         role_ids=role_ids,
                         role_values=agent.captured_role_values,
@@ -1221,6 +1509,7 @@ class TurnRunner:
                 user_message,
                 already_persisted=True,
                 turn_id=state.turn.id,
+                participant_id=actor.id,
                 resume_steps=resume_steps,
                 resume_calls=resume_calls,
                 human_input=human_input,
@@ -1247,11 +1536,7 @@ class TurnRunner:
                         core_event,
                         workspace,
                         agent,
-                        participant_id=(
-                            session.agent_participant.id
-                            if session.agent_participant is not None
-                            else None
-                        ),
+                        participant_id=(actor.id),
                     )
                     if state.terminal:
                         return
@@ -1271,6 +1556,13 @@ class TurnRunner:
                 if isinstance(core_event, (TurnFinished, TurnFailed)):
                     terminal_event = core_event
                     break
+                if isinstance(core_event, ModelDelta):
+                    if core_event.part == "text":
+                        state.partial_visible_text += core_event.text
+                        state.partial_author = core_event.author
+                elif isinstance(core_event, ModelResponded):
+                    state.partial_visible_text = ""
+                    state.partial_author = None
                 if isinstance(core_event, ModelResponded) and state.turn.execution is not None:
                     if (
                         state.turn.execution.model is None
@@ -1348,6 +1640,7 @@ class TurnRunner:
                             ),
                             backend,
                         )
+                await self._launch_group_successor(state)
         except asyncio.CancelledError:
             if self._closed and claim is not None:
                 return
@@ -1611,6 +1904,45 @@ class TurnRunner:
             # A committed interruption always completes its published pair.
             await self._publish_interruption_pair(state)
             return False
+        if (
+            state.group_turn
+            and state.turn.participant_id is not None
+            and hasattr(self._turn_store, "handoff_group_turn")
+        ):
+            next_turn = await self._turn_store.handoff_group_turn(
+                state.turn.id,
+                status=status,
+                reason=reason,
+                error_kind=error_kind,
+                detail=detail,
+                finished_at=finished_at or self._clock.now().isoformat(),
+                next_started_at=self._clock.now().isoformat(),
+                source=source,
+            )
+            stored = await self._turn_store.get_turn(state.turn.id)
+            if stored is not None and stored.status != "running":
+                if stored.status != status:
+                    await self._finalize_state(
+                        state,
+                        status=stored.status,
+                        reason=stored.reason,
+                        error_kind=stored.error_kind,
+                        detail=stored.detail,
+                        finished_at=stored.finished_at,
+                        source=stored.source,
+                    )
+                    return False
+                state.next_group_turn = next_turn
+                await self._finalize_state(
+                    state,
+                    status=status,
+                    reason=reason,
+                    error_kind=error_kind,
+                    detail=detail,
+                    finished_at=finished_at,
+                    source=source,
+                )
+                return True
         worker_options = (
             {"assignment_disposition": assignment_disposition}
             if isinstance(self._turn_store, SqliteSessionStore)
@@ -1670,6 +2002,14 @@ class TurnRunner:
             source=source,
         )
         return True
+
+    async def _launch_group_successor(self, state: _TurnState) -> None:
+        next_turn = state.next_group_turn
+        state.next_group_turn = None
+        if next_turn is not None:
+            await self._activate_group_turn(next_turn)
+        else:
+            await self._drain_system_inputs(state.turn.session_id)
 
     async def _finalize_state(
         self,
@@ -2096,7 +2436,17 @@ class TurnRunner:
         if state is None or state.terminal:
             return
         session = await self._store.get(session_id)
-        agent = _agent_for(session, state.turn.backend_id, None)
+        actor_id = state.turn.participant_id or (
+            session.agent_participant.id if session.agent_participant is not None else None
+        )
+        agent = (
+            await self._store.resolve_agent_for_participant(session.id, actor_id)
+            if actor_id is not None
+            else _agent_for(session, state.turn.backend_id, None)
+        )
+        agent = agent.for_turn(
+            backend_id=state.turn.backend_id, max_steps=state.turn.max_steps_override
+        )
         backend = self._backends.get(agent.backend_id)
         if backend is None:
             await self._fail(
@@ -2326,6 +2676,7 @@ class TurnRunner:
                 turn=turn_to_dto(state.turn),
             )
         )
+        await self._launch_group_successor(state)
 
     async def _cancelled(self, state: _TurnState) -> None:
         if state.terminal:
@@ -2356,6 +2707,7 @@ class TurnRunner:
         if not finalized:
             return
         await self._publish_cancellation(state)
+        await self._launch_group_successor(state)
 
     async def _publish_cancellation(self, state: _TurnState) -> None:
         turn = turn_to_dto(state.turn)

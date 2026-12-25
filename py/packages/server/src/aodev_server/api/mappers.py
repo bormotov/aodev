@@ -235,8 +235,13 @@ def session_to_dto(
                         else {}
                     ),
                     **(
+                        {"display_name": participant.display_name}
+                        if participant.display_name is not None
+                        else {}
+                    ),
+                    **(
                         {"session_role_ids": list(participant.role_ids)}
-                        if session_role_ids is not None and participant.kind == "agent"
+                        if participant.kind == "agent"
                         else {}
                     ),
                 }
@@ -244,6 +249,28 @@ def session_to_dto(
             for participant in session.participants
         ],
     }
+    if len(session.agent_participants) > 1:
+        fields["recipient_ids"] = list(session.selected_participant_ids)
+        fields["pending_turns"] = [
+            session_models.PendingTurn(
+                id=turn.id,
+                participant_id=turn.participant_id,
+                user_message_id=turn.input_message_id,
+                status="queued",
+            )
+            for turn in session.pending_turns
+            if turn.participant_id is not None and turn.input_message_id is not None
+        ]
+        fields["cancelled_turns"] = [
+            session_models.CancelledQueuedTurn(
+                id=turn.id,
+                participant_id=turn.participant_id,
+                user_message_id=turn.input_message_id,
+                status="cancelled",
+            )
+            for turn in session.cancelled_turns
+            if turn.participant_id is not None and turn.input_message_id is not None
+        ]
     if agent_role_ids is not None:
         fields["agent_role_ids"] = list(agent_role_ids)
     if session_role_ids is not None:
@@ -444,6 +471,10 @@ def turn_to_dto(turn: Turn) -> turn_models.Turn:
         started_at=_parse_aware(turn.started_at) if turn.started_at else None,
         finished_at=_parse_aware(turn.finished_at) if turn.finished_at else None,
         overrides=None,
+        participant_id=(
+            turn.participant_id
+            or (turn.execution.participant_id if turn.execution is not None else None)
+        ),
     )
 
 

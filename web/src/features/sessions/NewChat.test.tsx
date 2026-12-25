@@ -90,6 +90,93 @@ it("submits only the selected agent reference and remembers after success", asyn
   );
 });
 
+it("creates an ordered group with repeated agents and distinct participant names", async () => {
+  connection.capabilities = ["agents", "multi-agent-chats"];
+  mocks.get.mockResolvedValue({
+    data: {
+      items: [{ id: "a1", name: "Helper", archived: false }],
+      next_cursor: null,
+    },
+  });
+  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
+  const onCreated = renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add another agent" }));
+  const participantAgents = screen.getAllByLabelText("Agent");
+  fireEvent.change(participantAgents[1], { target: { value: "a1" } });
+  const names = screen.getAllByLabelText("Display name");
+  fireEvent.change(names[0], { target: { value: "First" } });
+  fireEvent.change(names[1], { target: { value: "Second" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(session.id));
+  expect(mocks.post).toHaveBeenCalledWith("/sessions", {
+    body: {
+      agent_participants: [
+        { agent_id: "a1", display_name: "First" },
+        { agent_id: "a1", display_name: "Second" },
+      ],
+    },
+  });
+});
+
+it("defaults group participant names to the selected agent and preserves custom names", async () => {
+  connection.capabilities = ["agents", "multi-agent-chats"];
+  mocks.get.mockResolvedValue({
+    data: {
+      items: [
+        { id: "a1", name: "First agent", archived: false },
+        { id: "a2", name: "Second agent", archived: false },
+      ],
+      next_cursor: null,
+    },
+  });
+  renderNewChat();
+  await screen.findByRole("option", { name: "First agent" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add another agent" }));
+
+  const names = screen.getAllByLabelText("Display name");
+  expect((names[0] as HTMLInputElement).value).toBe("First agent");
+  expect((names[1] as HTMLInputElement).value).toBe("");
+  const participantAgents = screen.getAllByLabelText("Agent");
+  fireEvent.change(participantAgents[1], { target: { value: "a2" } });
+  expect((names[1] as HTMLInputElement).value).toBe("Second agent");
+  fireEvent.change(names[1], { target: { value: "Custom name" } });
+  fireEvent.change(participantAgents[1], { target: { value: "a1" } });
+  expect((names[1] as HTMLInputElement).value).toBe("Custom name");
+});
+
+it("blocks blank or duplicate group names and caps the group at four members", async () => {
+  connection.capabilities = ["agents", "multi-agent-chats"];
+  mocks.get.mockResolvedValue({
+    data: {
+      items: [{ id: "a1", name: "Helper", archived: false }],
+      next_cursor: null,
+    },
+  });
+  mocks.post.mockResolvedValue({ data: session, response: { ok: true } });
+  renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add another agent" }));
+  const names = screen.getAllByLabelText("Display name");
+  fireEvent.change(names[0], { target: { value: "Same" } });
+  fireEvent.change(names[1], { target: { value: " same " } });
+  expect(
+    (screen.getByRole("button", { name: "Create" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  fireEvent.change(names[1], { target: { value: "Second" } });
+  fireEvent.change(screen.getAllByLabelText("Agent")[1], {
+    target: { value: "a1" },
+  });
+  for (let size = 2; size < 4; size += 1)
+    fireEvent.click(screen.getByRole("button", { name: "Add participant" }));
+  expect(screen.getAllByLabelText("Display name")).toHaveLength(4);
+  expect(screen.queryByRole("button", { name: "Add participant" })).toBeNull();
+});
+
 it("finds active agents on later pages and excludes archived records", async () => {
   window.localStorage.setItem("aodev.agent:http://localhost/v1", "a2");
   mocks.get.mockImplementation(
@@ -553,6 +640,31 @@ it("shows the inherited role read-only and submits selected extras", async () =>
   expect(mocks.post).toHaveBeenCalledWith("/sessions", {
     body: { agent_id: "a1", session_role_ids: ["r2"] },
   });
+});
+
+it("keeps group role controls with participants instead of showing the single-agent role panel", async () => {
+  connection.capabilities = ["agents", "multi-agent-chats", "session-roles"];
+  mocks.get.mockImplementation((path: string) =>
+    Promise.resolve({
+      data:
+        path === "/agents"
+          ? {
+              items: [{ id: "a1", name: "Helper", archived: false }],
+              next_cursor: null,
+            }
+          : {
+              items: [{ id: "r1", name: "Writer", archived: false }],
+              next_cursor: null,
+            },
+    }),
+  );
+  renderNewChat();
+  await screen.findByRole("option", { name: "Helper" });
+  fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "a1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add another agent" }));
+
+  expect(screen.queryByText("Agent role in this chat")).toBeNull();
+  expect(screen.getAllByRole("checkbox", { name: "Writer" })).toHaveLength(2);
 });
 
 it("drops a newly inherited selection when the agent changes", async () => {

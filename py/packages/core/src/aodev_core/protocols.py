@@ -23,6 +23,7 @@ from aodev_core.domain import (
     Capabilities,
     CompletionChunk,
     CompletionRequest,
+    DeferredSystemInput,
     DocumentationManifest,
     MemoryInput,
     MemoryPatch,
@@ -34,6 +35,7 @@ from aodev_core.domain import (
     ParticipantState,
     Project,
     Session,
+    SessionAgentMemberConfig,
     SessionSummary,
     Skill,
     SkillMetadata,
@@ -44,6 +46,7 @@ from aodev_core.domain import (
     ToolSpec,
     Turn,
     TurnExecution,
+    UserMessage,
 )
 from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
 
@@ -238,6 +241,35 @@ class AgentStore(Protocol):
         """
         ...
 
+    async def create_group_for_agents(
+        self,
+        agent_participants: Sequence[SessionAgentMemberConfig],
+        title: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+    ) -> Session:
+        """Atomically validate and create one to four ordered memberships."""
+        ...
+
+    async def resolve_agent_for_participant(
+        self, session_id: str, participant_id: str
+    ) -> AgentConfig:
+        """Resolve the current agent configuration referenced by one membership."""
+        ...
+
+    async def admit_group_turn(
+        self,
+        turn: Turn,
+        message: UserMessage,
+        *,
+        expected_count: int,
+        recipient_ids: Sequence[str],
+        queued_turns: Sequence[Turn],
+    ) -> None:
+        """Atomically append one input, start its first recipient and queue the rest."""
+        ...
+
 
 ResolveLegacySettings = Callable[
     [Agent, tuple[Skill, ...], tuple[Project, ...]], Awaitable[AgentRoleSettings]
@@ -427,6 +459,19 @@ class MemorySaveStore(Protocol):
         The limit bounds the returned messages, independent of the claimed range.
         """
         ...
+
+
+@runtime_checkable
+class DeferredSystemInputStore(Protocol):
+    """Durable idempotent inbox for system-originated session input."""
+
+    async def enqueue_system_input(self, item: DeferredSystemInput) -> bool: ...
+
+    async def pending_system_inputs(self, session_id: str) -> tuple[DeferredSystemInput, ...]: ...
+
+    async def mark_system_input_delivered(
+        self, session_id: str, delivery_id: str, delivered_at: str
+    ) -> bool: ...
 
 
 @runtime_checkable
@@ -744,6 +789,39 @@ class TurnStore(Protocol):
         """Conditionally finish a turn. Returns True when the turn was running
         and is now terminal; False when it was already terminal.
         Source is stored only for a failed outcome."""
+        ...
+
+    async def stop_group_message(
+        self,
+        session_id: str,
+        message_id: str,
+        active_turn_id: str,
+        *,
+        partial_message: AssistantMessage | None,
+        finished_at: str,
+    ) -> bool:
+        """Atomically cancel the active and queued turns for one group input."""
+        ...
+
+    async def handoff_group_turn(
+        self,
+        turn_id: str,
+        *,
+        status: str,
+        finished_at: str,
+        next_started_at: str,
+        reason: str | None = None,
+        error_kind: str | None = None,
+        detail: str | None = None,
+        source: Author | None = None,
+    ) -> Turn | None:
+        """Finish one group turn and activate its next queued turn atomically."""
+        ...
+
+    async def reconcile_group_turns(
+        self, *, reason: str, detail: str, finished_at: str, source: Author
+    ) -> int:
+        """Fail interrupted group turns, cancel undispatched work and release queues."""
         ...
 
     async def get_turn(self, turn_id: str) -> Turn | None:

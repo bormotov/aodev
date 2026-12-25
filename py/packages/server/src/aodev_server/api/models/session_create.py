@@ -10,6 +10,27 @@ class SessionRoleId(RootModel[str]):
     root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
+class AgentParticipantCreate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    agent_id: str = Field(
+        ..., description=("Opaque identifier of an active agent."), pattern="^[A-Za-z0-9_-]{1,128}$"
+    )
+    display_name: str = Field(
+        ...,
+        description=("Session-local name, trimmed and compared case-insensitively for uniqueness."),
+        max_length=64,
+        min_length=1,
+    )
+    session_role_ids: list[SessionRoleId] | None = Field(
+        None,
+        description=(
+            "Requires session-roles. Active global role IDs granted only to this participant."
+        ),
+    )
+
+
 class SessionCreateByAgent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -106,5 +127,27 @@ class SessionCreateInline(BaseModel):
     )
 
 
-class SessionCreate(RootModel[SessionCreateByAgent | SessionCreateInline]):
-    root: SessionCreateByAgent | SessionCreateInline = Field(..., title="SessionCreate")
+class SessionCreateGroup(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    title: str | None = Field(
+        None, description=("Optional session title. Omission or null produces an empty title.")
+    )
+    project_id: str | None = Field(
+        None,
+        description=("Requires projects. Omission or null creates a projectless session."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    agent_participants: list[AgentParticipantCreate] = Field(
+        ...,
+        description=("Ordered agent memberships. Repeated agent IDs are allowed."),
+        max_length=4,
+        min_length=1,
+    )
+
+
+class SessionCreate(RootModel[SessionCreateByAgent | SessionCreateGroup | SessionCreateInline]):
+    root: SessionCreateByAgent | SessionCreateGroup | SessionCreateInline = Field(
+        ..., title="SessionCreate"
+    )

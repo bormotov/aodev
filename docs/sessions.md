@@ -130,6 +130,32 @@ POST /v1/sessions
 - Client input stays strict: `session_participants` is rejected in session creation and patch bodies,
   and `participant_id` and `turn_id` in turn input.
 
+### Multi-agent chats
+
+- Servers advertising `multi-agent-chats` accept `agent_participants` when creating a session. The
+  array contains one to four ordered memberships, each with an active `agent_id`, a distinct
+  trimmed `display_name`, and optional membership-specific `session_role_ids`. The same agent may
+  appear more than once. Existing `agent_id` creation remains the single-agent request.
+- Group input accepts optional `recipient_ids`, which are membership IDs in creation order. Omission
+  uses the last accepted selection, initially all agent memberships. The server stores one user
+  message and schedules selected turns serially; each turn keeps its own participant and settings
+  snapshot. A rejected submission does not change the remembered selection.
+- While any group answer is running or waiting, new user input returns `409 answers_pending` and
+  leaves the transcript and selection unchanged. Approval answers and turn cancellation remain
+  available. `POST /v1/sessions/{session_id}/turns/{turn_id}/cancel` stops only that turn and
+  advances to the next selected participant. `POST
+  /v1/sessions/{session_id}/messages/{message_id}/cancel` stops all work for that message, retaining
+  any streamed visible partial answer once with a cancelled status and cancelling queued turns
+  before they start. Repeating the request is safe.
+- Session reads expose the next `recipient_ids`, the active turn separately, and queued or cancelled
+  participant outcomes. After restart, the server closes interrupted group work and queued turns
+  before restoring single-agent input waits; completed answers remain in history.
+- System-originated input is accepted through the internal runner delivery entry point with a stable
+  delivery ID and source author. Delivery is durable and idempotent per session. It waits behind
+  group generation and approval or structured-input waits, then runs with the last accepted recipient
+  selection. Cross-session delegation results keep their existing ordered durable delivery queue and
+  are admitted after the group reservation closes. Neither source changes the remembered selection.
+
 ## Chat settings, participant context, and turns
 
 The title, project, panel, lineage, and transcript belong to the chat. A

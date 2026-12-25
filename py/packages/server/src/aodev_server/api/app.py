@@ -52,6 +52,7 @@ from aodev_core.domain import (
     Message,
     Project,
     Session,
+    SessionAgentMemberConfig,
     SessionSummary,
     Skill,
     SkillContext,
@@ -78,6 +79,7 @@ from aodev_core.errors import (
     BackendErrorKind,
     MemoryNotFound,
     MemoryReadOnly,
+    ParticipantReferenceError,
     ProjectInUse,
     ProjectNameConflict,
     ProjectNotFound,
@@ -1091,6 +1093,7 @@ def create_app(
         if agents_supported:
             capabilities.extend(("agents", "agent-scope", "memory-permissions-v2"))
             capabilities.append("agent-memory-tools")
+            capabilities.append("multi-agent-chats")
         if role_api is not None and role_api.ready:
             capabilities.append("agent-roles")
             capabilities.append("session-roles")
@@ -3705,7 +3708,7 @@ def create_app(
             )
         root = parsed.root
         project_id = root.project_id
-        role_ids = tuple(item.root for item in (root.session_role_ids or ()))
+        role_ids = tuple(item.root for item in (getattr(root, "session_role_ids", None) or ()))
         if role_ids and (role_api is None or not role_api.ready):
             return _agent_validation_problem(
                 request,
@@ -3731,6 +3734,50 @@ def create_app(
                     workspace_id=active_workspace_id,
                     project_id=project_id,
                     role_ids=role_ids,
+                )
+            elif isinstance(root, session_create_models.SessionCreateGroup):
+                if not agents_supported:
+                    return _problem_response(
+                        request,
+                        typ="https://aodev.dev/problems/validation-error",
+                        title="Validation error",
+                        status=400,
+                        code="validation_error",
+                        detail="group creation requires the agents capability",
+                        errors=["agent_participants"],
+                    )
+                if any(member.session_role_ids for member in root.agent_participants) and (
+                    role_api is None or not role_api.ready
+                ):
+                    return _agent_validation_problem(
+                        request,
+                        "participant role selection requires the session-roles capability",
+                        ["agent_participants.session_role_ids"],
+                    )
+                normalized_names = [
+                    member.display_name.strip().casefold() for member in root.agent_participants
+                ]
+                if any(not name or len(name) > 64 for name in normalized_names) or len(
+                    set(normalized_names)
+                ) != len(normalized_names):
+                    return _agent_validation_problem(
+                        request,
+                        "participant display names must be nonempty and unique",
+                        ["agent_participants.display_name"],
+                    )
+                members = tuple(
+                    SessionAgentMemberConfig(
+                        agent_id=member.agent_id,
+                        display_name=member.display_name,
+                        role_ids=tuple(item.root for item in (member.session_role_ids or ())),
+                    )
+                    for member in root.agent_participants
+                )
+                session = await store.create_group_for_agents(
+                    members,
+                    title=root.title,
+                    workspace_id=active_workspace_id,
+                    project_id=project_id,
                 )
             else:
                 # Read the deprecated inline fields from the raw body rather than
@@ -4131,12 +4178,21 @@ def create_app(
         else:
             active = await runner.active_turn_for_session(session_id)
             turn_id = active.id if active else None
+        try:
+            session = await store.get(session_id)
+            answers_pending = len(session.agent_participants) > 1
+        except SessionNotFound:
+            answers_pending = False
         return _problem_response(
             request,
-            typ="https://aodev.dev/problems/session-busy",
-            title="Session busy",
+            typ=(
+                "https://aodev.dev/problems/answers-pending"
+                if answers_pending
+                else "https://aodev.dev/problems/session-busy"
+            ),
+            title="Answers pending" if answers_pending else "Session busy",
             status=409,
-            code="session_busy",
+            code="answers_pending" if answers_pending else "session_busy",
             detail=(
                 f"A turn ({turn_id}) is already running on this session."
                 if turn_id
@@ -4289,10 +4345,16 @@ def create_app(
             body = await request.json()
         except Exception:
             return _command_validation_problem(request, "invalid JSON body")
-        valid = isinstance(body, dict) and set(body) <= {"text", "content", "overrides"}
+        valid = isinstance(body, dict) and set(body) <= {
+            "text",
+            "content",
+            "overrides",
+            "recipient_ids",
+        }
         text = body.get("text") if isinstance(body, dict) else None
         content = body.get("content") if isinstance(body, dict) else None
         overrides = body.get("overrides", {}) if isinstance(body, dict) else {}
+        recipient_ids = body.get("recipient_ids") if isinstance(body, dict) else None
         valid = valid and (("text" in body) != ("content" in body)) if valid else False
         if valid:
             if "text" in body:
@@ -4314,6 +4376,15 @@ def create_app(
                 "max_steps",
             }
         )
+        if valid and "recipient_ids" in body:
+            valid = (
+                isinstance(recipient_ids, list)
+                and bool(recipient_ids)
+                and all(
+                    isinstance(item, str) and _OPAQUE_ID.fullmatch(item) for item in recipient_ids
+                )
+                and len(set(recipient_ids)) == len(recipient_ids)
+            )
         if valid:
             valid = (
                 "backend_id" not in overrides
@@ -4332,9 +4403,9 @@ def create_app(
         if text is not None:
             submission = classify_session_input(text)
             if isinstance(submission, CommandInput):
-                if overrides:
+                if overrides or recipient_ids is not None:
                     return _command_validation_problem(
-                        request, "command input does not accept turn overrides"
+                        request, "command input does not accept turn overrides or recipients"
                     )
                 try:
                     accepted = await commands.admit(session_id, actor, submission)
@@ -4358,24 +4429,39 @@ def create_app(
         user_message = UserMessage(id=ids.new_id(), content=parts, author=actor)
         try:
             turn = await runner.start_turn(
-                session_id, user_message, backend_id=backend_id, max_steps=max_steps
+                session_id,
+                user_message,
+                backend_id=backend_id,
+                max_steps=max_steps,
+                recipient_ids=recipient_ids,
             )
         except SessionNotFound:
             return _session_not_found_problem(request, session_id)
         except SessionConflict:
             active = await runner.active_turn_for_session(session_id)
+            try:
+                session = await store.get(session_id)
+                answers_pending = len(session.agent_participants) > 1
+            except SessionNotFound:
+                answers_pending = False
             return _problem_response(
                 request,
-                typ="https://aodev.dev/problems/session-busy",
-                title="Session busy",
+                typ=(
+                    "https://aodev.dev/problems/answers-pending"
+                    if answers_pending
+                    else "https://aodev.dev/problems/session-busy"
+                ),
+                title="Answers pending" if answers_pending else "Session busy",
                 status=409,
-                code="session_busy",
+                code="answers_pending" if answers_pending else "session_busy",
                 detail=(
                     f"A turn ({active.id if active else 'unknown'}) is already running "
                     f"on this session."
                 ),
                 errors=["turn_id"],
             )
+        except ParticipantReferenceError:
+            return _command_validation_problem(request, "recipient is not a session member")
         except KeyError as exc:
             return _problem_response(
                 request,
@@ -5104,6 +5190,7 @@ def create_app(
                         ),
                         "finished_at": item.finished_at,
                         "after_message_id": item.after_message_id,
+                        **({"participant_id": item.participant_id} if item.participant_id else {}),
                         **({"error_kind": item.error_kind} if item.error_kind else {}),
                         **({"source": asdict(item.source)} if item.source else {}),
                     }
@@ -5128,11 +5215,17 @@ def create_app(
                 code="validation_error",
                 detail="invalid JSON body",
             )
-        valid = isinstance(body, dict) and set(body) <= {"text", "content", "overrides"}
+        valid = isinstance(body, dict) and set(body) <= {
+            "text",
+            "content",
+            "overrides",
+            "recipient_ids",
+        }
         valid = valid and (("text" in body) != ("content" in body))
         text = body.get("text") if isinstance(body, dict) else None
         content = body.get("content") if isinstance(body, dict) else None
         overrides = body.get("overrides", {}) if isinstance(body, dict) else {}
+        recipient_ids = body.get("recipient_ids") if isinstance(body, dict) else None
         valid = valid and (
             isinstance(text, str)
             if "text" in body
@@ -5150,6 +5243,15 @@ def create_app(
         valid = (
             valid and isinstance(overrides, dict) and set(overrides) <= {"backend_id", "max_steps"}
         )
+        if valid and "recipient_ids" in body:
+            valid = (
+                isinstance(recipient_ids, list)
+                and bool(recipient_ids)
+                and all(
+                    isinstance(item, str) and _OPAQUE_ID.fullmatch(item) for item in recipient_ids
+                )
+                and len(set(recipient_ids)) == len(recipient_ids)
+            )
         if valid:
             valid = (
                 "backend_id" not in overrides
@@ -5177,7 +5279,11 @@ def create_app(
         user_message = UserMessage(id=ids.new_id(), content=parts, author=_viewer_author())
         try:
             turn = await runner.start_turn(
-                session_id, user_message, backend_id=backend_id, max_steps=max_steps
+                session_id,
+                user_message,
+                backend_id=backend_id,
+                max_steps=max_steps,
+                recipient_ids=recipient_ids,
             )
         except SessionNotFound:
             return _problem_response(
@@ -5190,18 +5296,29 @@ def create_app(
             )
         except SessionConflict:
             active = await runner.active_turn_for_session(session_id)
+            try:
+                session = await store.get(session_id)
+                answers_pending = len(session.agent_participants) > 1
+            except SessionNotFound:
+                answers_pending = False
             return _problem_response(
                 request,
-                typ="https://aodev.dev/problems/session-busy",
-                title="Session busy",
+                typ=(
+                    "https://aodev.dev/problems/answers-pending"
+                    if answers_pending
+                    else "https://aodev.dev/problems/session-busy"
+                ),
+                title="Answers pending" if answers_pending else "Session busy",
                 status=409,
-                code="session_busy",
+                code="answers_pending" if answers_pending else "session_busy",
                 detail=(
                     f"A turn ({active.id if active else 'unknown'}) is already running "
                     f"on this session."
                 ),
                 errors=["turn_id"],
             )
+        except ParticipantReferenceError:
+            return _command_validation_problem(request, "recipient is not a session member")
         except KeyError as exc:
             return _problem_response(
                 request,
@@ -5220,6 +5337,11 @@ def create_app(
                 "status": turn.status,
                 "user_message_id": turn.input_message_id,
                 "started_at": turn.started_at,
+                **(
+                    {"participant_id": turn.participant_id}
+                    if turn.participant_id is not None
+                    else {}
+                ),
             },
             status=202,
             headers=headers,
@@ -5258,6 +5380,26 @@ def create_app(
                 detail=f"No turn exists with id {turn_id!r}.",
             )
         return _turn_response(request, turn)
+
+    async def cancel_message_turns(request: Request) -> Response:
+        if (blocked := await _reject_worker_input(request)) is not None:
+            return blocked
+        session_id = request.path_params["session_id"]
+        message_id = request.path_params["message_id"]
+        try:
+            session = await runner.stop_group_message(session_id, message_id)
+        except SessionNotFound:
+            session = None
+        if session is None:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/message-not-found",
+                title="Message not found",
+                status=404,
+                code="message_not_found",
+                detail=f"No message exists with id {message_id!r} in this session.",
+            )
+        return _json_response(request, await _session_detail(session))
 
     async def stream_turn_events(request: Request) -> Response:
         turn_id = request.path_params["turn_id"]
@@ -5422,6 +5564,11 @@ def create_app(
         Route(
             "/v1/sessions/{session_id}/turns/{turn_id}/cancel",
             cancel_turn,
+            methods=["POST"],
+        ),
+        Route(
+            "/v1/sessions/{session_id}/messages/{message_id}/cancel",
+            cancel_message_turns,
             methods=["POST"],
         ),
     ]

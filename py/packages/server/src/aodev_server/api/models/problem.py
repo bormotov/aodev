@@ -15,6 +15,7 @@ class Code(Enum):
     turn_not_found = "turn_not_found"
     backend_not_found = "backend_not_found"
     session_busy = "session_busy"
+    answers_pending = "answers_pending"
     session_conflict = "session_conflict"
     session_branch_stale = "session_branch_stale"
     session_branch_operation_conflict = "session_branch_operation_conflict"

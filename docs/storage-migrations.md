@@ -247,3 +247,48 @@ To roll back an upgrade from version 38, stop the server and restore the verifie
 `<session-db>.bak-38` with matching older code. Use the backup for the original
 schema when skipping versions. Reconcile session writes made after the backup;
 the separate memory database remains in place.
+
+## Session database version 40
+
+Version 40 widens `session_participants` to allow one user and up to four
+ordered agent memberships. It removes the one-agent-per-session uniqueness
+constraint and adds a nullable session-local `display_name`, with a unique
+case-insensitive index for named memberships. Existing memberships retain
+their IDs, owner, position, agent reference and role selections; their names
+remain null. Messages, commands, plans, participant state, model-step records
+and approval records keep their membership references. The migration verifies
+foreign keys and rolls back as one transaction on any failure.
+
+To roll back an upgrade from version 39, stop the server and restore the
+verified `<session-db>.bak-39` with matching version 39 code. Use the backup
+for the original version when the upgrade crossed several schemas. Restoring
+discards groups and all later session writes; agents, roles and the separate
+memory database remain in place. Reconcile later writes before reverting.
+
+## Session database version 41
+
+Version 41 records the last accepted ordered recipient selection on each
+session and adds an ordered queue linking one user message to its participant
+turns. Existing sessions have an empty stored selection and read as selecting
+their sole agent membership. Admission stores the shared input, first running
+turn, selected recipients and undispatched turns in one transaction. Queued
+turns have participant identity but no start time or execution snapshot.
+Stop all keeps cancelled queued outcomes and any visible partial answer while
+closing pending tool approvals and structured-input waits. Terminal handoff
+marks the next queued turn running in the same transaction that finishes the
+current turn.
+
+To roll back an upgrade from version 40, stop the server and restore the
+verified `<session-db>.bak-40` with matching version 40 code. Use the backup
+for the original version when the upgrade crossed several schemas. Restoring
+discards recipient selections and queued work along with later session writes;
+reconcile active group work before reverting.
+
+## Session database version 42
+
+Version 42 adds an ordered durable inbox for system-originated session input.
+Each delivery is unique within its session, preserves its source identity and
+receipt order, and remains pending across restart until the runner admits it.
+Existing sessions have no inbox records. To roll back from version 42, stop the
+server and restore the verified `<session-db>.bak-41` with matching version 41
+code; reconcile deliveries accepted after that backup before reverting.

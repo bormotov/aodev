@@ -72,6 +72,7 @@
           "session-branching",
           "subagent-delegation",
           "session-backend-errors",
+          "multi-agent-chats",
           "agent-roles",
           "session-roles"
         ]

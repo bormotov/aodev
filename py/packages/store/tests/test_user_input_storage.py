@@ -130,7 +130,7 @@ async def test_v38_migrates_compaction_and_preserves_suspended_turn(tmp_path, mo
     path = tmp_path / "sessions.db"
     session, checkpoint = await _seed_v37(path, monkeypatch)
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == 39
+    assert await store.schema_version() == sqlite_store.SCHEMA_VERSION
     assert await store.get_user_input("turn-1") == checkpoint
     turn = await store.active_turn_for_session(session.id)
     assert turn is not None and turn.id == "turn-1" and turn.execution is None
@@ -169,7 +169,7 @@ async def test_v38_migrates_compaction_and_preserves_suspended_turn(tmp_path, mo
         db.execute("UPDATE messages SET turn_id = 'turn-1' WHERE id = 'm-2'")
 
     reopened = SqliteSessionStore(path)
-    assert await reopened.schema_version() == 39
+    assert await reopened.schema_version() == sqlite_store.SCHEMA_VERSION
     assert await reopened.get_user_input("turn-1") == checkpoint
     assert [message.turn_id for message in (await reopened.get(session.id)).messages] == [
         None,

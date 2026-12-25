@@ -53,6 +53,7 @@ class Capability(Enum):
     session_branching = "session-branching"
     subagent_delegation = "subagent-delegation"
     session_backend_errors = "session-backend-errors"
+    multi_agent_chats = "multi-agent-chats"
     agent_roles = "agent-roles"
     session_roles = "session-roles"
 

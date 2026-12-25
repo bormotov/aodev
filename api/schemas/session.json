@@ -106,9 +106,9 @@
     },
     "session_participants": {
       "type": "array",
-      "description": "The fixed memberships of this chat: exactly one user and one agent, recorded at creation and independent of history paging. Membership IDs are opaque and confer no permissions.",
+      "description": "The fixed memberships of this chat: exactly one user and one to four ordered agents, recorded at creation and independent of history paging. Membership IDs are opaque and confer no permissions.",
       "minItems": 2,
-      "maxItems": 2,
+      "maxItems": 5,
       "items": {
         "$ref": "#/$defs/SessionParticipant"
       }
@@ -135,6 +135,28 @@
       "items": {
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      }
+    },
+    "recipient_ids": {
+      "type": "array",
+      "description": "Last accepted recipient selection for the next ordinary group message.",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      }
+    },
+    "pending_turns": {
+      "type": "array",
+      "description": "Queued selected turns in execution order, excluding the active turn.",
+      "items": {
+        "$ref": "#/$defs/PendingTurn"
+      }
+    },
+    "cancelled_turns": {
+      "type": "array",
+      "description": "Group turns cancelled before dispatch, readable by message and participant and never eligible to run.",
+      "items": {
+        "$ref": "#/$defs/CancelledQueuedTurn"
       }
     },
     "unavailable_session_role_ids": {
@@ -230,6 +252,12 @@
           "pattern": "^[A-Za-z0-9_-]{1,128}$",
           "description": "Stored agent reference. Present only on the agent membership."
         },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Session-local agent display name. Present on group agent memberships."
+        },
         "session_role_ids": {
           "type": "array",
           "description": "Ordered session role selection owned by the agent membership. Present with session-roles and matching the session fields.",
@@ -257,11 +285,34 @@
           "else": {
             "properties": {
               "agent_id": false,
-              "session_role_ids": false
+              "session_role_ids": false,
+              "display_name": false
             }
           }
         }
       ]
+    },
+    "PendingTurn": {
+      "type": "object",
+      "required": ["id", "participant_id", "user_message_id", "status"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "participant_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "user_message_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "status": {"const": "queued"}
+      },
+      "additionalProperties": false
+    },
+    "CancelledQueuedTurn": {
+      "type": "object",
+      "required": ["id", "participant_id", "user_message_id", "status"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "participant_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "user_message_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "status": {"const": "cancelled"}
+      },
+      "additionalProperties": false
     },
     "Skill": {
       "title": "Skill",

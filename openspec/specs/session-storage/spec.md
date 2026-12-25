@@ -285,7 +285,7 @@ The store SHALL persist turn records with id, session id, status, failure fields
 
 ### Requirement: Running turns can be reconciled as orphaned
 
-The store SHALL find the active turn for a session and SHALL mark every running turn without a durable user-input continuation as failed with a supplied reason and finish time, so a process restart can close interrupted execution. It SHALL preserve durably suspended turns, including those with an accepted answer still awaiting resumption.
+The store SHALL find the active turn for a session and SHALL mark every running turn without a durable user-input continuation as failed with a supplied reason and finish time, so a process restart can close interrupted execution. It SHALL preserve durably suspended single-agent turns, including those with an accepted answer still awaiting resumption.
 
 #### Scenario: Mark orphans
 
@@ -298,6 +298,35 @@ The store SHALL find the active turn for a session and SHALL mark every running 
 - **WHEN** the store reopens after the answer commits and before execution takes over
 - **THEN** the original turn remains eligible to resume using the committed result
 - **AND** reading history returns only one result for that request
+
+#### Scenario: Recover a group
+- **WHEN** startup reconciles a group with a suspended turn, a committed answer awaiting resumption or an interrupted generation
+- **THEN** the store records the interrupted turn as failed, cancels queued turns and releases all reservations without losing committed answers or the remembered selection
+
+### Requirement: Atomic recipient selection
+Both stores SHALL commit the accepted recipient IDs in participant order with the single input and first turn. Reads SHALL preserve the last selection separately from remaining work. A failed admission MUST NOT change either.
+
+#### Scenario: Race to send
+- **WHEN** two submissions with different recipients compete for an idle group
+- **THEN** only the winner's input, first turn and selection are stored and only its remaining recipients wait
+
+#### Scenario: Upgrade a single-agent session
+- **WHEN** an existing session reopens after upgrade
+- **THEN** its original memberships, roles, context and history remain intact with its agent as sole default recipient and no waiting work
+
+### Requirement: Durable group cancellation
+Both stores SHALL persist the current cancellation, any partial visible answer marked cancelled, closure of outstanding approvals and all queued cancellations as one consistent Stop all outcome. Repeated requests MUST NOT duplicate output or cancel subsequent work.
+
+#### Scenario: Reopen after Stop all
+- **WHEN** a stopped chat is reopened after the cancellation request was retried
+- **THEN** each cancelled participant has one outcome, the partial answer appears at most once and no cancelled work can start
+
+### Requirement: Durable system input delivery
+The session store SHALL persist system-originated input by opaque delivery identity and receipt order. Duplicate delivery identities SHALL return the existing outcome without scheduling a second turn. Pending deliveries SHALL remain pending across restart and SHALL be consumable only after any group queue for that session is reconciled or completed.
+
+#### Scenario: Retry and restart
+- **WHEN** a system input delivery is retried and the process restarts before it is consumed
+- **THEN** one pending delivery remains and it is processed once after restart in receipt order
 
 ### Requirement: Schema changes are ordered migrations
 Every schema change SHALL be an ordered migration applied at open and tracked by the database's schema version. A database whose version is newer than the code understands MUST be refused, and a partially applied migration MUST NOT be left behind.
@@ -580,7 +609,7 @@ Both session stores SHALL validate active session roles and commit their ordered
 - **THEN** creation fails without storing a session or partial assignment
 
 ### Requirement: Durable membership and attribution
-Both session stores SHALL commit the pair, agent reference and ordered role selection atomically with creation. Only the agent participant SHALL own selected role references. Stores SHALL preserve attribution with messages and retained events for their existing lifetimes and reject invalid local references.
+Both session stores SHALL commit ordered memberships, group display names, agent references and individual ordered role selections atomically with creation. Each role selection SHALL belong only to its designated agent participant. Stores SHALL preserve attribution with messages and retained events for their existing lifetimes and reject invalid local references.
 
 #### Scenario: Failed creation
 - **WHEN** a role fails validation or a branch submission fails before commit

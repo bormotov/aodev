@@ -1,0 +1,55 @@
+# Spec Delta
+
+## Purpose
+
+Let users choose who answers a question and control the resulting sequence of independent turns.
+
+## ADDED Requirements
+
+### Requirement: Remember accepted recipients
+Each ordinary user message SHALL address a nonempty set of agent membership IDs. Omission SHALL select the previous accepted set in that chat, initially all. Rejection, failure, cancellation and reload MUST NOT alter that default.
+
+#### Scenario: Repeat a subset
+- **WHEN** a first message omits recipients in a chat with A, B and C
+- **THEN** all three answer
+- **WHEN** a later message selects C and A, C fails and the user reloads and sends without specifying recipients
+- **THEN** A and C are selected again
+
+### Requirement: Serial answers
+A group chat with multiple agent participants SHALL remain busy while processing one message, admitting each selected participant once in creation order unless stopped or interrupted. An individual turn failure or Stop current SHALL allow the next participant to start. Agent output MUST NOT schedule answers.
+
+#### Scenario: Skip and continue
+- **WHEN** D, C and A are selected from A through D, A fails and the user cancels C
+- **THEN** D runs last, B never runs and D's reply starts no further work
+
+#### Scenario: Competing submission
+- **WHEN** a second user message arrives while group answers remain
+- **THEN** it is rejected with 409 answers_pending without modifying the transcript or queue
+
+### Requirement: Wait and stop
+An approval or structured input wait SHALL hold the current place until resolved or terminated. Stop all SHALL close its pending approvals, cancel the current execution, retain its partial visible answer marked cancelled and mark all waiting turns for that message cancelled without starting them.
+
+#### Scenario: Approval
+- **WHEN** A requests approval before B answers
+- **THEN** the request identifies A, B waits and resolving the request continues A under its existing turn ID
+
+#### Scenario: Stop during approval
+- **WHEN** the user stops all while A awaits approval
+- **THEN** the request closes, late approval cannot execute the call and B never starts
+
+### Requirement: Queue lifetime
+Reloading a client SHALL preserve pending work. Server restart SHALL close interrupted group turns and waits, cancel queued turns, preserve completed answers and release the chat for new messages without resuming the queue.
+
+#### Scenario: Reconnect and restart
+- **WHEN** the user reloads while B answers after A with C waiting
+- **THEN** B is current and C remains pending
+- **WHEN** the server restarts before B completes
+- **THEN** A's answer remains, B closes, C is cancelled without starting and a new user message is accepted
+
+### Requirement: Deferred system and cross-session input
+System and cross-session input SHALL retain existing delivery semantics while group answers are pending. Processing SHALL wait until the queue ends, including when stopped. This input MUST NOT be rejected as a competing user message or change the selected recipients. System-originated deliveries SHALL be durable and idempotent by delivery identity, and SHALL be processed once in receipt order after group reconciliation or queue completion.
+
+#### Scenario: Delivery during an approval wait
+- **WHEN** a system notice and a cross-session outcome arrive while A waits for approval and B is queued
+- **THEN** both are delivered normally, neither is processed by A or B during this sequence and both are processed after the queue closes
+- **AND** a restart before queue completion preserves both deliveries for ordered processing after reconciliation

@@ -233,7 +233,7 @@
           "name": "session_participants",
           "type": "array",
           "required": true,
-          "description": "The fixed memberships of this chat: exactly one user and one agent, recorded at creation and independent of history paging. Membership IDs are opaque and confer no permissions.",
+          "description": "The fixed memberships of this chat: exactly one user and one to four ordered agents, recorded at creation and independent of history paging. Membership IDs are opaque and confer no permissions.",
           "inspection": "Only the allowlisted scoped projection for this resource.",
           "proposal": "Excluded from configuration proposals."
         },
@@ -258,6 +258,30 @@
           "type": "array",
           "required": false,
           "description": "Stored session role IDs in first occurrence order. Present when session-roles is advertised. Independent of the agent's current roles.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "recipient_ids",
+          "type": "array",
+          "required": false,
+          "description": "Last accepted recipient selection for the next ordinary group message.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "pending_turns",
+          "type": "array",
+          "required": false,
+          "description": "Queued selected turns in execution order, excluding the active turn.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "cancelled_turns",
+          "type": "array",
+          "required": false,
+          "description": "Group turns cancelled before dispatch, readable by message and participant and never eligible to run.",
           "inspection": "Only the allowlisted scoped projection for this resource.",
           "proposal": "Excluded from configuration proposals."
         },
@@ -714,6 +738,7 @@
         "session-branching",
         "subagent-delegation",
         "session-backend-errors",
+        "multi-agent-chats",
         "agent-roles",
         "session-roles"
       ]

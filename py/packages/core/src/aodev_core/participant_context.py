@@ -68,6 +68,7 @@ class LogSnapshot:
     messages: tuple[Message, ...]
     compaction: SessionCompaction | None = None
     historical_count: int = 0
+    turn_inputs: tuple[tuple[str, str], ...] = ()
 
     @property
     def boundary_position(self) -> int | None:
@@ -206,6 +207,25 @@ def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[View
     boundary = log.boundary_position
     start = 0 if boundary is None else boundary + 1
     active = log.messages[start:]
+    source_indexes = list(range(start, len(log.messages)))
+    latest_input = next((message for message in reversed(active) if _local_user(message)), None)
+    if participant is not None and latest_input is not None and log.turn_inputs:
+        input_turns = {
+            turn_id for turn_id, input_id in log.turn_inputs if input_id == latest_input.id
+        }
+        if latest_input.turn_id is not None:
+            input_turns.add(latest_input.turn_id)
+        kept = [
+            (position, message)
+            for position, message in enumerate(active)
+            if not (
+                isinstance(message, (AssistantMessage, ToolMessage))
+                and message.participant_id not in (None, reader_id)
+                and message.turn_id in input_turns
+            )
+        ]
+        active = tuple(message for _, message in kept)
+        source_indexes = [start + position for position, _ in kept]
     labels = _incoming_authors(active, reader_id)
     batches = _tool_batches(active, reader_id)
     projected: list[ViewedMessage] = []
@@ -253,14 +273,14 @@ def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[View
                 replace(
                     previous.message, content=(*previous.message.content, TextPart("\n"), *parts)
                 ),
-                (*previous.source_positions, start + index),
+                (*previous.source_positions, source_indexes[index]),
             )
         else:
-            projected.append(ViewedMessage(rendered, (start + index,)))
+            projected.append(ViewedMessage(rendered, (source_indexes[index],)))
         previous_groupable = groupable
 
         for result_index, result in linked_results:
-            position = start + result_index
+            position = source_indexes[result_index]
             placeholder = (
                 _HISTORICAL_RESULTS.get(result.author) if position < log.historical_count else None
             )

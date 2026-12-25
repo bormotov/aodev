@@ -875,6 +875,107 @@ def test_agent_memory_tool_selection_is_exposed_and_atomic():
     assert cleared.json()["memory_tools"] == []
 
 
+def test_multi_agent_session_creation_preserves_order_and_names():
+    client = TestClient(_agent_app())
+    first = client.post("/v2/agents", json={"name": "First", "backend_id": "stub"}).json()
+    second = client.post("/v2/agents", json={"name": "Second", "backend_id": "stub"}).json()
+
+    response = client.post(
+        "/v1/sessions",
+        json={
+            "agent_participants": [
+                {"agent_id": second["id"], "display_name": "Reviewer"},
+                {"agent_id": first["id"], "display_name": "Builder"},
+                {"agent_id": second["id"], "display_name": "Critic"},
+            ]
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    session = response.json()
+    assert session["agent_id"] == second["id"]
+    names = [
+        member["display_name"]
+        for member in session["session_participants"]
+        if member["kind"] == "agent"
+    ]
+    assert names == [
+        "Reviewer",
+        "Builder",
+        "Critic",
+    ]
+
+
+def test_stop_message_route_is_idempotent_after_group_completion():
+    client = TestClient(_agent_app())
+    first = client.post("/v2/agents", json={"name": "First", "backend_id": "stub"}).json()
+    second = client.post("/v2/agents", json={"name": "Second", "backend_id": "stub"}).json()
+    session_response = client.post(
+        "/v1/sessions",
+        json={
+            "agent_participants": [
+                {"agent_id": first["id"], "display_name": "First"},
+                {"agent_id": second["id"], "display_name": "Second"},
+            ]
+        },
+    )
+    assert session_response.status_code == 201, session_response.text
+    session = session_response.json()
+    turn_response = client.post(f"/v1/sessions/{session['id']}/turns", json={"text": "compare"})
+    assert turn_response.status_code == 202, turn_response.text
+    message_id = turn_response.json()["user_message_id"]
+
+    stopped = client.post(f"/v1/sessions/{session['id']}/messages/{message_id}/cancel")
+    retried = client.post(f"/v1/sessions/{session['id']}/messages/{message_id}/cancel")
+    assert stopped.status_code == retried.status_code == 200
+    assert stopped.json()["id"] == session["id"]
+    assert retried.json()["id"] == session["id"]
+
+
+def test_group_submission_accepts_recipients_and_reports_answers_pending():
+    class SlowBackend(FakeBackend):
+        async def stream(self, request):
+            self.calls += 1
+            await asyncio.sleep(2)
+            yield TextDelta("done")
+            yield Done()
+
+    backend = SlowBackend()
+    with TestClient(_agent_app(backends={"stub": backend})) as client:
+        first = client.post("/v2/agents", json={"name": "First", "backend_id": "stub"}).json()
+        second = client.post("/v2/agents", json={"name": "Second", "backend_id": "stub"}).json()
+        session = client.post(
+            "/v1/sessions",
+            json={
+                "agent_participants": [
+                    {"agent_id": first["id"], "display_name": "First"},
+                    {"agent_id": second["id"], "display_name": "Second"},
+                ]
+            },
+        ).json()
+        session_id = session["id"]
+        recipient_id = next(
+            item["id"]
+            for item in session["session_participants"]
+            if item["kind"] == "agent" and item["display_name"] == "Second"
+        )
+        accepted = client.post(
+            f"/v1/sessions/{session_id}/turns",
+            json={"text": "first question", "recipient_ids": [recipient_id]},
+        )
+        assert accepted.status_code == 202, accepted.text
+        assert (
+            client.get(f"/v1/sessions/{session_id}/turns/{accepted.json()['id']}")
+            .json()
+            .get("participant_id")
+            == recipient_id
+        )
+        assert backend.calls == 1
+        rejected = client.post(f"/v2/sessions/{session_id}/turns", json={"text": "second question"})
+        assert rejected.status_code == 409
+        assert rejected.json()["code"] == "answers_pending"
+
+
 def test_agent_write_errors():
     client = TestClient(_agent_app())
     first = client.post("/v2/agents", json={"name": "First", "backend_id": "stub"}).json()
@@ -1307,6 +1408,7 @@ def test_get_info(client_and_store):
         "session-backend-errors",
         "user-input",
         "tool-approvals",
+        "multi-agent-chats",
     }
     assert body["active_workspace_id"] is None
 
@@ -1768,6 +1870,7 @@ def test_session_backend_error_history_is_paginated_and_safe():
         assert item["turn_id"] == turn["id"]
         assert item["reason"] == "backend_error"
         assert item["detail"]
+        assert item["participant_id"] == stored.participant_id
         assert secret not in page.text
         assert "source" not in item
         assert item["after_message_id"] == turn["user_message_id"]

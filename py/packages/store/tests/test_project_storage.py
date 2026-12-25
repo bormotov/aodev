@@ -265,7 +265,7 @@ async def test_v39_adds_empty_approvals_and_preserves_prior_call_history(
         await old.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 39
+    assert await upgraded.schema_version() == sqlite_store.SCHEMA_VERSION
     old_call = (await upgraded.get(session.id)).messages[0].tool_calls[0]
     assert (old_call.id, old_call.name, old_call.approval_id) == ("old-tool-call", "echo", None)
     assert await upgraded.list_tool_approvals(session.id) == ()

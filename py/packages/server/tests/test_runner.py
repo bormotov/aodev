@@ -28,6 +28,7 @@ from aodev_core.authors import (
 from aodev_core.domain import (
     Agent,
     AgentConfig,
+    AssistantMessage,
     Author,
     Capabilities,
     Completion,
@@ -35,6 +36,7 @@ from aodev_core.domain import (
     MemoryMode,
     Project,
     ReasoningDelta,
+    SessionAgentMemberConfig,
     Skill,
     TextDelta,
     TextPart,
@@ -207,9 +209,15 @@ class AskUserBackend:
     def __init__(self, question: dict) -> None:
         self._question = question
         self.calls = 0
+        self.second_started = asyncio.Event()
+        self.third_started = asyncio.Event()
 
     async def stream(self, request):
         self.calls += 1
+        if self.calls > 1:
+            self.second_started.set()
+        if self.calls > 2:
+            self.third_started.set()
         if self.calls == 1:
             yield ToolCallChunk(
                 ToolCall(
@@ -220,6 +228,31 @@ class AskUserBackend:
             )
         else:
             yield TextDelta("understood")
+        yield Done(finish_reason="stop")
+
+
+class AlternatingAskUserBackend:
+    """Ask on the first request for each participant and record every prompt."""
+
+    capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.requests = []
+
+    async def stream(self, request):
+        self.calls += 1
+        self.requests.append(request)
+        if self.calls in (1, 3):
+            yield ToolCallChunk(
+                ToolCall(
+                    id=f"ask-{self.calls}",
+                    name=ASK_USER_TOOL_NAME,
+                    arguments={"questions": [ASK_QUESTION]},
+                )
+            )
+        else:
+            yield TextDelta(f"participant reply {self.calls}")
         yield Done(finish_reason="stop")
 
 
@@ -321,6 +354,503 @@ async def test_start_turn_returns_running_turn_with_user_message_id():
     )
     turn = await runner.start_turn(session.id, _user_message())
     assert turn.status == "running"
+
+
+@pytest.mark.asyncio
+async def test_group_turns_resolve_each_membership_and_isolate_provider_prompts():
+    store = InMemorySessionStore()
+    agent = await store.create_agent(
+        Agent("shared-agent", "Shared", backend_id="stub", system_prompt="one config")
+    )
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+        )
+    )
+    backend = ScriptedBackend(
+        Completion(content="first private answer"),
+        Completion(content="second answer"),
+        Completion(content="first next answer"),
+        Completion(content="second next answer"),
+    )
+    runner = _build_runner(store=store, backends={"stub": backend})
+
+    first_turn = await runner.start_turn(
+        session.id, _user_message("compare", "question-1"), max_steps=7
+    )
+    await _wait_for_terminal(runner, first_turn.id)
+    stored = await store.get(session.id)
+    second_turn_id = next(
+        turn_id
+        for turn_id, input_id in stored.turn_inputs
+        if input_id == first_turn.input_message_id and turn_id != first_turn.id
+    )
+    second_turn = await _wait_for_terminal(runner, second_turn_id)
+    assert second_turn.status == "finished"
+    assert first_turn.participant_id == session.agent_participants[0].id
+    assert second_turn.participant_id == session.agent_participants[1].id
+    assert first_turn.max_steps_override == second_turn.max_steps_override == 7
+    assert backend.calls == 2
+    assert all(
+        "first private answer" not in message.text for message in backend.requests[1].messages
+    )
+
+    next_first = await runner.start_turn(session.id, _user_message("next question", "question-2"))
+    await _wait_for_terminal(runner, next_first.id)
+    stored = await store.get(session.id)
+    next_second_id = next(
+        turn_id
+        for turn_id, input_id in stored.turn_inputs
+        if input_id == next_first.input_message_id and turn_id != next_first.id
+    )
+    await _wait_for_terminal(runner, next_second_id)
+    assert backend.calls == 4
+    previous_prompt = backend.requests[2].messages
+    assert any("first private answer" in message.text for message in previous_prompt)
+    assert any("second answer" in message.text for message in previous_prompt)
+    await runner.shutdown(0)
+
+
+@pytest.mark.asyncio
+async def test_group_dispatch_keeps_one_active_turn_and_continues_after_setup_failure():
+    store = InMemorySessionStore()
+    first_agent = await store.create_agent(Agent("group-first", "First", backend_id="stub"))
+    missing_agent = await store.create_agent(
+        Agent("group-missing", "Missing", backend_id="not-configured")
+    )
+    last_agent = await store.create_agent(Agent("group-last", "Last", backend_id="stub"))
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(first_agent.id, "First"),
+            SessionAgentMemberConfig(missing_agent.id, "Missing"),
+            SessionAgentMemberConfig(last_agent.id, "Last"),
+        )
+    )
+    backend = ScriptedBackend(Completion(content="first reply"), Completion(content="last reply"))
+    runner = _build_runner(store=store, backends={"stub": backend})
+
+    first_turn = await runner.start_turn(session.id, _user_message("compare", "setup-question"))
+    current = await runner.active_turn_for_session(session.id)
+    assert current is not None and current.id == first_turn.id
+    admitted = await store.get(session.id)
+    assert len(admitted.pending_turns) == 2
+    await _wait_for_terminal(runner, first_turn.id)
+    stored = await store.get(session.id)
+    failed_turn = next(item for item in stored.turn_inputs if item[0] != first_turn.id)
+    second_turn_id = failed_turn[0]
+    failed = await _wait_for_terminal(runner, second_turn_id)
+    assert failed.status == "failed"
+    third_turn_id = next(
+        turn_id
+        for turn_id, input_id in stored.turn_inputs
+        if input_id == first_turn.input_message_id
+        and turn_id not in (first_turn.id, second_turn_id)
+    )
+    third = await _wait_for_terminal(runner, third_turn_id)
+    assert third.status == "finished"
+    assert backend.calls == 2
+    await runner.shutdown(0)
+
+
+@pytest.mark.asyncio
+async def test_stopping_current_group_turn_discards_uncommitted_text_and_advances():
+    store = InMemorySessionStore()
+    first_agent = await store.create_agent(Agent("group-stop-first", "First", backend_id="slow"))
+    second_agent = await store.create_agent(Agent("group-stop-second", "Second", backend_id="stub"))
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(first_agent.id, "First"),
+            SessionAgentMemberConfig(second_agent.id, "Second"),
+        )
+    )
+    slow = BlockingBackend()
+    runner = _build_runner(
+        store=store,
+        backends={"slow": slow, "stub": ScriptedBackend(Completion(content="second reply"))},
+    )
+    first_turn = await runner.start_turn(session.id, _user_message("compare", "stop-current"))
+    await slow.started.wait()
+    await runner.cancel_turn(first_turn.id)
+    await _wait_for_terminal(runner, first_turn.id)
+    stored = await store.get(session.id)
+    second_turn_id = next(
+        turn_id
+        for turn_id, input_id in stored.turn_inputs
+        if input_id == first_turn.input_message_id and turn_id != first_turn.id
+    )
+    second_turn = await _wait_for_terminal(runner, second_turn_id)
+    assert second_turn.status == "finished"
+    assert not any(
+        isinstance(message, AssistantMessage) and message.turn_id == first_turn.id
+        for message in stored.messages
+    )
+    await runner.shutdown(0)
+
+
+@pytest.mark.asyncio
+async def test_stop_group_message_retains_partial_and_cancels_queued_turns():
+    class PartialBlockingBackend(BlockingBackend):
+        async def stream(self, request):
+            self.started.set()
+            yield TextDelta("visible partial")
+            await self._released.wait()
+
+    store = InMemorySessionStore()
+    agent = await store.create_agent(Agent("group-stop-all-agent", "Agent", backend_id="slow"))
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+        )
+    )
+    backend = PartialBlockingBackend()
+    runner = _build_runner(store=store, backends={"slow": backend})
+    active = await runner.start_turn(session.id, _user_message("compare", "stop-all"))
+    await backend.started.wait()
+    stopped = await runner.stop_group_message(session.id, active.input_message_id)
+    assert stopped is not None
+    current = await runner.get_turn(active.id)
+    assert current is not None and current.status == "cancelled"
+    queued = [item for item in (await store.get(session.id)).cancelled_turns]
+    assert len(queued) == 1 and queued[0].status == "cancelled"
+    partial = [
+        item
+        for item in stopped.messages
+        if isinstance(item, AssistantMessage) and item.turn_id == active.id
+    ]
+    assert len(partial) == 1 and partial[0].text == "visible partial"
+    assert partial[0].generation is not None
+    assert partial[0].generation.finish_reason == "cancelled"
+    await runner.shutdown(0)
+
+
+@pytest.mark.asyncio
+async def test_stop_group_message_targets_the_successor_after_handoff():
+    store = InMemorySessionStore()
+    first_agent = await store.create_agent(Agent("stop-handoff-first", "First", backend_id="fast"))
+    second_agent = await store.create_agent(
+        Agent("stop-handoff-second", "Second", backend_id="slow")
+    )
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(first_agent.id, "First"),
+            SessionAgentMemberConfig(second_agent.id, "Second"),
+        )
+    )
+    slow = BlockingBackend()
+    runner = _build_runner(
+        store=store,
+        backends={"fast": ScriptedBackend(Completion(content="first answer")), "slow": slow},
+    )
+    first_turn = await runner.start_turn(session.id, _user_message("compare", "stop-handoff"))
+    await _wait_for_terminal(runner, first_turn.id)
+    await slow.started.wait()
+    stored_before_stop = await store.get(session.id)
+    second_turn_id = next(
+        turn_id
+        for turn_id, input_id in stored_before_stop.turn_inputs
+        if input_id == first_turn.input_message_id and turn_id != first_turn.id
+    )
+    stopped = await runner.stop_group_message(session.id, first_turn.input_message_id)
+    assert stopped is not None
+    current = await runner.active_turn_for_session(session.id)
+    assert current is None
+    assert (await store.get_turn(first_turn.id)).status == "finished"
+    assert (await store.get_turn(second_turn_id)).status == "cancelled"
+    assert len(stopped.cancelled_turns) == 0
+    assert not any(
+        isinstance(item, AssistantMessage)
+        and item.participant_id == session.agent_participants[1].id
+        for item in stopped.messages
+    )
+    await runner.shutdown(0)
+
+
+@pytest.mark.asyncio
+async def test_system_input_waits_for_group_stop_then_uses_saved_recipients():
+    class GateFirstBackend:
+        capabilities = Capabilities(tool_mode=ToolMode.client, stateful=False, reports_usage=False)
+
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.all_system_recipients_done = asyncio.Event()
+            self.calls = 0
+
+        async def stream(self, request):
+            self.calls += 1
+            if self.calls == 1:
+                self.started.set()
+                yield TextDelta("first reply")
+                await self.release.wait()
+            else:
+                yield TextDelta("processed system input")
+                if self.calls >= 3:
+                    self.all_system_recipients_done.set()
+            yield Done()
+
+    store = InMemorySessionStore()
+    agent = await store.create_agent(Agent("system-input-agent", "Agent", backend_id="gate"))
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+        )
+    )
+    backend = GateFirstBackend()
+    runner = _build_runner(store=store, backends={"gate": backend})
+    active = await runner.start_turn(session.id, _user_message("compare", "system-queue"))
+    await backend.started.wait()
+    assert await runner.deliver_system_input(
+        session.id, "delivery-system-1", "system notice", Author("system", "feed")
+    )
+    assert backend.calls == 1
+    stopped = await runner.stop_group_message(session.id, active.input_message_id)
+    assert stopped is not None
+
+    await asyncio.wait_for(backend.all_system_recipients_done.wait(), timeout=2)
+    current = await store.get(session.id)
+    inputs = [item for item in current.messages if isinstance(item, UserMessage)]
+    assert [item.text for item in inputs] == ["compare", "system notice"]
+    assert current.selected_participant_ids == session.selected_participant_ids
+    assert await store.pending_system_inputs(session.id) == ()
+    await runner.shutdown(0)
+
+
+@pytest.mark.asyncio
+async def test_system_input_stays_queued_during_group_approval():
+    store = InMemorySessionStore()
+    first_agent = await store.create_agent(
+        Agent("system-approval-first", "First", backend_id="ask")
+    )
+    second_agent = await store.create_agent(
+        Agent("system-approval-second", "Second", backend_id="reply")
+    )
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(first_agent.id, "First"),
+            SessionAgentMemberConfig(second_agent.id, "Second"),
+        )
+    )
+    backend = AskUserBackend(ASK_QUESTION)
+    runner = _build_runner(
+        store=store,
+        backends={"ask": backend, "reply": ScriptedBackend(Completion(content="second reply"))},
+    )
+    turn = await runner.start_turn(session.id, _user_message("compare", "system-approval"))
+    checkpoint = await _wait_for_wait(runner, session.id)
+    assert await runner.deliver_system_input(
+        session.id, "approval-system-delivery", "system notice", Author("system", "feed")
+    )
+    assert backend.calls == 1
+    assert len(await store.pending_system_inputs(session.id)) == 1
+    answer = UserInputAnswer(
+        request_id=checkpoint.request.id,
+        answers=(TextAnswer(question_id=checkpoint.request.questions[0].id, text="staging"),),
+    )
+    assert await runner.submit_user_input(
+        session.id, turn.id, checkpoint.request.id, answer, local_human_author()
+    )
+    await _wait_for_terminal(runner, turn.id)
+    await asyncio.wait_for(backend.third_started.wait(), timeout=2)
+    assert await store.pending_system_inputs(session.id) == ()
+    stored = await store.get(session.id)
+    assert [item.text for item in stored.messages if isinstance(item, UserMessage)] == [
+        "compare",
+        "system notice",
+    ]
+    await runner.shutdown(0)
+
+
+@pytest.mark.asyncio
+async def test_runner_start_reconciles_group_queue_before_wait_recovery():
+    store = InMemorySessionStore()
+    agent = await store.create_agent(Agent("restart-group-agent", "Agent", backend_id="stub"))
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+        )
+    )
+    first, second = session.agent_participants
+    message = _user_message("restart question", "restart-group-input")
+    active = Turn(
+        "restart-group-active",
+        session.id,
+        "running",
+        input_message_id=message.id,
+        started_at="2026-12-24T00:00:00Z",
+        participant_id=first.id,
+    )
+    queued = Turn(
+        "restart-group-queued",
+        session.id,
+        "pending",
+        input_message_id=message.id,
+        participant_id=second.id,
+    )
+    await store.admit_group_turn(
+        active,
+        message,
+        expected_count=0,
+        recipient_ids=(first.id, second.id),
+        queued_turns=(queued,),
+    )
+    runner = _build_runner(store=store, backends={"stub": ScriptedBackend()})
+    await runner.start()
+    stored = await store.get(session.id)
+    interrupted = await store.get_turn(active.id)
+    cancelled = await store.get_turn(queued.id)
+    assert interrupted.status == "failed"
+    assert interrupted.reason == TurnFailureReason.SERVER_RESTARTED.value
+    assert cancelled.status == "cancelled"
+    assert stored.pending_turns == ()
+    await runner.shutdown(0)
+
+
+@pytest.mark.asyncio
+async def test_group_approval_restart_closes_wait_and_allows_new_send(tmp_path):
+    path = tmp_path / "group-restart.db"
+    store = SqliteSessionStore(path)
+    first_agent = await store.create_agent(Agent("group-restart-first", "First", backend_id="ask"))
+    second_agent = await store.create_agent(
+        Agent("group-restart-second", "Second", backend_id="reply")
+    )
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(first_agent.id, "First"),
+            SessionAgentMemberConfig(second_agent.id, "Second"),
+        )
+    )
+    runner = _build_runner(
+        store=store,
+        backends={
+            "ask": AskUserBackend(ASK_QUESTION),
+            "reply": ScriptedBackend(Completion(content="reply")),
+        },
+    )
+    await runner.start()
+    turn = await runner.start_turn(session.id, _user_message("restart", "group-restart"))
+    await _wait_for_wait(runner, session.id)
+    await runner.shutdown(0)
+    await store.aclose()
+
+    reopened = SqliteSessionStore(path)
+    restarted = _build_runner(
+        store=reopened,
+        backends={
+            "ask": ScriptedBackend(Completion(content="first reply again")),
+            "reply": ScriptedBackend(Completion(content="reply again")),
+        },
+    )
+    await restarted.start()
+    failed = await reopened.get_turn(turn.id)
+    assert failed is not None
+    assert failed.status == "failed"
+    assert failed.reason == TurnFailureReason.SERVER_RESTARTED.value
+    assert await restarted.get_user_input(session.id) is None
+    recovered = await reopened.get(session.id)
+    assert recovered.pending_turns == ()
+    assert recovered.cancelled_turns
+    follow_up = await restarted.start_turn(
+        session.id, _user_message("after restart", "group-follow-up")
+    )
+    assert (await _wait_for_terminal(restarted, follow_up.id)).status == "finished"
+    await restarted.shutdown(0)
+    await reopened.aclose()
+
+
+@pytest.mark.asyncio
+async def test_group_provider_prompts_keep_own_wait_context_and_hide_sibling_turns():
+    store = InMemorySessionStore()
+    agent = await store.create_agent(Agent("group-wait-agent", "Agent", backend_id="stub"))
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+        )
+    )
+    backend = AlternatingAskUserBackend()
+    runner = _build_runner(store=store, backends={"stub": backend})
+    first_turn = await runner.start_turn(session.id, _user_message("question", "wait-question"))
+    first_checkpoint = await _wait_for_wait(runner, session.id)
+    answer = UserInputAnswer(
+        request_id=first_checkpoint.request.id,
+        answers=(
+            TextAnswer(question_id=first_checkpoint.request.questions[0].id, text="first input"),
+        ),
+    )
+    await runner.submit_user_input(
+        session.id, first_turn.id, first_checkpoint.request.id, answer, local_human_author()
+    )
+    await _wait_for_terminal(runner, first_turn.id)
+
+    second_checkpoint = await _wait_for_wait(runner, session.id)
+    second_turn_id = second_checkpoint.turn_id
+    second_request = backend.requests[2]
+    assert all("participant reply 2" not in message.text for message in second_request.messages)
+    assert all(
+        call.id != "ask-1"
+        for message in second_request.messages
+        for call in getattr(message, "tool_calls", ())
+    )
+    answer = UserInputAnswer(
+        request_id=second_checkpoint.request.id,
+        answers=(
+            TextAnswer(question_id=second_checkpoint.request.questions[0].id, text="second input"),
+        ),
+    )
+    await runner.submit_user_input(
+        session.id, second_turn_id, second_checkpoint.request.id, answer, local_human_author()
+    )
+    await _wait_for_terminal(runner, second_turn_id)
+
+    resumed_second = backend.requests[3].messages
+    assert any("second input" in message.text for message in resumed_second)
+    assert any(
+        call.id == "ask-3"
+        for message in resumed_second
+        for call in getattr(message, "tool_calls", ())
+    )
+    assert all("participant reply 2" not in message.text for message in resumed_second)
+    await runner.shutdown(0)
+
+
+@pytest.mark.asyncio
+async def test_group_inference_failure_is_recorded_for_its_actor_and_hands_off():
+    store = InMemorySessionStore()
+    failing = await store.create_agent(Agent("group-fail", "Failing", backend_id="bad"))
+    succeeding = await store.create_agent(Agent("group-recover", "Recover", backend_id="good"))
+    session = await store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(failing.id, "Failing"),
+            SessionAgentMemberConfig(succeeding.id, "Recover"),
+        )
+    )
+    good_backend = ScriptedBackend(Completion(content="recovered"))
+    runner = _build_runner(
+        store=store,
+        backends={
+            "bad": ScriptedBackend(error=BackendError(BackendErrorKind.UNAVAILABLE, "offline")),
+            "good": good_backend,
+        },
+    )
+
+    first = await runner.start_turn(session.id, _user_message("compare", "failure-question"))
+    failed = await _wait_for_terminal(runner, first.id)
+    assert failed.status == "failed"
+    stored = await store.get(session.id)
+    successor_id = next(
+        turn_id
+        for turn_id, input_id in stored.turn_inputs
+        if input_id == first.input_message_id and turn_id != first.id
+    )
+    successor = await _wait_for_terminal(runner, successor_id)
+    assert successor.status == "finished"
+    assert successor.participant_id == session.agent_participants[1].id
+    assert good_backend.calls == 1
+    await runner.shutdown(0)
 
 
 @pytest.mark.asyncio

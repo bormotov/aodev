@@ -19,10 +19,12 @@ from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
     Author,
+    DeferredSystemInput,
     GenerationInfo,
     Interruption,
     ParticipantState,
     ReasoningPart,
+    SessionAgentMemberConfig,
     SessionSummary,
     SystemMessage,
     TextPart,
@@ -904,6 +906,507 @@ async def test_participant_state_membership_isolation(session_store) -> None:
         await session_store.get_participant_state(left.id, right.agent_participant.id)
     with pytest.raises(SessionNotFound):
         await session_store.get_participant_state("missing", right.agent_participant.id)
+
+
+async def test_group_creation_is_ordered_atomic_and_keeps_separate_roles(session_store) -> None:
+    first_agent = await session_store.create_agent(Agent("group-agent", "Shared agent"))
+    first_role = await session_store.create_role(AgentRole("group-role-a", "Role A"))
+    second_role = await session_store.create_role(AgentRole("group-role-b", "Role B"))
+    created = await session_store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(first_agent.id, " Writer ", (first_role.id,)),
+            SessionAgentMemberConfig(first_agent.id, "Reviewer", (second_role.id,)),
+        ),
+        title="Compare",
+    )
+    assert [member.kind for member in created.participants] == ["user", "agent", "agent"]
+    first, second = created.agent_participants
+    assert [first.display_name, second.display_name] == ["Writer", "Reviewer"]
+    assert first.id != second.id
+    assert first.agent_id == second.agent_id == first_agent.id
+    assert first.role_ids == (first_role.id,)
+    assert second.role_ids == (second_role.id,)
+    assert created.role_ids == (first_role.id,)
+    reopened = await session_store.get(created.id)
+    assert reopened.participants == created.participants
+
+    before = await session_store.list(limit=200)
+    archived = await session_store.create_role(AgentRole("group-role-archived", "Archived"))
+    await session_store.archive_role(archived.id)
+    with pytest.raises(RoleArchived):
+        await session_store.create_group_for_agents(
+            (
+                SessionAgentMemberConfig(first_agent.id, "Valid", (first_role.id,)),
+                SessionAgentMemberConfig(first_agent.id, "Invalid", (archived.id,)),
+            )
+        )
+    after = await session_store.list(limit=200)
+    assert {item.id for item in after.items} == {item.id for item in before.items}
+
+
+async def test_group_creation_rejects_bounds_and_normalized_duplicate_names(session_store) -> None:
+    agent = await session_store.create_agent(Agent("group-bounds-agent", "Agent"))
+    with pytest.raises(ValueError, match="one to four"):
+        await session_store.create_group_for_agents(())
+    repeated = tuple(SessionAgentMemberConfig(agent.id, f"Agent {index}") for index in range(5))
+    with pytest.raises(ValueError, match="one to four"):
+        await session_store.create_group_for_agents(repeated)
+    with pytest.raises(ValueError, match="display names must be distinct"):
+        await session_store.create_group_for_agents(
+            (
+                SessionAgentMemberConfig(agent.id, " Writer "),
+                SessionAgentMemberConfig(agent.id, "writer"),
+            )
+        )
+
+
+async def test_group_history_preserves_tool_owners_for_repeated_agent(session_store) -> None:
+    agent = await session_store.create_agent(Agent("shared-agent", "Shared"))
+    session = await session_store.create_group_for_agents(
+        tuple(SessionAgentMemberConfig(agent.id, name) for name in ("First", "Second"))
+    )
+    owners = [member.id for member in session.agent_participants]
+    for index, owner in enumerate(owners):
+        call = ToolCall(id="ask", name="ask_user", participant_id=owner)
+        await session_store.append(
+            session.id,
+            [
+                AssistantMessage(f"ask-{index}", (), tool_calls=(call,), participant_id=owner),
+                ToolMessage(
+                    id=f"reply-{index}",
+                    content=(TextPart("answer"),),
+                    tool_call_id=call.id,
+                    participant_id=owner,
+                ),
+            ],
+            expected_count=index * 2,
+        )
+
+    history = await session_store.get(session.id)
+    page = await session_store.list_messages(session.id, limit=10)
+    for messages in (history.messages, page.items):
+        assert [m.participant_id for m in messages] == [owner for owner in owners for _ in range(2)]
+        assert [m.tool_calls[0].participant_id for m in messages[::2]] == owners
+
+
+async def test_group_admission_commits_input_selection_and_ordered_queue(session_store) -> None:
+    agent = await session_store.create_agent(Agent("group-admission-agent", "Agent"))
+    created = await session_store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "Writer"),
+            SessionAgentMemberConfig(agent.id, "Reviewer"),
+            SessionAgentMemberConfig(agent.id, "Editor"),
+        )
+    )
+    first, reviewer, editor = created.agent_participants
+    selected = (reviewer.id, editor.id)
+    message = UserMessage(
+        "shared-input", (TextPart("Compare this"),), participant_id=created.user_participant.id
+    )
+    active = Turn(
+        "group-active",
+        created.id,
+        "running",
+        input_message_id=message.id,
+        started_at="2026-12-24T00:00:00Z",
+        participant_id=reviewer.id,
+    )
+    waiting = Turn(
+        "group-waiting",
+        created.id,
+        "pending",
+        input_message_id=message.id,
+        participant_id=editor.id,
+    )
+
+    await session_store.admit_group_turn(
+        active, message, expected_count=0, recipient_ids=selected, queued_turns=(waiting,)
+    )
+
+    stored = await session_store.get(created.id)
+    assert [item.id for item in stored.messages] == [message.id]
+    assert stored.messages[0].turn_id == active.id
+    assert stored.selected_participant_ids == selected
+    assert stored.pending_turns == (waiting,)
+    assert await session_store.get_turn(active.id) == active
+
+
+async def test_group_admission_race_has_one_winner_and_invalid_queue_is_atomic(
+    session_store,
+) -> None:
+    agent = await session_store.create_agent(Agent("group-race-agent", "Agent"))
+    created = await session_store.create_group_for_agents(
+        (SessionAgentMemberConfig(agent.id, "A"), SessionAgentMemberConfig(agent.id, "B"))
+    )
+    first, second = created.agent_participants
+
+    def candidate(turn_id: str, message_id: str, recipient: str):
+        message = UserMessage(
+            message_id, (TextPart(message_id),), participant_id=created.user_participant.id
+        )
+        turn = Turn(
+            turn_id,
+            created.id,
+            "running",
+            input_message_id=message_id,
+            started_at="2026-12-24T00:00:00Z",
+            participant_id=recipient,
+        )
+        return session_store.admit_group_turn(
+            turn, message, expected_count=0, recipient_ids=(recipient,), queued_turns=()
+        )
+
+    results = await asyncio.gather(
+        candidate("race-left", "question-left", first.id),
+        candidate("race-right", "question-right", second.id),
+        return_exceptions=True,
+    )
+    assert sum(result is None for result in results) == 1
+    stored = await session_store.get(created.id)
+    assert len(stored.messages) == 1
+    assert len(stored.selected_participant_ids) == 1
+    assert (
+        sum(
+            [
+                await session_store.get_turn(turn_id) is not None
+                for turn_id in ("race-left", "race-right")
+            ]
+        )
+        == 1
+    )
+
+    other = await session_store.create_group_for_agents(
+        (SessionAgentMemberConfig(agent.id, "One"), SessionAgentMemberConfig(agent.id, "Two"))
+    )
+    one, _two = other.agent_participants
+    invalid_message = UserMessage(
+        "invalid-input", (TextPart("Input"),), participant_id=other.user_participant.id
+    )
+    invalid = Turn(
+        "invalid-active",
+        other.id,
+        "running",
+        input_message_id=invalid_message.id,
+        started_at="2026-12-24T00:00:00Z",
+        participant_id=one.id,
+    )
+    invalid_wait = Turn(
+        "invalid-wait",
+        other.id,
+        "pending",
+        input_message_id=invalid_message.id,
+        participant_id="not-a-member",
+    )
+    with pytest.raises(ValueError, match="waiting turns"):
+        await session_store.admit_group_turn(
+            invalid,
+            invalid_message,
+            expected_count=0,
+            recipient_ids=(one.id, other.agent_participants[1].id),
+            queued_turns=(invalid_wait,),
+        )
+    untouched = await session_store.get(other.id)
+    assert untouched.messages == ()
+    assert untouched.selected_participant_ids == tuple(item.id for item in other.agent_participants)
+    assert await session_store.get_turn(invalid.id) is None
+
+
+async def test_system_input_inbox_is_ordered_idempotent_and_durable(session_store) -> None:
+    agent = await session_store.create_agent(Agent("system-inbox-agent", "Agent"))
+    session = await session_store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+        )
+    )
+    first = DeferredSystemInput(
+        "delivery-1", session.id, "notice one", Author("system", "feed"), "t1"
+    )
+    second = DeferredSystemInput(
+        "delivery-2", session.id, "notice two", Author("system", "feed"), "t2"
+    )
+    assert await session_store.enqueue_system_input(first)
+    assert not await session_store.enqueue_system_input(first)
+    assert await session_store.enqueue_system_input(second)
+    assert await session_store.pending_system_inputs(session.id) == (first, second)
+    assert await session_store.mark_system_input_delivered(session.id, first.delivery_id, "t3")
+    assert not await session_store.mark_system_input_delivered(session.id, first.delivery_id, "t4")
+    assert await session_store.pending_system_inputs(session.id) == (second,)
+    if isinstance(session_store, SqliteSessionStore):
+        path = session_store.db_path
+        await session_store.aclose()
+        reopened = SqliteSessionStore(path)
+        assert await reopened.pending_system_inputs(session.id) == (second,)
+        await reopened.aclose()
+
+
+async def test_stop_group_message_keeps_partial_and_cancels_waiters(session_store) -> None:
+    agent = await session_store.create_agent(Agent("group-stop-agent", "Agent"))
+    created = await session_store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+            SessionAgentMemberConfig(agent.id, "Third"),
+        )
+    )
+    first, second, third = created.agent_participants
+    message = UserMessage(
+        "stop-input", (TextPart("Question"),), participant_id=created.user_participant.id
+    )
+    active = Turn(
+        "stop-active",
+        created.id,
+        "running",
+        input_message_id=message.id,
+        started_at="2026-12-24T00:00:00Z",
+        participant_id=first.id,
+    )
+    waiting = (
+        Turn(
+            "stop-second",
+            created.id,
+            "pending",
+            input_message_id=message.id,
+            participant_id=second.id,
+        ),
+        Turn(
+            "stop-third",
+            created.id,
+            "pending",
+            input_message_id=message.id,
+            participant_id=third.id,
+        ),
+    )
+    await session_store.admit_group_turn(
+        active,
+        message,
+        expected_count=0,
+        recipient_ids=(first.id, second.id, third.id),
+        queued_turns=waiting,
+    )
+    partial = AssistantMessage(
+        "partial-answer", (TextPart("Partial text"),), participant_id=first.id, turn_id=active.id
+    )
+    finished_at = "2026-12-24T00:00:01Z"
+
+    assert await session_store.stop_group_message(
+        created.id, message.id, active.id, partial_message=partial, finished_at=finished_at
+    )
+    assert not await session_store.stop_group_message(
+        created.id, message.id, active.id, partial_message=partial, finished_at=finished_at
+    )
+    stored = await session_store.get(created.id)
+    assert [item.id for item in stored.messages] == [message.id, partial.id]
+    assert (await session_store.get_turn(active.id)).status == "cancelled"
+    assert [item.id for item in stored.cancelled_turns] == [item.id for item in waiting]
+    assert all(
+        item.started_at is None and item.execution is None for item in stored.cancelled_turns
+    )
+
+
+async def test_stop_group_message_rejects_invalid_partial_without_mutation(session_store) -> None:
+    agent = await session_store.create_agent(Agent("group-stop-invalid-agent", "Agent"))
+    created = await session_store.create_group_for_agents(
+        (SessionAgentMemberConfig(agent.id, "First"), SessionAgentMemberConfig(agent.id, "Second"))
+    )
+    first, second = created.agent_participants
+    message = UserMessage(
+        "stop-invalid-input", (TextPart("Question"),), participant_id=created.user_participant.id
+    )
+    active = Turn(
+        "stop-invalid-active",
+        created.id,
+        "running",
+        input_message_id=message.id,
+        started_at="2026-12-24T00:00:00Z",
+        participant_id=first.id,
+    )
+    waiting = Turn(
+        "stop-invalid-wait",
+        created.id,
+        "pending",
+        input_message_id=message.id,
+        participant_id=second.id,
+    )
+    await session_store.admit_group_turn(
+        active,
+        message,
+        expected_count=0,
+        recipient_ids=(first.id, second.id),
+        queued_turns=(waiting,),
+    )
+    invalid = AssistantMessage(
+        "private-only", (ReasoningPart("private"),), participant_id=first.id, turn_id=active.id
+    )
+    with pytest.raises(ValueError, match="visible text"):
+        await session_store.stop_group_message(
+            created.id,
+            message.id,
+            active.id,
+            partial_message=invalid,
+            finished_at="2026-12-24T00:00:01Z",
+        )
+    stored = await session_store.get(created.id)
+    assert [item.id for item in stored.messages] == [message.id]
+    assert (await session_store.get_turn(active.id)).status == "running"
+    assert stored.pending_turns == (waiting,)
+
+
+async def test_group_handoff_claims_next_turn_in_order(session_store) -> None:
+    agent = await session_store.create_agent(Agent("group-handoff-agent", "Agent"))
+    created = await session_store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+            SessionAgentMemberConfig(agent.id, "Third"),
+        )
+    )
+    first, second, third = created.agent_participants
+    message = UserMessage(
+        "handoff-input", (TextPart("Question"),), participant_id=created.user_participant.id
+    )
+    active = Turn(
+        "handoff-active",
+        created.id,
+        "running",
+        input_message_id=message.id,
+        started_at="2026-12-24T00:00:00Z",
+        participant_id=first.id,
+    )
+    waiting = (
+        Turn(
+            "handoff-second",
+            created.id,
+            "pending",
+            input_message_id=message.id,
+            participant_id=second.id,
+        ),
+        Turn(
+            "handoff-third",
+            created.id,
+            "pending",
+            input_message_id=message.id,
+            participant_id=third.id,
+        ),
+    )
+    await session_store.admit_group_turn(
+        active,
+        message,
+        expected_count=0,
+        recipient_ids=(first.id, second.id, third.id),
+        queued_turns=waiting,
+    )
+    next_turn = await session_store.handoff_group_turn(
+        active.id,
+        status="failed",
+        reason="backend_error",
+        finished_at="2026-12-24T00:00:01Z",
+        next_started_at="2026-12-24T00:00:02Z",
+    )
+    assert next_turn is not None
+    assert next_turn.id == waiting[0].id
+    assert next_turn.status == "running"
+    assert next_turn.started_at == "2026-12-24T00:00:02Z"
+    stored = await session_store.get(created.id)
+    assert stored.pending_turns == (waiting[1],)
+    assert (
+        await session_store.handoff_group_turn(
+            active.id,
+            status="finished",
+            finished_at="2026-12-24T00:00:03Z",
+            next_started_at="2026-12-24T00:00:04Z",
+        )
+        is None
+    )
+
+
+async def test_reconcile_group_turns_closes_active_and_queued_work_idempotently(
+    session_store,
+) -> None:
+    agent = await session_store.create_agent(Agent("group-recovery-agent", "Agent"))
+    created = await session_store.create_group_for_agents(
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+            SessionAgentMemberConfig(agent.id, "Third"),
+        )
+    )
+    first, second, third = created.agent_participants
+    message = UserMessage(
+        "recovery-input", (TextPart("Question"),), participant_id=created.user_participant.id
+    )
+    active = Turn(
+        "recovery-active",
+        created.id,
+        "running",
+        input_message_id=message.id,
+        started_at="2026-12-24T00:00:00Z",
+        participant_id=first.id,
+    )
+    queued = (
+        Turn(
+            "recovery-second",
+            created.id,
+            "pending",
+            input_message_id=message.id,
+            participant_id=second.id,
+        ),
+        Turn(
+            "recovery-third",
+            created.id,
+            "pending",
+            input_message_id=message.id,
+            participant_id=third.id,
+        ),
+    )
+    await session_store.admit_group_turn(
+        active,
+        message,
+        expected_count=0,
+        recipient_ids=(first.id, second.id, third.id),
+        queued_turns=queued,
+    )
+    await session_store.append(
+        created.id,
+        [
+            AssistantMessage(
+                "saved-answer",
+                (TextPart("Committed answer"),),
+                participant_id=first.id,
+                turn_id=active.id,
+            )
+        ],
+    )
+    next_turn = await session_store.handoff_group_turn(
+        active.id,
+        status="finished",
+        finished_at="2026-12-24T00:00:01Z",
+        next_started_at="2026-12-24T00:00:02Z",
+    )
+    assert next_turn is not None and next_turn.id == queued[0].id
+
+    recovered = await session_store.reconcile_group_turns(
+        reason="server_restarted",
+        detail="server restarted",
+        finished_at="2026-12-24T00:00:03Z",
+        source=Author(kind="system", id="server"),
+    )
+    assert recovered == 1
+    assert (
+        await session_store.reconcile_group_turns(
+            reason="server_restarted",
+            detail="server restarted",
+            finished_at="2026-12-24T00:00:04Z",
+            source=Author(kind="system", id="server"),
+        )
+        == 0
+    )
+    stored = await session_store.get(created.id)
+    assert stored.selected_participant_ids == tuple(item.id for item in created.agent_participants)
+    assert [item.id for item in stored.messages] == [message.id, "saved-answer"]
+    assert stored.pending_turns == ()
+    assert {item.id for item in stored.cancelled_turns} == {queued[1].id}
+    assert (await session_store.get_turn(queued[0].id)).reason == "server_restarted"
 
 
 async def test_model_step_accounting_is_atomic_and_counts_each_step_once(session_store) -> None:

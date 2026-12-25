@@ -67,19 +67,45 @@ SessionParticipantKind = Literal["user", "agent"]
 
 
 @dataclass(frozen=True, slots=True)
+class SessionAgentMemberConfig:
+    """Creation-time settings for one ordered agent membership."""
+
+    agent_id: str
+    display_name: str
+    role_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.agent_id, str) or not self.agent_id:
+            raise ValueError("agent membership requires an agent ID")
+        if not isinstance(self.display_name, str):
+            raise ValueError("agent membership display name must be text")
+        name = self.display_name.strip()
+        if not name or len(name) > 64:
+            raise ValueError("agent membership display name must contain 1 to 64 characters")
+        object.__setattr__(self, "display_name", name)
+        if not isinstance(self.role_ids, tuple) or any(
+            not isinstance(role_id, str) or not role_id for role_id in self.role_ids
+        ):
+            raise ValueError("agent membership role IDs must be nonempty strings")
+        if len(set(self.role_ids)) != len(self.role_ids):
+            raise ValueError("agent membership role IDs must be distinct")
+
+
+@dataclass(frozen=True, slots=True)
 class SessionParticipant:
     """One fixed membership of a chat.
 
     Membership ids are opaque, unique within the session and confer no
-    authority. Exactly one user and one agent membership belong to each
-    session: the agent membership references the stored agent and owns the
-    chat-specific role selection, while the user membership is the local human.
+    authority. Exactly one user and one to four agent memberships belong to
+    each session. Each agent membership references a stored agent and owns an
+    independent chat-specific role selection.
     """
 
     id: str
     kind: SessionParticipantKind
     agent_id: str | None = None
     role_ids: tuple[str, ...] = ()
+    display_name: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
@@ -95,8 +121,19 @@ class SessionParticipant:
         if self.kind == "agent":
             if not isinstance(self.agent_id, str) or not self.agent_id:
                 raise ValueError("the agent participant references an agent")
+            if self.display_name is not None:
+                if not isinstance(self.display_name, str):
+                    raise ValueError("agent participant display name must be a string")
+                normalized = self.display_name.strip()
+                if not normalized or len(normalized) > 64:
+                    raise ValueError(
+                        "agent participant display name must contain 1 to 64 characters"
+                    )
+                object.__setattr__(self, "display_name", normalized)
         elif self.agent_id is not None or self.role_ids:
             raise ValueError("the user participant has no agent or role references")
+        elif self.display_name is not None:
+            raise ValueError("the user participant has no display name")
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,6 +395,22 @@ class SystemMessage(_MessageText):
 
 
 Message = UserMessage | AssistantMessage | ToolMessage | SystemMessage
+
+
+@dataclass(frozen=True, slots=True)
+class DeferredSystemInput:
+    """Durable system-originated input waiting for an idle session."""
+
+    delivery_id: str
+    session_id: str
+    content: str
+    author: Author
+    received_at: str
+
+    def __post_init__(self) -> None:
+        if not self.delivery_id or not self.session_id or not self.content:
+            raise ValueError("deferred system input requires identity, session and content")
+        _validate_author(self.author)
 
 
 @dataclass(frozen=True, slots=True)
@@ -955,6 +1008,10 @@ class Session:
     assignment: DelegatedAssignment | None = None
     role_ids: tuple[str, ...] = ()
     participants: tuple[SessionParticipant, ...] = ()
+    selected_participant_ids: tuple[str, ...] = ()
+    pending_turns: tuple[Turn, ...] = ()
+    cancelled_turns: tuple[Turn, ...] = ()
+    turn_inputs: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.role_ids, tuple) or any(
@@ -967,15 +1024,46 @@ class Session:
             not isinstance(participant, SessionParticipant) for participant in self.participants
         ):
             raise ValueError("session participants must be SessionParticipant records")
+        if not isinstance(self.selected_participant_ids, tuple) or any(
+            not isinstance(participant_id, str) or not participant_id
+            for participant_id in self.selected_participant_ids
+        ):
+            raise ValueError("selected participant IDs must be nonempty strings")
+        if len(set(self.selected_participant_ids)) != len(self.selected_participant_ids):
+            raise ValueError("selected participant IDs must be distinct")
         if not self.participants:
             return
-        if sorted(participant.kind for participant in self.participants) != ["agent", "user"]:
-            raise ValueError("a session has exactly one user and one agent participant")
-        if len({participant.id for participant in self.participants}) != len(self.participants):
-            raise ValueError("session participant IDs must be distinct")
-        agent = next(
+        user_count = sum(participant.kind == "user" for participant in self.participants)
+        agents = tuple(
             participant for participant in self.participants if participant.kind == "agent"
         )
+        if user_count != 1 or not 1 <= len(agents) <= 4:
+            raise ValueError("a session has exactly one user and one to four agent participants")
+        if self.participants[0].kind != "user":
+            raise ValueError("the user participant precedes ordered agent memberships")
+        if len({participant.id for participant in self.participants}) != len(self.participants):
+            raise ValueError("session participant IDs must be distinct")
+        agent_ids = tuple(participant.id for participant in agents)
+        if not self.selected_participant_ids:
+            object.__setattr__(self, "selected_participant_ids", agent_ids)
+        if self.selected_participant_ids and any(
+            participant_id not in agent_ids for participant_id in self.selected_participant_ids
+        ):
+            raise ValueError("selected recipients must be agent memberships in the session")
+        if self.selected_participant_ids and self.selected_participant_ids != tuple(
+            participant_id
+            for participant_id in agent_ids
+            if participant_id in self.selected_participant_ids
+        ):
+            raise ValueError("selected recipients must follow membership order")
+        if len(agents) > 1:
+            names = [participant.display_name for participant in agents]
+            if any(name is None for name in names):
+                raise ValueError("group agent participants require display names")
+            normalized_names = [name.casefold() for name in names if name is not None]
+            if len(set(normalized_names)) != len(normalized_names):
+                raise ValueError("group agent participant display names must be distinct")
+        agent = agents[0]
         if self.agent_id is not None and agent.agent_id != self.agent_id:
             raise ValueError("the agent participant references the session agent")
         if self.role_ids and self.role_ids != agent.role_ids:
@@ -997,6 +1085,13 @@ class Session:
             None,
         )
 
+    @property
+    def agent_participants(self) -> tuple[SessionParticipant, ...]:
+        """Agent memberships in their fixed execution order."""
+        return tuple(
+            participant for participant in self.participants if participant.kind == "agent"
+        )
+
     def require_participant(self, participant_id: str) -> SessionParticipant:
         for participant in self.participants:
             if participant.id == participant_id:
@@ -1008,6 +1103,13 @@ class Session:
         """Role selection owned by the agent membership, falling back to legacy input."""
         agent = self.agent_participant
         return agent.role_ids if agent is not None else self.role_ids
+
+    def role_ids_for_participant(self, participant_id: str) -> tuple[str, ...]:
+        """Return only the role grants owned by one agent membership."""
+        participant = self.require_participant(participant_id)
+        if participant.kind != "agent":
+            raise ValueError("session roles belong to an agent participant")
+        return participant.role_ids
 
 
 class MemoryMode(StrEnum):
@@ -1346,6 +1448,8 @@ class Turn:
     finished_at: str | None = None
     source: Author | None = None
     execution: TurnExecution | None = None
+    participant_id: str | None = None
+    max_steps_override: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1361,3 +1465,4 @@ class BackendErrorHistoryEntry:
     error_kind: str | None
     stored_detail: str | None
     source: Author | None
+    participant_id: str | None = None

@@ -43,6 +43,7 @@
         "turn_not_found",
         "backend_not_found",
         "session_busy",
+        "answers_pending",
         "session_conflict",
         "session_branch_stale",
         "session_branch_operation_conflict",

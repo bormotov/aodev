@@ -82,6 +82,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "session-commands",
         "session-branching",
         "subagent-delegation",
+        "multi-agent-chats",
     }
     for cap in body["capabilities"]:
         assert cap in known, f"unknown capability {cap!r}"

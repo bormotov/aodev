@@ -28,12 +28,14 @@ from aodev_core.domain import (
     AssistantMessage,
     Author,
     BackendErrorHistoryEntry,
+    DeferredSystemInput,
     MemorySaveActivity,
     Message,
     Page,
     ParticipantState,
     Project,
     Session,
+    SessionAgentMemberConfig,
     SessionCompaction,
     SessionParticipant,
     SessionSummary,
@@ -117,6 +119,8 @@ class _Record:
     completed_steps: frozenset[tuple[str, str, int]] = frozenset()
     panel: SessionPanel = SessionPanel()
     participants: tuple[SessionParticipant, ...] = ()
+    selected_participant_ids: tuple[str, ...] = ()
+    pending_turn_ids: tuple[str, ...] = ()
 
     @property
     def role_ids(self) -> tuple[str, ...]:
@@ -170,6 +174,7 @@ class InMemorySessionStore:
         self._projects: dict[str, Project] = {}
         self._inline_successors: dict[str, str] = {}
         self._sessions: dict[str, _Record] = {}
+        self._system_inputs: dict[tuple[str, str], tuple[DeferredSystemInput, str | None]] = {}
         self._turns: dict[str, Turn] = {}
         self._backend_error_placements: dict[str, tuple[int, str | None]] = {}
         self._command_events: dict[str, list[CommandEvent]] = {}
@@ -830,6 +835,45 @@ class InMemorySessionStore:
             self._require_project(project_id).require_workspace(workspace_id)
         return self._insert_session(agent_id, title, project_id, selected_role_ids)
 
+    async def create_group_for_agents(
+        self,
+        agent_participants: Sequence[SessionAgentMemberConfig],
+        title: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+    ) -> Session:
+        self._ensure_open()
+        members = tuple(agent_participants)
+        if not 1 <= len(members) <= 4:
+            raise ValueError("a group requires one to four agent participants")
+        names = tuple(member.display_name.casefold() for member in members)
+        if len(set(names)) != len(names):
+            raise ValueError("agent participant display names must be distinct")
+        if project_id is not None:
+            self._require_project(project_id).require_workspace(workspace_id)
+        for member in members:
+            agent = self._require_agent(member.agent_id)
+            if not agent.is_eligible_in_workspace(workspace_id):
+                raise AgentNotFound(member.agent_id)
+            if agent.archived:
+                raise AgentArchived(member.agent_id)
+            self._validated_role_ids(member.role_ids)
+        return self._insert_session(members[0].agent_id, title, project_id, members=members)
+
+    async def resolve_agent_for_participant(
+        self, session_id: str, participant_id: str
+    ) -> AgentConfig:
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        participant = next(
+            (item for item in record.participants if item.id == participant_id), None
+        )
+        if participant is None or participant.kind != "agent":
+            raise ParticipantReferenceError(participant_id, session_id)
+        return self._resolved_agent(participant.agent_id)
+
     def _validated_role_ids(self, role_ids: Sequence[str]) -> tuple[str, ...]:
         """Deduplicate in first occurrence order and require every role to be active."""
         selected = tuple(dict.fromkeys(role_ids))
@@ -844,15 +888,29 @@ class InMemorySessionStore:
         title: str | None,
         project_id: str | None,
         role_ids: tuple[str, ...] = (),
+        *,
+        members: Sequence[SessionAgentMemberConfig] | None = None,
     ) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now()
-        participants = (
-            SessionParticipant(id=self._ids.new_id(), kind="user"),
-            SessionParticipant(
-                id=self._ids.new_id(), kind="agent", agent_id=agent_id, role_ids=role_ids
-            ),
-        )
+        if members is None:
+            agent_members = (
+                SessionParticipant(
+                    id=self._ids.new_id(), kind="agent", agent_id=agent_id, role_ids=role_ids
+                ),
+            )
+        else:
+            agent_members = tuple(
+                SessionParticipant(
+                    id=self._ids.new_id(),
+                    kind="agent",
+                    agent_id=member.agent_id,
+                    role_ids=member.role_ids,
+                    display_name=member.display_name,
+                )
+                for member in members
+            )
+        participants = (SessionParticipant(id=self._ids.new_id(), kind="user"), *agent_members)
         record = _Record(
             id=session_id,
             agent_id=agent_id,
@@ -862,6 +920,7 @@ class InMemorySessionStore:
             updated_at=now,
             project_id=project_id,
             participants=participants,
+            selected_participant_ids=tuple(member.id for member in agent_members),
         )
         self._sessions[session_id] = record
         return Session(
@@ -874,6 +933,8 @@ class InMemorySessionStore:
             created_at=now.isoformat(),
             updated_at=now.isoformat(),
             participants=participants,
+            selected_participant_ids=record.selected_participant_ids
+            or tuple(member.id for member in record.participants if member.kind == "agent"),
         )
 
     async def get_participant_state(self, session_id: str, participant_id: str) -> ParticipantState:
@@ -884,6 +945,33 @@ class InMemorySessionStore:
         if participant_id not in record.participant_ids():
             raise ParticipantReferenceError(participant_id, session_id)
         return record.participant_state.get(participant_id, ParticipantState())
+
+    async def enqueue_system_input(self, item: DeferredSystemInput) -> bool:
+        if item.session_id not in self._sessions:
+            raise SessionNotFound(item.session_id)
+        key = (item.session_id, item.delivery_id)
+        if key in self._system_inputs:
+            return False
+        self._system_inputs[key] = (item, None)
+        return True
+
+    async def pending_system_inputs(self, session_id: str) -> tuple[DeferredSystemInput, ...]:
+        if session_id not in self._sessions:
+            raise SessionNotFound(session_id)
+        return tuple(
+            item
+            for (owner, _), (item, delivered_at) in self._system_inputs.items()
+            if owner == session_id and delivered_at is None
+        )
+
+    async def mark_system_input_delivered(
+        self, session_id: str, delivery_id: str, delivered_at: str
+    ) -> bool:
+        for key, (item, current) in self._system_inputs.items():
+            if key[0] == session_id and item.delivery_id == delivery_id and current is None:
+                self._system_inputs[key] = (item, delivered_at)
+                return True
+        return False
 
     async def get(self, session_id: str) -> Session:
         record = self._sessions.get(session_id)
@@ -901,6 +989,25 @@ class InMemorySessionStore:
             compaction=record.compaction,
             panel=record.panel,
             participants=record.participants,
+            selected_participant_ids=record.selected_participant_ids
+            or tuple(member.id for member in record.participants if member.kind == "agent"),
+            pending_turns=tuple(
+                self._turns[turn_id]
+                for turn_id in record.pending_turn_ids
+                if turn_id in self._turns and self._turns[turn_id].status == "pending"
+            ),
+            cancelled_turns=tuple(
+                self._turns[turn_id]
+                for turn_id in record.pending_turn_ids
+                if turn_id in self._turns
+                and self._turns[turn_id].status == "cancelled"
+                and self._turns[turn_id].started_at is None
+            ),
+            turn_inputs=tuple(
+                (turn.id, turn.input_message_id)
+                for turn in self._turns.values()
+                if turn.session_id == record.id and turn.input_message_id is not None
+            ),
         )
 
     @staticmethod
@@ -1363,7 +1470,10 @@ class InMemorySessionStore:
         record = self._sessions.get(turn.session_id)
         if record is None:
             raise SessionNotFound(turn.session_id)
-        if record.agent_participant_id != captured.participant_id:
+        if turn.max_steps_override is not None and turn.max_steps_override < 1:
+            raise ValueError("turn max steps override must be positive")
+        expected_participant_id = turn.participant_id or record.agent_participant_id
+        if expected_participant_id != captured.participant_id:
             raise ParticipantReferenceError(captured.participant_id, turn.session_id)
         execution = (
             turn.execution.complete_from(captured) if turn.execution is not None else captured
@@ -1376,9 +1486,8 @@ class InMemorySessionStore:
         record = self._sessions.get(turn.session_id)
         if record is None:
             raise SessionNotFound(turn.session_id)
-        if (
-            turn.execution is not None
-            and turn.execution.participant_id != record.agent_participant_id
+        if turn.execution is not None and turn.execution.participant_id != (
+            turn.participant_id or record.agent_participant_id
         ):
             raise ParticipantReferenceError(turn.execution.participant_id, turn.session_id)
         if turn.id in self._turns:
@@ -1419,6 +1528,79 @@ class InMemorySessionStore:
             record, messages=(*record.messages, stored), updated_at=now
         )
         self._turns[turn.id] = turn
+
+    async def admit_group_turn(
+        self,
+        turn: Turn,
+        message: UserMessage,
+        *,
+        expected_count: int,
+        recipient_ids: Sequence[str],
+        queued_turns: Sequence[Turn],
+    ) -> None:
+        """Commit one group input, its active turn and ordered waiting turns."""
+        self._validate_turn_admission(turn)
+        record = self._sessions.get(turn.session_id)
+        if record is None:
+            raise SessionNotFound(turn.session_id)
+        members = tuple(p for p in record.participants if p.kind == "agent")
+        ordered_ids = tuple(p.id for p in members)
+        selected = tuple(recipient_ids)
+        if (
+            not selected
+            or len(set(selected)) != len(selected)
+            or any(recipient not in ordered_ids for recipient in selected)
+        ):
+            raise ValueError("recipients must be a nonempty set of session agent participants")
+        if selected != tuple(
+            participant_id for participant_id in ordered_ids if participant_id in selected
+        ):
+            raise ValueError("recipients must follow session membership order")
+        if turn.participant_id != selected[0]:
+            raise ParticipantReferenceError(turn.participant_id or "", turn.session_id)
+        if turn.execution is not None and turn.execution.participant_id != selected[0]:
+            raise ParticipantReferenceError(turn.execution.participant_id, turn.session_id)
+        if len(record.messages) != expected_count:
+            raise SessionConflict(turn.session_id, expected_count, len(record.messages))
+        if any(
+            (existing := self._turns.get(turn_id)) is not None
+            and existing.status in {"running", "pending"}
+            for turn_id in record.pending_turn_ids
+        ):
+            raise SessionConflict(turn.session_id, expected_count, len(record.messages))
+        if message.id != turn.input_message_id:
+            raise ValueError("the first turn must link to the admitted input")
+        self._require_known_participant(record, message)
+        if len(queued_turns) != len(selected) - 1:
+            raise ValueError("one waiting turn is required for each remaining recipient")
+        all_turns = (turn, *queued_turns)
+        if len({item.id for item in all_turns}) != len(all_turns) or any(
+            item.id in self._turns for item in all_turns
+        ):
+            raise SessionConflict(turn.session_id, 1, 1)
+        for participant_id, queued in zip(selected[1:], queued_turns, strict=True):
+            if (
+                queued.session_id != turn.session_id
+                or queued.status != "pending"
+                or queued.input_message_id != message.id
+                or queued.participant_id != participant_id
+                or queued.started_at is not None
+                or queued.execution is not None
+            ):
+                raise ValueError("waiting turns must be pending and have no execution snapshot")
+        now = self._clock.now()
+        stored = stored_message(bind_turn_input(turn, message), now.isoformat())
+        if turn.status != "running":
+            raise ValueError("the first group turn must be running")
+        self._sessions[turn.session_id] = replace(
+            record,
+            messages=(*record.messages, stored),
+            updated_at=now,
+            selected_participant_ids=selected,
+            pending_turn_ids=tuple(item.id for item in all_turns),
+        )
+        self._turns[turn.id] = turn
+        self._turns.update((item.id, item) for item in queued_turns)
 
     async def finish_turn(
         self,
@@ -1472,6 +1654,197 @@ class InMemorySessionStore:
         )
         await self.close_tool_approval_requests(turn_id, request_status, finished_at)
         return True
+
+    async def stop_group_message(
+        self,
+        session_id: str,
+        message_id: str,
+        active_turn_id: str,
+        *,
+        partial_message: AssistantMessage | None,
+        finished_at: str,
+    ) -> bool:
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        active = self._turns.get(active_turn_id)
+        queue = tuple(
+            self._turns[turn_id]
+            for turn_id in record.pending_turn_ids
+            if turn_id in self._turns and self._turns[turn_id].input_message_id == message_id
+        )
+        if (
+            active is None
+            or active.session_id != session_id
+            or active.input_message_id != message_id
+        ):
+            return False
+        if active.status != "running" or active not in queue:
+            return False
+        if partial_message is not None:
+            if (
+                partial_message.turn_id != active_turn_id
+                or partial_message.participant_id != active.participant_id
+                or partial_message.tool_calls
+                or any(not isinstance(part, TextPart) for part in partial_message.content)
+                or not any(
+                    part.text.strip()
+                    for part in partial_message.content
+                    if isinstance(part, TextPart)
+                )
+            ):
+                raise ValueError(
+                    "a cancelled partial answer must contain visible text for the active turn"
+                )
+            if any(item.id == partial_message.id for item in record.messages):
+                return False
+        now = self._clock.now()
+        messages = record.messages
+        if partial_message is not None:
+            messages = (*messages, stored_message(partial_message, now.isoformat()))
+        self._sessions[session_id] = replace(record, messages=messages, updated_at=now)
+        self._turns[active_turn_id] = replace(
+            active, status="cancelled", reason="stopped", finished_at=finished_at, source=None
+        )
+        for queued in queue:
+            if queued.id != active_turn_id and queued.status == "pending":
+                self._turns[queued.id] = replace(
+                    queued,
+                    status="cancelled",
+                    reason="stopped_before_dispatch",
+                    finished_at=finished_at,
+                )
+        checkpoint = self._user_input.pop(active_turn_id, None)
+        if checkpoint is not None:
+            self._user_input_resolutions.setdefault(
+                (checkpoint.session_id, checkpoint.request_id),
+                UserInputResolutionRecord(
+                    session_id=checkpoint.session_id,
+                    request_id=checkpoint.request_id,
+                    turn_id=checkpoint.turn_id,
+                    actor=checkpoint.actor,
+                    outcome=UserInputOutcome.cancelled,
+                    created_at=now.isoformat(),
+                ),
+            )
+        await self.close_tool_approval_requests(
+            active_turn_id, ToolApprovalRequestStatus.cancelled, finished_at
+        )
+        return True
+
+    async def handoff_group_turn(
+        self,
+        turn_id: str,
+        *,
+        status: str,
+        finished_at: str,
+        next_started_at: str,
+        reason: str | None = None,
+        error_kind: str | None = None,
+        detail: str | None = None,
+        source: Author | None = None,
+    ) -> Turn | None:
+        if status not in {"finished", "failed", "cancelled"}:
+            raise ValueError("group handoff requires a terminal status")
+        turn = self._turns.get(turn_id)
+        if turn is None or turn.status != "running" or turn.input_message_id is None:
+            return None
+        record = self._sessions.get(turn.session_id)
+        if record is None:
+            raise SessionNotFound(turn.session_id)
+        current = replace(
+            turn,
+            status=status,
+            reason=reason,
+            error_kind=error_kind,
+            detail=detail,
+            finished_at=finished_at,
+            source=source if status == "failed" else None,
+        )
+        self._turns[turn_id] = current
+        if status == "failed" and reason == "backend_error":
+            self._session_event_sequence += 1
+            self._backend_error_placements[turn_id] = (
+                self._session_event_sequence,
+                turn.input_message_id,
+            )
+        candidates = [
+            self._turns[item]
+            for item in record.pending_turn_ids
+            if item in self._turns
+            and self._turns[item].input_message_id == turn.input_message_id
+            and self._turns[item].status == "pending"
+        ]
+        started = None
+        if candidates:
+            next_turn = candidates[0]
+            started = replace(next_turn, status="running", started_at=next_started_at)
+            self._turns[next_turn.id] = started
+        if status in {"failed", "cancelled"}:
+            await self.close_tool_approval_requests(
+                turn_id,
+                ToolApprovalRequestStatus.cancelled
+                if status == "cancelled"
+                else ToolApprovalRequestStatus.failed,
+                finished_at,
+            )
+            if turn_id in self._user_input:
+                await self.cancel_user_input(turn_id, finished_at=finished_at, reason=reason)
+        return started
+
+    async def reconcile_group_turns(
+        self, *, reason: str, detail: str, finished_at: str, source: Author
+    ) -> int:
+        recovered = 0
+        for record in tuple(self._sessions.values()):
+            if len(tuple(p for p in record.participants if p.kind == "agent")) < 2:
+                continue
+            queued = tuple(
+                self._turns[turn_id]
+                for turn_id in record.pending_turn_ids
+                if turn_id in self._turns
+            )
+            message_ids = {turn.input_message_id for turn in queued if turn.input_message_id}
+            for message_id in message_ids:
+                message_turns = tuple(
+                    turn for turn in queued if turn.input_message_id == message_id
+                )
+                active = next((turn for turn in message_turns if turn.status == "running"), None)
+                if active is not None:
+                    self._turns[active.id] = replace(
+                        active,
+                        status="failed",
+                        reason=reason,
+                        detail=detail,
+                        finished_at=finished_at,
+                        source=source,
+                    )
+                    recovered += 1
+                    checkpoint = self._user_input.pop(active.id, None)
+                    if checkpoint is not None:
+                        self._user_input_resolutions.setdefault(
+                            (checkpoint.session_id, checkpoint.request_id),
+                            UserInputResolutionRecord(
+                                session_id=checkpoint.session_id,
+                                request_id=checkpoint.request_id,
+                                turn_id=checkpoint.turn_id,
+                                actor=checkpoint.actor,
+                                outcome=UserInputOutcome.cancelled,
+                                created_at=finished_at,
+                            ),
+                        )
+                    await self.close_tool_approval_requests(
+                        active.id, ToolApprovalRequestStatus.expired, finished_at
+                    )
+                for pending in message_turns:
+                    if pending.status == "pending":
+                        self._turns[pending.id] = replace(
+                            pending,
+                            status="cancelled",
+                            reason="server_restarted",
+                            finished_at=finished_at,
+                        )
+        return recovered
 
     async def get_turn(self, turn_id: str) -> Turn | None:
         return self._turns.get(turn_id)
@@ -1731,7 +2104,12 @@ class InMemorySessionStore:
             author=producer,
             # The linked result belongs to the agent that asked; the human
             # answer stays an actor record, not the result producer.
-            participant_id=record.agent_participant_id,
+            participant_id=(
+                self._turns.get(checkpoint.turn_id).participant_id
+                if self._turns.get(checkpoint.turn_id) is not None
+                and self._turns[checkpoint.turn_id].participant_id is not None
+                else record.agent_participant_id
+            ),
             turn_id=checkpoint.turn_id,
         )
         self._sessions[checkpoint.session_id] = replace(
@@ -2133,8 +2511,12 @@ class InMemorySessionStore:
     async def close_tool_approval_requests(
         self, turn_id: str, status: ToolApprovalRequestStatus, updated_at: str
     ) -> int:
-        if status not in (ToolApprovalRequestStatus.cancelled, ToolApprovalRequestStatus.failed):
-            raise ValueError("turn close status must be cancelled or failed")
+        if status not in (
+            ToolApprovalRequestStatus.cancelled,
+            ToolApprovalRequestStatus.failed,
+            ToolApprovalRequestStatus.expired,
+        ):
+            raise ValueError("turn close status must be terminal")
         closed = 0
         for request_id, request in tuple(self._tool_approval_requests.items()):
             if request.turn_id == turn_id and request.status is ToolApprovalRequestStatus.pending:

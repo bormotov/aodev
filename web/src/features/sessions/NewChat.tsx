@@ -13,6 +13,13 @@ import type { ConnectionInfo } from "../connection/Connection";
 import { projectWorkspaceId, useProjects } from "../projects/useProjects";
 
 export const LAST_AGENT_KEY = "aodev.agent";
+type GroupMemberDraft = {
+  key: string;
+  agentId: string;
+  displayName: string;
+  displayNameEdited: boolean;
+  roleIds: string[];
+};
 export function readLastAgent(baseUrl: string): string {
   try {
     return window.localStorage.getItem(`${LAST_AGENT_KEY}:${baseUrl}`) || "";
@@ -65,6 +72,9 @@ export function NewChat({
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const [extraRoleIds, setExtraRoleIds] = useState<string[]>([]);
+  const [groupMembers, setGroupMembers] = useState<GroupMemberDraft[]>([]);
+  const multiAgentSupported =
+    connection.capabilities.includes("multi-agent-chats");
   const sessionRolesSupported =
     connection.capabilities.includes("session-roles");
   const projectId =
@@ -188,6 +198,22 @@ export function NewChat({
     );
   }, [inheritedRoleId]);
   const selectedAgentEligible = active.some((agent) => agent.id === agentId);
+  const normalizedNames = groupMembers.map((member) =>
+    member.displayName.trim().toLocaleLowerCase(),
+  );
+  const groupValid =
+    groupMembers.length >= 2 &&
+    groupMembers.length <= 4 &&
+    groupMembers.every(
+      (member) =>
+        active.some((agent) => agent.id === member.agentId) &&
+        member.displayName.trim().length > 0 &&
+        member.displayName.trim().length <= 64 &&
+        member.roleIds.every((id) =>
+          roleItems.some((role) => role.id === id && !role.archived),
+        ),
+    ) &&
+    new Set(normalizedNames).size === normalizedNames.length;
   useEffect(() => {
     if (agents.hasNextPage && !agents.isFetchingNextPage && !agents.isError)
       void agents.fetchNextPage();
@@ -229,11 +255,28 @@ export function NewChat({
     mutationFn: async () => {
       const result = await api.POST("/sessions", {
         body: {
-          agent_id: agentId,
-          ...(projectsSupported && projectId ? { project_id: projectId } : {}),
-          ...(sessionRolesSupported && extraRoleIds.length
-            ? { session_role_ids: extraRoleIds }
-            : {}),
+          ...(groupMembers.length
+            ? {
+                agent_participants: groupMembers.map((member) => ({
+                  agent_id: member.agentId,
+                  display_name: member.displayName.trim(),
+                  ...(member.roleIds.length
+                    ? { session_role_ids: member.roleIds }
+                    : {}),
+                })),
+                ...(projectsSupported && projectId
+                  ? { project_id: projectId }
+                  : {}),
+              }
+            : {
+                agent_id: agentId,
+                ...(projectsSupported && projectId
+                  ? { project_id: projectId }
+                  : {}),
+                ...(sessionRolesSupported && extraRoleIds.length
+                  ? { session_role_ids: extraRoleIds }
+                  : {}),
+              }),
         },
       });
       if (!result.data)
@@ -306,22 +349,177 @@ export function NewChat({
           create.mutate();
         }}
       >
-        <label>
-          {ui.agent}
-          <select
-            value={agentId}
-            onChange={(event) => setAgentId(event.target.value)}
-            disabled={agents.isPending || agents.isError || active.length === 0}
-            required
-          >
-            <option value="">{ui.selectAgent}</option>
-            {orderCatalog(active).map((agent) => (
-              <option key={agent.id} value={agent.id}>
-                {agent.name}
-              </option>
+        {multiAgentSupported && groupMembers.length > 0 ? (
+          <fieldset>
+            <legend>Chat participants</legend>
+            {groupMembers.map((member, index) => (
+              <fieldset key={member.key}>
+                <legend>Participant {index + 1}</legend>
+                <label>
+                  Agent
+                  <select
+                    value={member.agentId}
+                    onChange={(event) => {
+                      const nextAgentId = event.target.value;
+                      const nextAgentName =
+                        active.find((agent) => agent.id === nextAgentId)
+                          ?.name ?? "";
+                      setGroupMembers((previous) =>
+                        previous.map((item, itemIndex) =>
+                          itemIndex === index
+                            ? {
+                                ...item,
+                                agentId: nextAgentId,
+                                ...(item.displayNameEdited
+                                  ? {}
+                                  : { displayName: nextAgentName }),
+                              }
+                            : item,
+                        ),
+                      );
+                    }}
+                    required
+                  >
+                    <option value="">{ui.selectAgent}</option>
+                    {orderCatalog(active).map((agent) => (
+                      <option key={agent.id} value={agent.id}>
+                        {agent.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Display name
+                  <input
+                    value={member.displayName}
+                    maxLength={64}
+                    onChange={(event) =>
+                      setGroupMembers((previous) =>
+                        previous.map((item, itemIndex) =>
+                          itemIndex === index
+                            ? {
+                                ...item,
+                                displayName: event.target.value,
+                                displayNameEdited: true,
+                              }
+                            : item,
+                        ),
+                      )
+                    }
+                    required
+                  />
+                </label>
+                {sessionRolesSupported &&
+                  roleItems
+                    .filter((role) => !role.archived)
+                    .map((role) => (
+                      <label key={role.id}>
+                        <input
+                          type="checkbox"
+                          checked={member.roleIds.includes(role.id)}
+                          onChange={(event) =>
+                            setGroupMembers((previous) =>
+                              previous.map((item, itemIndex) =>
+                                itemIndex !== index
+                                  ? item
+                                  : {
+                                      ...item,
+                                      roleIds: event.target.checked
+                                        ? [...item.roleIds, role.id]
+                                        : item.roleIds.filter(
+                                            (id) => id !== role.id,
+                                          ),
+                                    },
+                              ),
+                            )
+                          }
+                        />
+                        {role.name}
+                      </label>
+                    ))}
+                {groupMembers.length > 2 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGroupMembers((previous) =>
+                        previous.filter((_, i) => i !== index),
+                      )
+                    }
+                  >
+                    Remove participant
+                  </button>
+                )}
+              </fieldset>
             ))}
-          </select>
-        </label>
+            {groupMembers.length < 4 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setGroupMembers((previous) => [
+                    ...previous,
+                    {
+                      key: crypto.randomUUID(),
+                      agentId: "",
+                      displayName: "",
+                      displayNameEdited: false,
+                      roleIds: [],
+                    },
+                  ])
+                }
+              >
+                Add participant
+              </button>
+            )}
+            <button type="button" onClick={() => setGroupMembers([])}>
+              Use one agent
+            </button>
+          </fieldset>
+        ) : (
+          <label>
+            {ui.agent}
+            <select
+              value={agentId}
+              onChange={(event) => setAgentId(event.target.value)}
+              disabled={
+                agents.isPending || agents.isError || active.length === 0
+              }
+              required
+            >
+              <option value="">{ui.selectAgent}</option>
+              {orderCatalog(active).map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {multiAgentSupported && groupMembers.length === 0 && (
+          <button
+            type="button"
+            disabled={!selectedAgentEligible}
+            onClick={() =>
+              setGroupMembers([
+                {
+                  key: crypto.randomUUID(),
+                  agentId,
+                  displayName: selectedAgent?.name ?? "Agent 1",
+                  displayNameEdited: false,
+                  roleIds: [...extraRoleIds],
+                },
+                {
+                  key: crypto.randomUUID(),
+                  agentId: "",
+                  displayName: "",
+                  displayNameEdited: false,
+                  roleIds: [],
+                },
+              ])
+            }
+          >
+            Add another agent
+          </button>
+        )}
         {projectsSupported && (
           <label>
             {ui.project}
@@ -367,7 +565,7 @@ export function NewChat({
               : ui.loadMoreProjects}
           </button>
         )}
-        {sessionRolesSupported && (
+        {sessionRolesSupported && groupMembers.length === 0 && (
           <fieldset>
             <legend>{ui.sessionRoles}</legend>
             <p>
@@ -416,7 +614,7 @@ export function NewChat({
         <button
           type="submit"
           disabled={
-            !agentId ||
+            (groupMembers.length ? !groupValid : !agentId) ||
             create.isPending ||
             agents.isPending ||
             agents.isError ||

@@ -38,6 +38,15 @@
   Agents uses the same list-and-detail catalog as System Backends and Integrations: `#/agents` lists
   eligible agents, `#/agents/<id>` selects one, and the panes keep an independent width preference,
   local filtering over loaded pages and the existing create, edit and archive flows.
+- When the server advertises `multi-agent-chats`, New chat can create an ordered group of up to four
+  named agent participants. In a group conversation, Responders selects who answers the next message;
+  each answer is attributed by participant name. Stop ends the active participant, while Stop all
+  cancels the shared message and queued answers. A reconnect reloads transcript, queue and approval
+  state from the session API, and a cancelled partial answer remains visible once in history. While
+  any group answer is running or waiting, keep the draft editable and disable Send and Enter; approval
+  and stop actions remain available. After a server restart, clear the interrupted group queue and
+  stale waits from the refreshed session state so the preserved draft can be sent again. Existing
+  single-agent chats keep their ordinary durable wait recovery.
 - When the server advertises `skills`, the sidebar exposes Skills at `#/skills`. Direct navigation
   without that capability shows an unavailable state inside the authenticated shell and makes no
   Skill requests; session-resolved Skills already supplied by the server remain viewable independently of this capability.

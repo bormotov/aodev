@@ -1,3 +1,4 @@
+import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
@@ -123,6 +124,7 @@ function safeBackendFailure(turn: Turn): BackendFailure | undefined {
       "The inference backend could not complete the request.",
     finished_at: turn.finished_at ?? null,
     after_message_id: turn.user_message_id ?? null,
+    ...(turn.participant_id ? { participant_id: turn.participant_id } : {}),
     ...(turn.error_kind ? { error_kind: turn.error_kind } : {}),
     ...(turn.source ? { source: turn.source } : {}),
   };
@@ -131,13 +133,17 @@ function safeBackendFailure(turn: Turn): BackendFailure | undefined {
 function BackendErrorRow({
   failure,
   unknownPosition = false,
+  participantLabel,
 }: {
   failure: BackendFailure;
   unknownPosition?: boolean;
+  participantLabel?: string;
 }) {
   return (
     <p className="backend-error-row" role="alert">
-      <strong>{ui.backendError}:</strong> {failure.detail}
+      <strong>{ui.backendError}:</strong>{" "}
+      {participantLabel ? `${participantLabel}: ` : ""}
+      {failure.detail}
       {unknownPosition && (
         <span className="backend-error-position">
           {` ${ui.backendErrorPositionUnknown}`}
@@ -437,6 +443,9 @@ export function TranscriptMessage({
     >
       {message.role === "assistant" && showAuthorHeading && (
         <TranscriptAuthorHeading author={author} label={authorLabel} />
+      )}
+      {generation?.finish_reason === "cancelled" && (
+        <p className="transcript-cancelled">{ui.cancelled}</p>
       )}
       {template ? (
         <TemplateCommandContent command={template} text={text} />
@@ -1133,7 +1142,8 @@ export function Chat({
     "subagent-delegation",
   );
   const sendingRef = useRef(false);
-  const composerEnabled = !turnId && !sending;
+  const groupChat = connection.capabilities.includes("multi-agent-chats");
+  const [selectedRecipients, setSelectedRecipients] = useState<string[]>([]);
   const contentRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const dividerRef = useRef<HTMLDivElement>(null);
@@ -1171,6 +1181,7 @@ export function Chat({
   });
   const [announcement, setAnnouncement] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [respondersOpen, setRespondersOpen] = useState(false);
   const detailsCloseRef = useRef<HTMLButtonElement>(null);
   const moreActionsRef = useRef<HTMLButtonElement>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -1181,7 +1192,13 @@ export function Chat({
   const titleEditor = useRef<{ startEditing: () => void } | null>(null);
   const session = useQuery({
     queryKey: ["session", sessionId],
-    refetchInterval: delegationSupported ? 1500 : false,
+    refetchInterval: (query) => {
+      const participants = query.state.data?.session_participants ?? [];
+      const isGroup =
+        groupChat &&
+        participants.filter((item) => item.kind === "agent").length > 1;
+      return delegationSupported || isGroup ? 1500 : false;
+    },
     queryFn: async () => {
       const r = await api.GET("/sessions/{session_id}", {
         params: { path: { session_id: sessionId } },
@@ -1191,6 +1208,36 @@ export function Chat({
     },
   });
   const assignment = session.data?.assignment;
+  const agentMemberships = (session.data?.session_participants ?? []).filter(
+    (participant) => participant.kind === "agent",
+  );
+  const groupSession = groupChat && agentMemberships.length > 1;
+  const composerEnabled =
+    (!turnId || groupSession) && (!sending || groupSession);
+  const membershipIdsKey = JSON.stringify(
+    agentMemberships.map((participant) => participant.id),
+  );
+  useEffect(() => {
+    if (!groupSession) return;
+    const saved = session.data?.recipient_ids;
+    setSelectedRecipients(
+      saved?.length ? [...saved] : (JSON.parse(membershipIdsKey) as string[]),
+    );
+  }, [groupSession, membershipIdsKey, session.data?.recipient_ids]);
+  const activeTurn = useQuery({
+    queryKey: ["turn", sessionId, session.data?.active_turn_id],
+    enabled: groupSession && Boolean(session.data?.active_turn_id),
+    queryFn: async () => {
+      const turnId = session.data?.active_turn_id;
+      if (!turnId) return undefined;
+      const result = await api.GET("/sessions/{session_id}/turns/{turn_id}", {
+        params: { path: { session_id: sessionId, turn_id: turnId } },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+  });
   const previousMessageCount = useRef<number | undefined>(undefined);
   useEffect(() => {
     const count = session.data?.message_count;
@@ -1357,6 +1404,47 @@ export function Chat({
       setTurnId(session.data.active_turn_id);
   }, [session.data?.active_turn_id, turnId]);
   useEffect(() => {
+    if (
+      !groupSession ||
+      !turnId ||
+      !session.data ||
+      session.data.active_turn_id
+    )
+      return;
+    let cancelled = false;
+    void api
+      .GET("/sessions/{session_id}/turns/{turn_id}", {
+        params: { path: { session_id: sessionId, turn_id: turnId } },
+      })
+      .then(async (result) => {
+        if (cancelled || !result.data || result.data.status === "running")
+          return;
+        if (result.data.status === "failed") rememberLiveFailure(result.data);
+        setPending(null);
+        setTurnId("");
+        setDraft(emptyTurn);
+        setError("");
+        setAnnouncement(ui.turnOutcome(result.data.status));
+        await Promise.all([
+          cache.invalidateQueries({ queryKey: ["messages", sessionId] }),
+          cache.invalidateQueries({ queryKey: ["session", sessionId] }),
+          cache.invalidateQueries({ queryKey: ["sessions"] }),
+        ]);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    api,
+    cache,
+    groupSession,
+    rememberLiveFailure,
+    session.data,
+    sessionId,
+    turnId,
+  ]);
+  useEffect(() => {
     if (!turnId) return;
     const controller = new AbortController();
     const path = { session_id: sessionId, turn_id: turnId };
@@ -1480,7 +1568,7 @@ export function Chat({
     onUserInputEvent,
     discoverUserInput,
     discoverToolApprovals,
-    approvalsQuery,
+    approvalsQuery.refetch,
   ]);
   async function removeSession(id: string, confirmation?: string) {
     setError("");
@@ -1599,7 +1687,13 @@ export function Chat({
   }
   async function send(textOverride?: string) {
     const text = textOverride ?? input;
-    if (!text.trim() || turnId || sendingRef.current) return;
+    if (
+      !text.trim() ||
+      turnId ||
+      sendingRef.current ||
+      (groupSession && selectedRecipients.length === 0)
+    )
+      return;
     sendingRef.current = true;
     setSending(true);
     setAnnouncement("");
@@ -1611,6 +1705,13 @@ export function Chat({
       body: {
         text,
         ...(backend && !command ? { overrides: { backend_id: backend } } : {}),
+        ...(groupSession && !command
+          ? {
+              recipient_ids: agentMemberships
+                .map((participant) => participant.id)
+                .filter((id) => selectedRecipients.includes(id)),
+            }
+          : {}),
       },
     };
     try {
@@ -1618,7 +1719,8 @@ export function Chat({
         ? await commandInputApi.POST("/v2/sessions/{session_id}/turns", options)
         : await api.POST("/sessions/{session_id}/turns", options);
       if (r.data) {
-        if (!textOverride) setInput("");
+        if (!textOverride)
+          setInput((current) => (current === text ? "" : current));
         if ("kind" in r.data) {
           if (r.data.kind === "system") {
             sessionCommands.accept(r.data);
@@ -1652,7 +1754,7 @@ export function Chat({
           });
         setTurnId(r.data.id);
       } else if (r.response.status === 409) {
-        if (command && r.error) setProblem(r.error);
+        if ((command || groupSession) && r.error) setProblem(r.error);
         const current = await session.refetch();
         if (current.data?.active_turn_id) {
           setDraft(emptyTurn);
@@ -1684,6 +1786,25 @@ export function Chat({
       } catch {
         setError(ui.stopNetwork);
       }
+    }
+  }
+  async function stopAll() {
+    const messageId = activeTurn.data?.user_message_id ?? pending?.id;
+    if (!messageId) return;
+    try {
+      const result = await api.POST(
+        "/sessions/{session_id}/messages/{message_id}/cancel",
+        { params: { path: { session_id: sessionId, message_id: messageId } } },
+      );
+      if (result.data) {
+        cache.setQueryData(["session", sessionId], result.data);
+        setTurnId("");
+        setPending(null);
+        setDraft(emptyTurn);
+        void messages.refetch();
+      } else if (result.error) setProblem(result.error);
+    } catch {
+      setError(ui.stopNetwork);
     }
   }
   async function stopAssignment() {
@@ -1856,11 +1977,25 @@ export function Chat({
   const agentLabel = sessionData?.agent_id
     ? agentParticipant?.label || sessionData.agent_id
     : "";
+  const participantAgentLabels = new Map(
+    (sessionData?.participants ?? []).map((participant) => [
+      participant.id,
+      participant.label || participant.id,
+    ]),
+  );
   const participantLabelsMap = new Map(
     (sessionData?.participants ?? []).map((participant) => [
       participant.id,
       participant.label || participant.id,
     ]),
+  );
+  const membershipLabelsMap = new Map(
+    (sessionData?.session_participants ?? [])
+      .filter((participant) => participant.kind === "agent")
+      .map((participant) => [
+        participant.id,
+        participant.display_name || participant.id,
+      ]),
   );
   const interactiveRequest = userInput.pendingRequest;
   const waitingForUser =
@@ -2064,11 +2199,33 @@ export function Chat({
           {ui.stopAssignment}
         </Button>
       )}
-      {agentLabel && (
-        <span className="chip agent-chip" title={`${ui.agent}: ${agentLabel}`}>
-          {agentLabel}
-        </span>
-      )}
+      {groupSession
+        ? agentMemberships.map((participant) => {
+            const label =
+              participant.display_name ??
+              participantAgentLabels.get(participant.agent_id ?? "") ??
+              participant.agent_id ??
+              participant.id;
+            const isResponder = selectedRecipients.includes(participant.id);
+            return (
+              <span
+                key={participant.id}
+                className={`chip agent-chip${isResponder ? "" : " agent-chip-disabled"}`}
+                title={`${ui.agent}: ${label}${isResponder ? "" : " (off)"}`}
+              >
+                {label}
+                {!isResponder && <span className="agent-chip-state">off</span>}
+              </span>
+            );
+          })
+        : agentLabel && (
+            <span
+              className="chip agent-chip"
+              title={`${ui.agent}: ${agentLabel}`}
+            >
+              {agentLabel}
+            </span>
+          )}
       {sessionData?.project_id &&
         (project.data ? (
           <>
@@ -2128,6 +2285,16 @@ export function Chat({
             }
           }}
         >
+          {groupSession && (
+            <Menu.Item
+              onSelect={() => {
+                setRespondersOpen(true);
+                void session.refetch();
+              }}
+            >
+              Responders
+            </Menu.Item>
+          )}
           {!assignment && (
             <Menu.Item onSelect={() => titleEditor.current?.startEditing()}>
               {ui.rename}
@@ -2151,6 +2318,85 @@ export function Chat({
           )}
         </Menu.Content>
       </Menu.Root>
+      {respondersOpen && (
+        <Dialog.Root open={respondersOpen} onOpenChange={setRespondersOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="ui-dialog-overlay" />
+            <Dialog.Content className="ui-dialog responders-dialog">
+              <Dialog.Title className="ui-dialog-title">
+                Responders
+              </Dialog.Title>
+              <Dialog.Description className="ui-dialog-description">
+                Choose which agents answer your next message.
+              </Dialog.Description>
+              <fieldset className="responders-list">
+                {agentMemberships.map((participant) => {
+                  const label =
+                    participant.display_name ??
+                    participantAgentLabels.get(participant.agent_id ?? "") ??
+                    participant.agent_id ??
+                    participant.id;
+                  return (
+                    <label key={participant.id}>
+                      <input
+                        type="checkbox"
+                        checked={selectedRecipients.includes(participant.id)}
+                        disabled={Boolean(turnId)}
+                        onChange={(event) =>
+                          setSelectedRecipients((previous) =>
+                            event.target.checked
+                              ? [...previous, participant.id]
+                              : previous.filter((id) => id !== participant.id),
+                          )
+                        }
+                      />
+                      {label}
+                    </label>
+                  );
+                })}
+              </fieldset>
+              {session.data?.pending_turns?.length ? (
+                <p>
+                  Waiting:{" "}
+                  {session.data.pending_turns
+                    .map(
+                      (item) =>
+                        membershipLabelsMap.get(item.participant_id) ??
+                        item.participant_id,
+                    )
+                    .join(", ")}
+                </p>
+              ) : null}
+              {activeTurn.data?.participant_id ? (
+                <p>
+                  Answering:{" "}
+                  {membershipLabelsMap.get(activeTurn.data.participant_id) ??
+                    activeTurn.data.participant_id}
+                </p>
+              ) : null}
+              {session.data?.cancelled_turns?.length ? (
+                <p>
+                  Cancelled before starting:{" "}
+                  {session.data.cancelled_turns
+                    .map(
+                      (item) =>
+                        membershipLabelsMap.get(item.participant_id) ??
+                        item.participant_id,
+                    )
+                    .join(", ")}
+                </p>
+              ) : null}
+              <div className="ui-dialog-actions">
+                <Dialog.Close asChild>
+                  <Button type="button" variant="secondary">
+                    Close
+                  </Button>
+                </Dialog.Close>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      )}
       {detailsOpen && (
         <div
           className="ui-popover conversation-details-panel"
@@ -2271,14 +2517,27 @@ export function Chat({
                 }}
               />
               {turnId ? (
-                <button
-                  type="button"
-                  className="composer-action composer-action-icon composer-action-danger"
-                  onClick={stop}
-                  aria-label={ui.stop}
-                >
-                  <Square size={14} fill="currentColor" aria-hidden="true" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="composer-action composer-action-icon composer-action-danger"
+                    onClick={stop}
+                    aria-label={ui.stop}
+                  >
+                    <Square size={14} fill="currentColor" aria-hidden="true" />
+                  </button>
+                  {groupSession && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => void stopAll()}
+                      disabled={
+                        !activeTurn.data?.user_message_id && !pending?.id
+                      }
+                    >
+                      Stop all
+                    </Button>
+                  )}
+                </>
               ) : (
                 <TooltipProvider>
                   <Tooltip text={ui.send}>
@@ -2286,7 +2545,11 @@ export function Chat({
                       variant="primary"
                       className="composer-action composer-action-icon"
                       onClick={() => void send()}
-                      disabled={!input.trim() || sending}
+                      disabled={
+                        !input.trim() ||
+                        sending ||
+                        (groupSession && !selectedRecipients.length)
+                      }
                       aria-label={ui.send}
                     >
                       {/* Google Material Symbols: North (Outlined, Apache-2.0). */}
@@ -2378,7 +2641,12 @@ export function Chat({
           key={item.id}
         >
           <h2>Allow {item.tool_name}?</h2>
-          <p>This call is waiting for your decision.</p>
+          <p>
+            Requested by{" "}
+            {membershipLabelsMap.get(item.participant_id) ??
+              item.participant_id}
+            . This call is waiting for your decision.
+          </p>
           <div className="button-row">
             <Button
               onClick={() => void answerToolApproval(item.id, "allow_once")}
@@ -2543,9 +2811,14 @@ export function Chat({
                 sourceLabel={agentLabel || undefined}
                 showAuthorHeading={showHeading}
                 authorLabel={
-                  message.author
-                    ? participantLabelsMap.get(message.author.id)
-                    : undefined
+                  message.participant_id
+                    ? membershipLabelsMap.get(message.participant_id) ||
+                      (message.author
+                        ? participantLabelsMap.get(message.author.id)
+                        : undefined)
+                    : message.author
+                      ? participantLabelsMap.get(message.author.id)
+                      : undefined
                 }
                 callLabel={resultCallLabels.get(message.id)}
                 templateCommand={templateCommands.get(message.id)}
@@ -2557,7 +2830,15 @@ export function Chat({
                 }
               />
               {errorsAfterMessage.get(message.id)?.map((failure) => (
-                <BackendErrorRow key={failure.turn_id} failure={failure} />
+                <BackendErrorRow
+                  key={failure.turn_id}
+                  failure={failure}
+                  participantLabel={
+                    failure.participant_id
+                      ? membershipLabelsMap.get(failure.participant_id)
+                      : undefined
+                  }
+                />
               ))}
               {dividerAfterRow}
             </Fragment>
@@ -2568,6 +2849,11 @@ export function Chat({
             key={failure.turn_id}
             failure={failure}
             unknownPosition
+            participantLabel={
+              failure.participant_id
+                ? membershipLabelsMap.get(failure.participant_id)
+                : undefined
+            }
           />
         ))}
         {!placement && interactiveNode}

@@ -297,6 +297,24 @@ async def test_http_failure_is_safe_and_single_attempt(status, message, kind):
     assert len(requests) == 1
 
 
+async def test_retries_generic_upstream_404_once_before_streaming() -> None:
+    requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(
+                404,
+                json={"error": {"code": 404, "message": "Provider returned error"}},
+            )
+        return httpx.Response(200, text=STOP + DONE)
+
+    chunks = await _collect(_backend(handle))
+
+    assert isinstance(chunks[-1], Done)
+    assert len(requests) == 2
+
+
 async def test_explicit_model_not_found_uses_selected_identifier() -> None:
     selected = "fixture/Selected"
     backend = _backend(

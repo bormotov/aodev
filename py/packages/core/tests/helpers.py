@@ -26,6 +26,7 @@ from aodev_core.domain import (
     ReasoningDelta,
     ReasoningPart,
     Session,
+    SessionParticipant,
     SessionSummary,
     TextDelta,
     TextPart,
@@ -127,7 +128,16 @@ class FakeStore:
         self, agent: AgentConfig, title: str | None = None, *, project_id: str | None = None
     ) -> Session:
         session_id = self._ids.new_id()
-        session = Session(id=session_id, agent=agent, title=title or "", project_id=project_id)
+        session = Session(
+            id=session_id,
+            agent=agent,
+            title=title or "",
+            project_id=project_id,
+            participants=(
+                SessionParticipant(id=self._ids.new_id(), kind="user"),
+                SessionParticipant(id=self._ids.new_id(), kind="agent", agent_id=agent.id),
+            ),
+        )
         self._sessions[session_id] = session
         return session
 

@@ -150,11 +150,16 @@ A turn SHALL fail with reason `event_limit_exceeded` when its streamed events ex
 - **THEN** the turn ends failed with reason `event_limit_exceeded`
 
 ### Requirement: One active turn per session
-At most one turn SHALL be active per session. A second `createTurn` MUST fail with `409 session_busy` carrying the active turn id. The rule SHALL be enforced both in memory and by the session store so that a second process cannot start a second active turn.
+At most one turn SHALL be active per session. During group answers new user messages MUST fail with `409 answers_pending`. Otherwise, a second `createTurn` MUST fail with `409 session_busy` carrying the active turn id. The rule SHALL be enforced both in memory and by the session store so that a second process cannot start a second active turn.
 
 #### Scenario: Busy session
 - **WHEN** `createTurn` is invoked for a session with an active turn
 - **THEN** the response is `409 session_busy` with the active turn id
+
+#### Scenario: Group handoff
+- **WHEN** a new user message arrives while group answers are running, waiting or changing participants
+- **THEN** both submission versions reject it with `409 answers_pending` before appending input or starting work
+- **AND** approval answers, stop requests and system and cross-session delivery remain available
 
 ### Requirement: Turn status and outcome are durable
 A turn SHALL end in exactly one terminal status: `finished`, `failed` or `cancelled`. A failed turn MUST carry a reason and human-readable detail, and the backend error kind when applicable. The turn record SHALL be readable through `getTurn` after the process restarts.
@@ -164,7 +169,7 @@ A turn SHALL end in exactly one terminal status: `finished`, `failed` or `cancel
 - **THEN** `getTurn` reports status `failed` with reason `backend_error` and a detail
 
 ### Requirement: Cancellation is explicit and idempotent
-`cancelTurn` SHALL request cancellation of a running turn, wait at most the configured period for it to stop, and return the turn as it stands. Cancelling a finished turn MUST change nothing. When explicit cancellation wins, the current uncommitted partial assistant text MUST NOT be stored, and the user message MUST remain.
+`cancelTurn` SHALL request cancellation of a running turn, wait at most the configured period for it to stop, and return the turn as it stands. Cancelling a finished turn MUST change nothing. Group Stop all MUST retain partial visible text marked cancelled and close pending approvals. When individual cancellation wins, the current uncommitted partial assistant text MUST NOT be stored, and the user message MUST remain.
 
 #### Scenario: Cancel twice
 - **WHEN** `cancelTurn` is invoked twice for one turn
@@ -174,9 +179,14 @@ A turn SHALL end in exactly one terminal status: `finished`, `failed` or `cancel
 - **WHEN** a turn is cancelled while assistant text is partial
 - **THEN** the partial text is not stored and the user message remains
 
+#### Scenario: Stop all races with handoff
+- **WHEN** message-scoped Stop all wins before dispatch of the next participant
+- **THEN** the server records queued cancellations without dispatch, closes current approvals and retains any current partial visible answer once with a cancelled marker
+- **AND** late callbacks cannot restart work or alter a later message
+
 ### Requirement: Startup and shutdown reconcile running turns
 
-At startup, turns left running by a previous process without a durable user-input continuation SHALL be recorded as failed with reason `server_restarted`. During shutdown, new turns SHALL be refused, running turns without such a continuation cancelled within a grace period and recorded as failed with reason `server_shutdown`. The runner SHALL preserve durable user-input continuations at shutdown and restore them at startup. After a configured wait the process MUST exit even if a backend has not stopped.
+The runner SHALL preserve and restore durable single-agent user-input continuations only. At startup all other interrupted turns SHALL fail with `server_restarted`. Shutdown SHALL refuse new turns, cancel non-preserved running turns within the grace period and record `server_shutdown` failures. The process MUST exit after the configured wait even if a backend has not stopped.
 
 #### Scenario: Orphaned turn is failed
 
@@ -191,9 +201,14 @@ At startup, turns left running by a previous process without a durable user-inpu
 
 #### Scenario: A user-input wait survives server shutdown
 
-- **WHEN** the server shuts down with a durable user-input continuation
+- **WHEN** the server shuts down with a single-agent durable user-input continuation
 - **THEN** shutdown preserves the continuation and exits within the grace period
 - **AND** startup restores the wait or schedules the continuation if its answer already committed
+
+#### Scenario: Group restart
+- **WHEN** startup finds interrupted group answers
+- **THEN** it closes pending requests, cancels all queued turns and releases the group before accepting messages
+- **AND** it schedules no group continuation even if an answer committed before shutdown
 
 ### Requirement: Server-sent events are framed and resumable
 The event stream SHALL use `text/event-stream`, write `event:`, `id:` and `data:` per event, send a heartbeat comment at least every fifteen seconds, set `Cache-Control: no-store` and `X-Accel-Buffering: no`, and close after the terminal event. The heartbeat interval SHALL be injectable for tests.

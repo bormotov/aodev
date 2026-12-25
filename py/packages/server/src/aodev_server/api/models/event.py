@@ -440,6 +440,11 @@ class Turn(BaseModel):
         description=("Id of the user message appended for this turn."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    participant_id: str | None = Field(
+        None,
+        description=("Agent membership responsible for this turn, present for group answers."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
     overrides: Overrides | None = Field(
         None, description=("Per-turn overrides applied to this turn only.")
     )

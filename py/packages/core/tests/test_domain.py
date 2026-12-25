@@ -190,7 +190,7 @@ def test_session_derives_legacy_role_accessor_from_agent_membership() -> None:
     assert session.user_participant == user
     assert Session(id="legacy", role_ids=("role-c",)).selected_role_ids == ("role-c",)
 
-    with pytest.raises(ValueError, match="one user and one agent"):
+    with pytest.raises(ValueError, match="one user and one to four"):
         Session(id="session-1", participants=(user,))
     with pytest.raises(ValueError, match="distinct"):
         Session(
@@ -204,6 +204,76 @@ def test_session_derives_legacy_role_accessor_from_agent_membership() -> None:
         Session(id="session-1", agent_id="other", participants=(user, agent))
     with pytest.raises(ValueError, match="belong to the agent participant"):
         Session(id="session-1", role_ids=("role-c",), participants=(user, agent))
+
+
+def test_group_memberships_normalize_names_and_keep_independent_roles() -> None:
+    user = SessionParticipant(id="user", kind="user")
+    first = SessionParticipant(
+        id="member-a",
+        kind="agent",
+        agent_id="same-agent",
+        role_ids=("role-a",),
+        display_name="  Researcher  ",
+    )
+    second = SessionParticipant(
+        id="member-b",
+        kind="agent",
+        agent_id="same-agent",
+        role_ids=("role-b",),
+        display_name="Critic",
+    )
+    session = Session(
+        id="group",
+        agent_id="same-agent",
+        participants=(user, first, second),
+    )
+    assert first.display_name == "Researcher"
+    assert session.agent_participants == (first, second)
+    assert session.agent_participant == first
+    assert session.selected_role_ids == ("role-a",)
+    assert session.role_ids_for_participant("member-a") == ("role-a",)
+    assert session.role_ids_for_participant("member-b") == ("role-b",)
+    assert first.id != second.id
+
+
+def test_group_membership_bounds_and_names_are_validated() -> None:
+    user = SessionParticipant(id="user", kind="user")
+    agents = tuple(
+        SessionParticipant(
+            id=f"member-{index}",
+            kind="agent",
+            agent_id="shared-agent",
+            display_name=f"Agent {index}",
+        )
+        for index in range(1, 5)
+    )
+    assert len(Session(id="four", participants=(user, *agents)).agent_participants) == 4
+    with pytest.raises(ValueError, match="one to four"):
+        Session(
+            id="five",
+            participants=(
+                user,
+                *agents,
+                SessionParticipant(
+                    id="member-5", kind="agent", agent_id="shared-agent", display_name="Agent 5"
+                ),
+            ),
+        )
+    with pytest.raises(ValueError, match="display names must be distinct"):
+        Session(
+            id="same-name",
+            participants=(
+                user,
+                SessionParticipant(
+                    id="a", kind="agent", agent_id="shared-agent", display_name=" Writer "
+                ),
+                SessionParticipant(
+                    id="b", kind="agent", agent_id="shared-agent", display_name="writer"
+                ),
+            ),
+        )
+    with pytest.raises(ValueError, match="display name"):
+        SessionParticipant(id="bad", kind="agent", agent_id="agent", display_name=" ")
 
 
 def test_messages_carry_optional_participant_references() -> None:

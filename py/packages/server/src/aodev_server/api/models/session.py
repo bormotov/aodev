@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
@@ -13,6 +14,10 @@ class AgentRoleId(RootModel[str]):
 
 
 class SessionRoleId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class RecipientId(RootModel[str]):
     root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
@@ -109,6 +114,12 @@ class SessionParticipant(BaseModel):
         description=("Stored agent reference. Present only on the agent membership."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    display_name: str | None = Field(
+        None,
+        description=("Session-local agent display name. Present on group agent memberships."),
+        max_length=64,
+        min_length=1,
+    )
     session_role_ids: list[SessionRoleId] | None = Field(
         None,
         description=(
@@ -118,6 +129,26 @@ class SessionParticipant(BaseModel):
             "ching the session fields."
         ),
     )
+
+
+class PendingTurn(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    participant_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    user_message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    status: Literal["queued"]
+
+
+class CancelledQueuedTurn(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    participant_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    user_message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    status: Literal["cancelled"]
 
 
 class Provenance(BaseModel):
@@ -219,13 +250,14 @@ class Session(BaseModel):
         ...,
         description=(
             "The fixed memberships of this ch"
-            "at: exactly one user and one age"
-            "nt, recorded at creation and ind"
-            "ependent of history paging. Memb"
-            "ership IDs are opaque and confer"
-            " no permissions."
+            "at: exactly one user and one to "
+            "four ordered agents, recorded at"
+            " creation and independent of his"
+            "tory paging. Membership IDs are "
+            "opaque and confer no permissions"
+            "."
         ),
-        max_length=2,
+        max_length=5,
         min_length=2,
     )
     project_id: str | None = Field(
@@ -251,6 +283,21 @@ class Session(BaseModel):
             "session-roles is advertised. Ind"
             "ependent of the agent's current "
             "roles."
+        ),
+    )
+    recipient_ids: list[RecipientId] | None = Field(
+        None, description=("Last accepted recipient selection for the next ordinary group message.")
+    )
+    pending_turns: list[PendingTurn] | None = Field(
+        None, description=("Queued selected turns in execution order, excluding the active turn.")
+    )
+    cancelled_turns: list[CancelledQueuedTurn] | None = Field(
+        None,
+        description=(
+            "Group turns cancelled before dis"
+            "patch, readable by message and p"
+            "articipant and never eligible to"
+            " run."
         ),
     )
     unavailable_session_role_ids: list[UnavailableSessionRoleId] | None = Field(

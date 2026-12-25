@@ -281,6 +281,7 @@ class AgentLoop:
         *,
         already_persisted: bool = False,
         turn_id: str | None = None,
+        participant_id: str | None = None,
         user_input: str | None = None,
         human_input: HumanInputAdapter | None = None,
         resume_steps: int | None = None,
@@ -341,9 +342,37 @@ class AgentLoop:
         user_participant_id = (
             session.user_participant.id if session.user_participant is not None else None
         )
-        agent_participant_id = (
-            session.agent_participant.id if session.agent_participant is not None else None
-        )
+        try:
+            actor_participant = (
+                session.require_participant(participant_id)
+                if participant_id is not None
+                else session.agent_participant
+            )
+        except Exception as exc:
+            yield self._failure(
+                log,
+                TurnFailureReason.STORAGE_ERROR,
+                _failure_detail(exc),
+                source=runtime_author("session-store"),
+            )
+            return
+        if actor_participant is None or actor_participant.kind != "agent":
+            yield self._failure(
+                log,
+                TurnFailureReason.STORAGE_ERROR,
+                "turn actor is not an agent membership",
+                source=runtime_author("session-store"),
+            )
+            return
+        if actor_participant.agent_id != agent.id:
+            yield self._failure(
+                log,
+                TurnFailureReason.STORAGE_ERROR,
+                "turn agent does not match its session membership",
+                source=runtime_author("session-store"),
+            )
+            return
+        agent_participant_id = actor_participant.id
 
         if not already_persisted and user_message is None:
             if user_input is None:
@@ -732,8 +761,8 @@ class AgentLoop:
 
             steps += 1
             history = view(
-                LogSnapshot(tuple(messages), compaction, historical_count),
-                session.agent_participant,
+                LogSnapshot(tuple(messages), compaction, historical_count, session.turn_inputs),
+                actor_participant,
             )
             prompt = self._build_prompt(
                 system_prompt, digest, tuple(item.message for item in history)

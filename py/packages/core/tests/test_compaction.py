@@ -128,6 +128,45 @@ def test_foreign_private_activity_cannot_make_a_prefix_reducible():
     assert not any(marker in plan.summary for marker in ("REASONING-", "ARGUMENT-", "RESULT-"))
 
 
+def test_compaction_uses_the_participant_view_for_the_current_shared_input():
+    participant = SessionParticipant("reader", "agent", agent_id="reader-agent")
+    messages = [*exchange(1), *exchange(2), *exchange(3)]
+    messages.extend(
+        [
+            UserMessage("shared-question", (TextPart("current question"),), turn_id="turn-a"),
+            AssistantMessage(
+                "own-answer",
+                (TextPart("own current answer"),),
+                participant_id=participant.id,
+                turn_id="turn-a",
+            ),
+            AssistantMessage(
+                "sibling-answer",
+                (TextPart("hidden sibling answer"),),
+                participant_id="sibling",
+                turn_id="turn-b",
+            ),
+        ]
+    )
+    plan = plan_compaction(
+        messages,
+        None,
+        participant=participant,
+        turn_inputs=(("turn-a", "shared-question"), ("turn-b", "shared-question")),
+    )
+    assert plan is not None
+    assert "hidden sibling answer" not in plan.summary
+    projected = view(
+        LogSnapshot(
+            tuple(messages),
+            SessionCompaction(plan.summary, plan.boundary_message_id, "2026-12-05"),
+            turn_inputs=(("turn-a", "shared-question"), ("turn-b", "shared-question")),
+        ),
+        participant,
+    )
+    assert all(item.message.id != "sibling-answer" for item in projected)
+
+
 def test_single_agent_compaction_keeps_the_original_placeholder_size_threshold():
     user = UserMessage("u1", (TextPart("old"),))
     call = ToolCall("c", "system_list")

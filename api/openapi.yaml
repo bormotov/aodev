@@ -692,6 +692,9 @@ paths:
         With memory, the Memory API is available independently of the active workspace.
         With memory-permissions-v2, use the v2 Agent and Role create and patch
         operations. Settings reads expose the four canonical memory permissions.
+        multi-agent-chats requires agents and session-roles and enables ordered
+        group membership, recipient targeting, serial answer queues and
+        message-scoped Stop all.
       security: []
       responses:
         '200':
@@ -3770,6 +3773,9 @@ paths:
         With session-roles, either creation mode accepts optional
         session_role_ids. They are validated as active roles and stored with the
         session; they add to the agent's current roles without changing the agent.
+        With multi-agent-chats, agent_participants creates an ordered group of
+        one to four independently named agent memberships. It cannot be combined
+        with agent_id, inline settings or top-level session_role_ids.
       security:
         - bearerAuth: []
       requestBody:
@@ -3785,6 +3791,12 @@ paths:
                 value: {agent_id: agent-42, project_id: project-42}
               inline:
                 value: {backend_id: stub, system_prompt: Answer concisely.}
+              group:
+                value:
+                  title: Compare answers
+                  agent_participants:
+                    - {agent_id: agent-42, display_name: Researcher}
+                    - {agent_id: agent-42, display_name: Critic}
       responses:
         '201':
           description: The created session
@@ -3828,7 +3840,7 @@ paths:
       tags: [sessions]
       operationId: getSession
       summary: Get a session
-      description: Returns the session summary including active_turn_id (or null) and assignment state for delegated sessions.
+      description: Returns the session summary including active_turn_id (or null), group recipient defaults and queued turns when multi-agent-chats is advertised, and assignment state for delegated sessions.
       security:
         - bearerAuth: []
       parameters:
@@ -4098,6 +4110,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
+  /sessions/{session_id}/messages/{message_id}/cancel:
+    post:
+      tags: [turns]
+      operationId: cancelMessageTurns
+      summary: Stop all answers for a message
+      description: |
+        Available with multi-agent-chats. Idempotently stops all work queued
+        for this user message and returns the current Session. A visible partial
+        answer from the active turn is committed once with status cancelled.
+        Turns cancelled before dispatch remain readable by message and
+        participant, but are never pending and have no start time, execution
+        snapshot or generated output. Previous completed answers are unchanged.
+        A retry for an older message cannot affect later work.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/messageId'
+      responses:
+        '200':
+          description: Current session after cancellation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '404':
+          description: Session or message not found.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
   /sessions/{session_id}/backend-errors:
     get:
       tags: [sessions]
@@ -4311,7 +4355,9 @@ paths:
       summary: Submit command-aware session input
       description: Available with session-commands. Dispatches slash-prefixed text through invokeSessionCommand.
         A double leading slash escapes command parsing and removes one slash. Typed parts remain literal.
-        Use turn overrides with ordinary input only.
+        Use turn overrides and recipient_ids with ordinary input only. In group sessions,
+        accepted recipients run serially in membership order and reference one stored message.
+        New user messages while group answers are running or waiting return 409 answers_pending.
       security:
       - bearerAuth: []
       parameters:
@@ -4341,6 +4387,8 @@ paths:
                     $ref: '#/components/schemas/TextPart'
                 overrides:
                   $ref: '#/components/schemas/TurnOverrides'
+                recipient_ids:
+                  $ref: '#/components/schemas/RecipientIds'
               additionalProperties: false
       responses:
         '202':
@@ -4375,7 +4423,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Session busy (session_busy) or concurrent write (session_conflict). Delegated sessions reject interactive input (delegated_session_read_only).
+          description: Session busy (session_busy), group answers pending (answers_pending), or concurrent write (session_conflict). Delegated sessions reject interactive input (delegated_session_read_only).
           content:
             application/problem+json:
               schema:
@@ -4392,9 +4440,15 @@ paths:
         and the id of the appended user message. Progress is observed through
         streamTurnEvents; closing that connection does not cancel the turn.
         The body carries exactly one of text (shorthand) or content (typed
-        parts), and optional overrides (backend_id, max_steps) that apply to
-        this turn only. The server assigns the turn ID and links the admitted
-        input to it. A client-supplied turn_id is a validation error.
+        parts), optional overrides (backend_id, max_steps), and optional
+        recipient_ids. Group recipients are distinct local agent membership IDs;
+        omission uses the last accepted selection, initially all group agents.
+        Successful selected turns run serially in membership order and reference
+        the same stored input. Rejections do not change the remembered selection.
+        In a group session new user input returns 409 answers_pending while any
+        answer is running or waiting, even if one recipient was selected. The
+        server assigns the turn ID and links the admitted input to it. A
+        client-supplied turn_id is a validation error.
       security:
         - bearerAuth: []
       parameters:
@@ -4420,6 +4474,8 @@ paths:
                     $ref: "#/components/schemas/TextPart"
                 overrides:
                   $ref: '#/components/schemas/TurnOverrides'
+                recipient_ids:
+                  $ref: '#/components/schemas/RecipientIds'
               additionalProperties: false
       responses:
         '202':
@@ -4453,7 +4509,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Session busy (a turn is already running). Delegated sessions reject interactive input (delegated_session_read_only).
+          description: Session busy (session_busy), group answers pending (answers_pending), or delegated session read-only (delegated_session_read_only).
           content:
             application/problem+json:
               schema:
@@ -9761,6 +9817,7 @@ components:
             - memory_permissions_version_retired
             - memory_read_only
             - session_busy
+            - answers_pending
             - session_conflict
             - session_branch_stale
             - session_branch_operation_conflict
@@ -9915,7 +9972,7 @@ components:
     SessionParticipant:
       type: object
       description: |
-        One fixed membership of a chat. Exactly one user and one agent
+        One fixed membership of a chat. Exactly one user and one to four agents
         membership exist per session and neither is editable through the API.
       required: [kind, id]
       properties:
@@ -9931,6 +9988,9 @@ components:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
           description: Stored agent reference. Present only on the agent membership.
+        display_name:
+          type: string
+          description: Session-local agent name, present on group agent memberships.
         session_role_ids:
           type: array
           description: |
@@ -9951,6 +10011,43 @@ components:
             properties:
               agent_id: false
               session_role_ids: false
+              display_name: false
+
+    PendingTurn:
+      type: object
+      required: [id, participant_id, user_message_id, status]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        user_message_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        status:
+          type: string
+          const: queued
+      additionalProperties: false
+
+    CancelledQueuedTurn:
+      type: object
+      required: [id, participant_id, user_message_id, status]
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        user_message_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        status:
+          type: string
+          const: cancelled
+      additionalProperties: false
 
     ProjectBoardColumn:
       type: object
@@ -10324,7 +10421,58 @@ components:
     SessionCreate:
       oneOf:
         - $ref: '#/components/schemas/SessionCreateByAgent'
+        - $ref: '#/components/schemas/SessionCreateGroup'
         - $ref: '#/components/schemas/SessionCreateInline'
+
+    SessionCreateGroup:
+      type: object
+      required: [agent_participants]
+      properties:
+        title:
+          type: [string, 'null']
+          description: Optional session title. Omission or null produces an empty title.
+        project_id:
+          type: [string, 'null']
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Requires projects. Omission or null creates a projectless session.
+        agent_participants:
+          type: array
+          minItems: 1
+          maxItems: 4
+          description: Ordered agent memberships. Repeated agent IDs are allowed.
+          items:
+            $ref: '#/components/schemas/AgentParticipantCreate'
+      additionalProperties: false
+
+    AgentParticipantCreate:
+      type: object
+      required: [agent_id, display_name]
+      properties:
+        agent_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Opaque identifier of an active agent.
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Session-local name, trimmed and compared case-insensitively for uniqueness.
+        session_role_ids:
+          type: array
+          description: Requires session-roles. Active global role IDs granted only to this participant.
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+
+    RecipientIds:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      description: Distinct local agent membership IDs. Omission uses the last accepted selection.
+      items:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
 
     SessionCreateByAgent:
       type: object
@@ -10474,11 +10622,11 @@ components:
         session_participants:
           type: array
           description: |
-            The fixed memberships of this chat: exactly one user and one agent,
+            The fixed memberships of this chat: exactly one user and one to four agents,
             recorded at creation and independent of history paging. Membership
             IDs are opaque and confer no permissions.
           minItems: 2
-          maxItems: 2
+          maxItems: 5
           items:
             $ref: '#/components/schemas/SessionParticipant'
         message_count:
@@ -10505,6 +10653,22 @@ components:
           items:
             type: string
             pattern: ^[A-Za-z0-9_-]{1,128}$
+        recipient_ids:
+          type: array
+          description: Last accepted recipient selection for the next ordinary group message.
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+        pending_turns:
+          type: array
+          description: Queued selected turns in execution order, excluding the active turn.
+          items:
+            $ref: '#/components/schemas/PendingTurn'
+        cancelled_turns:
+          type: array
+          description: Group turns cancelled before dispatch, readable by message and participant and never eligible to run.
+          items:
+            $ref: '#/components/schemas/CancelledQueuedTurn'
         unavailable_session_role_ids:
           type: array
           description: Subset of session_role_ids that no longer resolves to an active role
@@ -10761,7 +10925,8 @@ components:
           - string
           - 'null'
           description: Finish reason of the generation. `interrupted` marks a generation
-            stopped by the harness.
+            stopped by the harness. `cancelled` marks visible partial text retained
+            when group Stop all cancels an active answer.
         usage:
           anyOf:
           - $ref: '#/components/schemas/Usage'
@@ -11024,6 +11189,10 @@ components:
           type: ["string", "null"]
           pattern: ^[A-Za-z0-9_-]{1,128}$
           description: Id of the user message appended for this turn.
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Agent membership responsible for this turn, present for group answers.
         overrides:
           $ref: '#/components/schemas/TurnOverrides'
       additionalProperties: false
@@ -11057,6 +11226,10 @@ components:
           description: Backend error kind from the turn when available.
         source:
           $ref: '#/components/schemas/Author'
+        participant_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Session membership that owned the failed turn, when known.
       additionalProperties: false
 
     TurnOverrides:
@@ -11520,7 +11693,7 @@ components:
           description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -12440,6 +12613,15 @@ components:
       in: path
       required: true
       description: Opaque session identifier.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9_-]{1,128}$
+
+    messageId:
+      name: message_id
+      in: path
+      required: true
+      description: Opaque user message identifier.
       schema:
         type: string
         pattern: ^[A-Za-z0-9_-]{1,128}$

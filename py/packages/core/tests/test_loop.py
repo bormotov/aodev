@@ -34,6 +34,7 @@ from aodev_core.domain import (
     ReasoningDelta,
     ReasoningPart,
     Session,
+    SessionParticipant,
     SessionSummary,
     Skill,
     TextDelta,
@@ -177,10 +178,25 @@ class ConflictStore:
     """A store whose append always raises SessionConflict."""
 
     async def create(self, agent: AgentConfig, title: str | None = None) -> Session:
-        return Session(id="session-1", agent=agent, title=title or "")
+        return Session(
+            id="session-1",
+            agent=agent,
+            title=title or "",
+            participants=(
+                SessionParticipant(id="user-1", kind="user"),
+                SessionParticipant(id="agent-1", kind="agent", agent_id=agent.id),
+            ),
+        )
 
     async def get(self, session_id: str) -> Session:
-        return Session(id=session_id, messages=())
+        return Session(
+            id=session_id,
+            agent_id="agent-1",
+            participants=(
+                SessionParticipant(id="user-1", kind="user"),
+                SessionParticipant(id="agent-1", kind="agent", agent_id="agent-1"),
+            ),
+        )
 
     async def append(
         self,
@@ -754,7 +770,9 @@ async def test_failed_tool_batch_runs_siblings_and_continues() -> None:
 
     first_turn = [event async for event in loop.run(agent, session_id, user_input="go")]
     assert isinstance(first_turn[-1], TurnFinished)
-    assert [event.call for event in first_turn if isinstance(event, ToolCalled)] == list(calls)
+    participant_id = (await store.get(session_id)).agent_participant.id
+    attributed_calls = [replace(call, participant_id=participant_id) for call in calls]
+    assert [event.call for event in first_turn if isinstance(event, ToolCalled)] == attributed_calls
     assert [call.id for call in echo.calls] == ["call-echo"]
     assert [call.id for call in broken.calls] == ["call-broken"]
     assert [call.id for call in skipped.calls] == ["call-skipped"]
@@ -1331,7 +1349,7 @@ async def test_native_turn_interleaves_text_calls_and_results() -> None:
     ]
     first, tool_message, final = session.messages[1:]
     assert first.text == "Let me check."
-    assert first.tool_calls == (call,)
+    assert first.tool_calls == (replace(call, participant_id=session.agent_participant.id),)
     assert tool_message.tool_call_id == "call-1"
     assert tool_message.text == "result for echo"
     assert final.text == "It is 22C."
@@ -1442,7 +1460,9 @@ async def test_native_call_without_budget_is_rejected_and_fails_the_turn() -> No
 
     session = await store.get(session_id)
     assert [message.role for message in session.messages] == ["user", "assistant"]
-    assert session.messages[1].tool_calls == (call,)
+    assert session.messages[1].tool_calls == (
+        replace(call, participant_id=session.agent_participant.id),
+    )
 
 
 async def test_multiple_native_calls_persist_in_order() -> None:
@@ -1473,8 +1493,12 @@ async def test_multiple_native_calls_persist_in_order() -> None:
         "assistant",
     ]
     assert [called.id for called in tool.calls] == ["call-1", "call-2"]
-    assert session.messages[1].tool_calls == (first,)
-    assert session.messages[3].tool_calls == (second,)
+    assert session.messages[1].tool_calls == (
+        replace(first, participant_id=session.agent_participant.id),
+    )
+    assert session.messages[3].tool_calls == (
+        replace(second, participant_id=session.agent_participant.id),
+    )
     assert session.messages[-1].text == "done"
 
 
@@ -1651,7 +1675,10 @@ async def test_generation_metadata_accompanies_tool_calls_and_is_reproducible() 
 
     assert len(first) == 2
     with_tool, reply = first
-    assert with_tool.tool_calls == (call,)
+    assert with_tool.tool_calls == (
+        replace(call, participant_id=with_tool.tool_calls[0].participant_id),
+    )
+    assert with_tool.tool_calls[0].participant_id
     assert reply.tool_calls == ()
 
     # A reply and a tool-call message carry the same complete generation metadata.

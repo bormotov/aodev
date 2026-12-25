@@ -155,10 +155,13 @@ def plan_compaction(
     compaction: SessionCompaction | None,
     *,
     participant: SessionParticipant | None = None,
+    turn_inputs: tuple[tuple[str, str], ...] = (),
     summary_budget_bytes: int = DEFAULT_SUMMARY_BUDGET_BYTES,
 ) -> CompactionPlan | None:
     """Select an older prefix and build a smaller prompt projection."""
-    log = LogSnapshot(tuple(messages), compaction, historical_count=len(messages))
+    log = LogSnapshot(
+        tuple(messages), compaction, historical_count=len(messages), turn_inputs=turn_inputs
+    )
     boundary_position = log.boundary_position
     if compaction is not None and boundary_position is None:
         # The model can replay full history, but this plan cannot advance an unknown boundary.
@@ -180,7 +183,9 @@ def plan_compaction(
 
     removed = active[:cutoff]
     retained = active[cutoff:]
-    prefix = view(LogSnapshot(removed, historical_count=len(removed)), participant)
+    prefix = view(
+        LogSnapshot(removed, historical_count=len(removed), turn_inputs=turn_inputs), participant
+    )
     raw_summary = build_summary(
         previous_summary, [item.message for item in prefix], budget_bytes=summary_budget_bytes
     )
@@ -192,7 +197,9 @@ def plan_compaction(
 
     boundary = removed[-1]
     before = projection_bytes(view(log, participant))
-    suffix = view(LogSnapshot(retained, historical_count=len(retained)), participant)
+    suffix = view(
+        LogSnapshot(retained, historical_count=len(retained), turn_inputs=turn_inputs), participant
+    )
     after = projection_bytes((ViewedMessage(compaction_prompt(summary), ()), *suffix))
     if after >= before:
         return None
@@ -276,6 +283,7 @@ class CompactionService:
             session.messages,
             checkpoint,
             participant=participant,
+            turn_inputs=session.turn_inputs,
             summary_budget_bytes=self.summary_budget_bytes,
         )
         if plan is None:
@@ -402,7 +410,10 @@ class CompactionService:
             message for position, message in enumerate(session.messages) if position in position_set
         )
         projected = view(
-            LogSnapshot(uncovered, historical_count=len(uncovered)), session.agent_participant
+            LogSnapshot(
+                uncovered, historical_count=len(uncovered), turn_inputs=session.turn_inputs
+            ),
+            session.agent_participant,
         )
         summary = build_summary(
             None, [item.message for item in projected], budget_bytes=self.summary_budget_bytes

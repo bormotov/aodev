@@ -19,6 +19,7 @@ from aodev_core.domain import (
     ToolMessage,
     ToolResult,
     Turn,
+    TurnExecution,
     UserMessage,
 )
 from aodev_core.errors import BackendErrorKind
@@ -176,6 +177,18 @@ def test_turn_to_dto_maps_terminal_fields() -> None:
     assert dto.user_message_id == "m-1"
     assert dto.started_at is not None
     assert dto.finished_at is not None
+
+
+def test_turn_to_dto_maps_execution_participant() -> None:
+    turn = Turn(
+        id="t-1",
+        session_id="s-1",
+        status="running",
+        started_at="2026-11-11T15:30:00Z",
+        execution=TurnExecution("participant-2"),
+    )
+
+    assert turn_to_dto(turn).participant_id == "participant-2"
 
 
 def test_problem_dto_includes_errors() -> None:

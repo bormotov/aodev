@@ -38,7 +38,65 @@ export async function resetSessions(request: APIRequestContext): Promise<void> {
     cursor = body.next_cursor ?? undefined;
   } while (cursor);
   for (const id of ids) {
-    await request.delete(`/v1/sessions/${id}`, { headers: AUTH });
+    const detail = await request.get(`/v1/sessions/${id}`, { headers: AUTH });
+    if (!detail.ok()) continue;
+    const session = (await detail.json()) as {
+      active_turn_id: string | null;
+      session_participants?: { kind: string }[];
+    };
+    if (session.active_turn_id) {
+      const turnResponse = await request.get(
+        `/v1/sessions/${id}/turns/${session.active_turn_id}`,
+        { headers: AUTH },
+      );
+      const turn = turnResponse.ok()
+        ? ((await turnResponse.json()) as { user_message_id?: string | null })
+        : undefined;
+      const isGroup =
+        (session.session_participants ?? []).filter(
+          (item) => item.kind === "agent",
+        ).length > 1;
+      if (isGroup && turn?.user_message_id) {
+        await request.post(
+          `/v1/sessions/${id}/messages/${turn.user_message_id}/cancel`,
+          { headers: AUTH },
+        );
+      } else {
+        await request.post(
+          `/v1/sessions/${id}/turns/${session.active_turn_id}/cancel`,
+          { headers: AUTH },
+        );
+      }
+      await expect
+        .poll(async () => {
+          const current = await request.get(`/v1/sessions/${id}`, {
+            headers: AUTH,
+          });
+          if (!current.ok()) return null;
+          return ((await current.json()) as { active_turn_id: string | null })
+            .active_turn_id;
+        })
+        .toBeNull();
+    }
+    let deleted = await request.delete(`/v1/sessions/${id}`, {
+      headers: AUTH,
+    });
+    if (deleted.status() === 409) {
+      const preview = await request.get(`/v1/sessions/${id}/deletion-preview`, {
+        headers: AUTH,
+      });
+      if (preview.ok()) {
+        const { confirmation } = (await preview.json()) as {
+          confirmation: string;
+        };
+        deleted = await request.delete(`/v1/sessions/${id}`, {
+          headers: AUTH,
+          params: { confirmation },
+        });
+      }
+    }
+    if (deleted.status() === 404) continue;
+    expect(deleted.ok(), `Could not reset session ${id}`).toBeTruthy();
   }
 }
 

@@ -146,3 +146,62 @@ def test_ambiguous_unassigned_result_cannot_enter_either_agents_view() -> None:
         projected = view(LogSnapshot(messages), participant)
         assert [entry.message.text for entry in projected] == ["A text", "B text"]
         assert all(not getattr(entry.message, "tool_calls", ()) for entry in projected)
+
+
+def test_sibling_turns_for_current_input_are_hidden_before_author_labeling() -> None:
+    question = UserMessage(
+        "question", (TextPart("Compare these"),), participant_id="user", turn_id="turn-a"
+    )
+    a_call = AssistantMessage(
+        "a-call",
+        (TextPart("A's private answer"),),
+        (ToolCall("a-tool", "lookup", {}, participant_id=A.id),),
+        participant_id=A.id,
+        turn_id="turn-a",
+    )
+    a_result = ToolMessage(
+        "a-result", "a-tool", (TextPart("A's tool result"),), participant_id=A.id, turn_id="turn-a"
+    )
+    b_reply = AssistantMessage(
+        "b-reply", (TextPart("B's own continuation"),), participant_id=B.id, turn_id="turn-b"
+    )
+    log = LogSnapshot(
+        (question, a_call, a_result, b_reply),
+        turn_inputs=(("turn-a", question.id), ("turn-b", question.id)),
+    )
+
+    projected = view(log, B)
+
+    assert [item.message.text for item in projected] == ["Compare these", "B's own continuation"]
+    assert all("A's" not in item.message.text for item in projected)
+
+
+def test_previous_group_answers_become_visible_after_a_new_question() -> None:
+    first_question = UserMessage(
+        "question-one", (TextPart("First question"),), participant_id="user", turn_id="turn-a"
+    )
+    first_answer = AssistantMessage(
+        "answer-a", (TextPart("A answered"),), participant_id=A.id, turn_id="turn-a"
+    )
+    second_answer = AssistantMessage(
+        "answer-b", (TextPart("B answered"),), participant_id=B.id, turn_id="turn-b"
+    )
+    second_question = UserMessage(
+        "question-two", (TextPart("Second question"),), participant_id="user", turn_id="turn-c"
+    )
+    log = LogSnapshot(
+        (first_question, first_answer, second_answer, second_question),
+        turn_inputs=(
+            ("turn-a", first_question.id),
+            ("turn-b", first_question.id),
+            ("turn-c", second_question.id),
+        ),
+    )
+
+    projected = view(log, A)
+    incoming = [item.message.text for item in projected if item.message.role == "user"]
+    all_text = [item.message.text for item in projected]
+
+    assert any("A answered" in text for text in all_text)
+    assert any("B answered" in text for text in incoming)
+    assert incoming[-1].endswith("Second question")

@@ -91,6 +91,13 @@ function renderChat(
     ) => view.rerender(tree(sessionId, tab, card)),
   };
 }
+
+async function openResponders() {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "More actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Responders" }));
+  return screen.findByRole("dialog", { name: "Responders" });
+}
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.get.mockImplementation(
@@ -204,7 +211,7 @@ it("loads every backend error page only for capable, scoped sessions", async () 
 it("recovers pending tool approvals, answers them, and lists revocation controls", async () => {
   const capable = {
     ...connection,
-    capabilities: ["sessions", "tool-approvals"],
+    capabilities: ["sessions", "tool-approvals", "multi-agent-chats"],
   };
   const request = {
     id: "approval-request-1",
@@ -233,6 +240,19 @@ it("recovers pending tool approvals, answers them, and lists revocation controls
           ],
         },
       };
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Group chat",
+          active_turn_id: "turn-1",
+          session_participants: [
+            { id: "user", kind: "user" },
+            { id: "participant-1", kind: "agent", display_name: "First" },
+            { id: "participant-2", kind: "agent", display_name: "Second" },
+          ],
+        },
+      };
     if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
     if (path === "/sessions/{session_id}")
       return { data: { id: "s1", title: "", active_turn_id: null } };
@@ -252,6 +272,7 @@ it("recovers pending tool approvals, answers them, and lists revocation controls
   });
   renderChat(capable);
   expect(await screen.findByText("Allow read_file?")).toBeInTheDocument();
+  expect(screen.getByText(/Requested by First/)).toBeInTheDocument();
   expect(screen.getByText("Active approvals")).toBeInTheDocument();
   await userEvent.click(
     screen.getByRole("button", { name: "Allow in this chat" }),
@@ -910,6 +931,303 @@ it("uses literal v1 turn submission on servers without command support", async (
   expect(mocks.get.mock.calls.map(([path]) => path)).not.toContain(
     "/sessions/{session_id}/commands",
   );
+});
+
+it("sends the selected group recipients in membership order", async () => {
+  const groupConnection = {
+    ...connection,
+    capabilities: ["sessions", "multi-agent-chats"],
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Group chat",
+          active_turn_id: null,
+          recipient_ids: ["member-a", "member-b"],
+          session_participants: [
+            { id: "user", kind: "user" },
+            { id: "member-a", kind: "agent", display_name: "First" },
+            { id: "member-b", kind: "agent", display_name: "Second" },
+          ],
+        },
+      };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+  mocks.post.mockResolvedValueOnce({
+    data: { id: "t1", user_message_id: "question-1" },
+    response: { status: 202 },
+  });
+  renderChat(groupConnection);
+  const input = screen.getByRole("textbox", { name: "Message" });
+  const dialog = await openResponders();
+  fireEvent.click(within(dialog).getByLabelText("First"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  fireEvent.change(input, { target: { value: "compare" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(mocks.post).toHaveBeenCalled());
+  expect(mocks.post).toHaveBeenCalledWith("/sessions/{session_id}/turns", {
+    params: { path: { session_id: "s1" } },
+    body: { text: "compare", recipient_ids: ["member-b"] },
+  });
+});
+
+it("shows system agent names in the header and manages responders from the first menu item", async () => {
+  const groupConnection = {
+    ...connection,
+    capabilities: ["sessions", "multi-agent-chats"],
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Group chat",
+          active_turn_id: null,
+          recipient_ids: ["member-a"],
+          participants: [
+            { kind: "agent", id: "a1", label: "Nemotron3" },
+            { kind: "agent", id: "a2", label: "Nemotron35" },
+          ],
+          session_participants: [
+            { id: "user", kind: "user" },
+            {
+              id: "member-a",
+              kind: "agent",
+              agent_id: "a1",
+              display_name: "Nm3",
+            },
+            {
+              id: "member-b",
+              kind: "agent",
+              agent_id: "a2",
+              display_name: "Nm35",
+            },
+          ],
+        },
+      };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+  renderChat(groupConnection);
+
+  const disabledAgent = await screen.findByTitle("Agent: Nm35 (off)");
+  expect(screen.getByTitle("Agent: Nm3")).toBeTruthy();
+  expect(disabledAgent).toHaveClass("agent-chip-disabled");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "More actions" }));
+  expect(screen.getAllByRole("menuitem")[0]).toHaveTextContent("Responders");
+  await user.click(screen.getByRole("menuitem", { name: "Responders" }));
+  const dialog = await screen.findByRole("dialog", { name: "Responders" });
+  fireEvent.click(within(dialog).getByLabelText("Nm35"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  await waitFor(() =>
+    expect(screen.getByTitle("Agent: Nm35")).not.toHaveClass(
+      "agent-chip-disabled",
+    ),
+  );
+});
+
+it("prevents a group send with an empty recipient selection", async () => {
+  const groupConnection = {
+    ...connection,
+    capabilities: ["sessions", "multi-agent-chats"],
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Group chat",
+          active_turn_id: null,
+          recipient_ids: ["member-a", "member-b"],
+          session_participants: [
+            { id: "user", kind: "user" },
+            { id: "member-a", kind: "agent", display_name: "First" },
+            { id: "member-b", kind: "agent", display_name: "Second" },
+          ],
+        },
+      };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+  renderChat(groupConnection);
+  const dialog = await openResponders();
+  fireEvent.click(within(dialog).getByLabelText("First"));
+  fireEvent.click(within(dialog).getByLabelText("Second"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+});
+
+it("restores the last accepted group recipient subset from session state", async () => {
+  const groupConnection = {
+    ...connection,
+    capabilities: ["sessions", "multi-agent-chats"],
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Group chat",
+          active_turn_id: null,
+          recipient_ids: ["member-b"],
+          session_participants: [
+            { id: "user", kind: "user" },
+            { id: "member-a", kind: "agent", display_name: "First" },
+            { id: "member-b", kind: "agent", display_name: "Second" },
+          ],
+        },
+      };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+  renderChat(groupConnection);
+  const dialog = await openResponders();
+  const first = within(dialog).getByLabelText("First") as HTMLInputElement;
+  const second = within(dialog).getByLabelText("Second") as HTMLInputElement;
+  await waitFor(() => {
+    expect(first).not.toBeChecked();
+    expect(second).toBeChecked();
+  });
+});
+
+it("keeps a group draft editable and exposes both stop controls while busy", async () => {
+  const groupConnection = {
+    ...connection,
+    capabilities: ["sessions", "multi-agent-chats"],
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Group chat",
+          active_turn_id: "turn-a",
+          recipient_ids: ["member-a", "member-b"],
+          session_participants: [
+            { id: "user", kind: "user" },
+            { id: "member-a", kind: "agent", display_name: "First" },
+            { id: "member-b", kind: "agent", display_name: "Second" },
+          ],
+        },
+      };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return {
+      data: {
+        id: "turn-a",
+        status: "running",
+        user_message_id: "question-1",
+        participant_id: "member-a",
+      },
+    };
+  });
+  renderChat(groupConnection);
+  const input = screen.getByRole("textbox", { name: "Message" });
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, { target: { value: "follow up draft" } });
+  expect(input).toHaveValue("follow up draft");
+  expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Stop all" })).toBeEnabled(),
+  );
+  expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(mocks.post).not.toHaveBeenCalled();
+  expect(input).toHaveValue("follow up draft");
+});
+
+it("preserves edits made while a group submission is in flight", async () => {
+  const groupConnection = {
+    ...connection,
+    capabilities: ["sessions", "multi-agent-chats"],
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Group chat",
+          active_turn_id: null,
+          recipient_ids: ["member-a", "member-b"],
+          session_participants: [
+            { id: "user", kind: "user" },
+            { id: "member-a", kind: "agent", display_name: "First" },
+            { id: "member-b", kind: "agent", display_name: "Second" },
+          ],
+        },
+      };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+  let resolvePost: ((value: unknown) => void) | undefined;
+  mocks.post.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolvePost = resolve;
+      }),
+  );
+  renderChat(groupConnection);
+  const input = screen.getByRole("textbox", { name: "Message" });
+  await screen.findByTitle("Agent: First");
+  fireEvent.change(input, { target: { value: "submitted draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  fireEvent.change(input, { target: { value: "later edit" } });
+  resolvePost?.({
+    data: { id: "t1", user_message_id: "question-1" },
+    response: { status: 202 },
+  });
+  await waitFor(() => expect(input).toHaveValue("later edit"));
+});
+
+it("retains a group draft when the server reports answers pending", async () => {
+  const groupConnection = {
+    ...connection,
+    capabilities: ["sessions", "multi-agent-chats"],
+  };
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Group chat",
+          active_turn_id: null,
+          recipient_ids: ["member-a", "member-b"],
+          session_participants: [
+            { id: "user", kind: "user" },
+            { id: "member-a", kind: "agent", display_name: "First" },
+            { id: "member-b", kind: "agent", display_name: "Second" },
+          ],
+        },
+      };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+  mocks.post.mockResolvedValueOnce({
+    response: { status: 409 },
+    error: {
+      status: 409,
+      code: "answers_pending",
+      detail: "Group answers are still running.",
+      title: "Answers pending",
+    },
+  });
+  renderChat(groupConnection);
+  const input = screen.getByRole("textbox", { name: "Message" });
+  await screen.findByTitle("Agent: First");
+  fireEvent.change(input, { target: { value: "keep this draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await screen.findByText("Answers pending");
+  expect(input).toHaveValue("keep this draft");
 });
 
 it("places a system action at admission and updates the same row in place", async () => {

@@ -1051,6 +1051,32 @@ a {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.agent-chip-disabled {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.agent-chip-state {
+  flex: none;
+  font-size: 0.65rem;
+  font-weight: var(--weight-title);
+  text-decoration: none;
+  text-transform: uppercase;
+}
+.responders-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: 0;
+  border: 0;
+}
+.responders-list label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.responders-dialog .ui-dialog-actions {
+  justify-content: flex-end;
+}
 .project-board-link {
   padding: 0.05rem 0.3rem;
   text-decoration: none;

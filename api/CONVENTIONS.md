@@ -503,6 +503,9 @@ conformance mode exposes a backend with id `conformance`:
   turn.
 - A user message `/fail` makes the backend fail.
 - A user message `/slow` keeps the turn running until it is cancelled.
+- A user message `/slow-after-text` emits a visible partial answer and then
+  keeps the turn running until it is cancelled. This exercises partial-output
+  cancellation without relying on generation timing.
 - A user message `/think <text>` emits `<text>` as reasoning before the normal reply.
 - A user message `/approval <case>` emits a tool call that suspends for the
   `tool-approvals` decision flow. `echo-a` and `echo-b` expose the same display

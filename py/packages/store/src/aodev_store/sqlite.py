@@ -69,12 +69,14 @@ from aodev_core.domain import (
     Author,
     BackendErrorHistoryEntry,
     CommandDisplay,
+    DeferredSystemInput,
     MemorySaveActivity,
     Message,
     Page,
     ParticipantState,
     Project,
     Session,
+    SessionAgentMemberConfig,
     SessionCompaction,
     SessionLineage,
     SessionParticipant,
@@ -199,7 +201,10 @@ SESSION_ROLES_SCHEMA_VERSION = 36
 SESSION_PARTICIPANTS_SCHEMA_VERSION = 37
 TURN_PARTICIPANT_STATE_SCHEMA_VERSION = 38
 TOOL_APPROVAL_SCHEMA_VERSION = 39
-SCHEMA_VERSION = TOOL_APPROVAL_SCHEMA_VERSION
+GROUP_MEMBERSHIP_SCHEMA_VERSION = 40
+GROUP_TURN_QUEUE_SCHEMA_VERSION = 41
+DEFERRED_SYSTEM_INPUT_SCHEMA_VERSION = 42
+SCHEMA_VERSION = DEFERRED_SYSTEM_INPUT_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT id, column_id, title, description, taker_kind, taker_id
@@ -1199,6 +1204,77 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON tool_approval_requests(session_id, created_at, id) WHERE status = 'pending';
         """,
     ),
+    (
+        GROUP_MEMBERSHIP_SCHEMA_VERSION,
+        """
+        DROP INDEX session_participants_agent;
+        ALTER TABLE session_participants RENAME TO session_participants_v39;
+        CREATE TABLE session_participants (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('user', 'agent')),
+            agent_id TEXT REFERENCES agents(id) ON DELETE RESTRICT,
+            position INTEGER NOT NULL CHECK (position >= 0),
+            display_name TEXT,
+            PRIMARY KEY (session_id, id),
+            UNIQUE (id),
+            UNIQUE (session_id, position),
+            CHECK ((kind = 'agent') = (agent_id IS NOT NULL)),
+            CHECK (kind = 'agent' OR display_name IS NULL)
+        );
+        INSERT INTO session_participants
+            (session_id, id, kind, agent_id, position, display_name)
+        SELECT session_id, id, kind, agent_id, position, NULL
+        FROM session_participants_v39;
+        DROP TABLE session_participants_v39;
+        CREATE INDEX session_participants_agent ON session_participants(agent_id)
+            WHERE agent_id IS NOT NULL;
+        CREATE UNIQUE INDEX session_participant_display_names
+            ON session_participants(session_id, display_name COLLATE NOCASE)
+            WHERE display_name IS NOT NULL;
+        """,
+    ),
+    (
+        GROUP_TURN_QUEUE_SCHEMA_VERSION,
+        """
+        ALTER TABLE turns ADD COLUMN participant_id TEXT;
+        ALTER TABLE turns ADD COLUMN max_steps_override INTEGER
+            CHECK (max_steps_override IS NULL OR max_steps_override > 0);
+        ALTER TABLE sessions ADD COLUMN selected_participant_ids_json TEXT
+            NOT NULL DEFAULT '[]' CHECK (json_valid(selected_participant_ids_json));
+        CREATE TABLE session_group_turn_queue (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            message_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
+            participant_id TEXT NOT NULL,
+            position INTEGER NOT NULL CHECK (position >= 0),
+            PRIMARY KEY (session_id, message_id, position),
+            UNIQUE (session_id, message_id, participant_id),
+            FOREIGN KEY (session_id, participant_id)
+                REFERENCES session_participants(session_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX session_group_turn_queue_order
+            ON session_group_turn_queue(session_id, message_id, position);
+        """,
+    ),
+    (
+        DEFERRED_SYSTEM_INPUT_SCHEMA_VERSION,
+        """
+        CREATE TABLE deferred_system_inputs (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            delivery_id TEXT NOT NULL,
+            content TEXT NOT NULL,
+            author_kind TEXT NOT NULL,
+            author_id TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            delivered_at TEXT,
+            UNIQUE (session_id, delivery_id)
+        );
+        CREATE INDEX deferred_system_inputs_pending
+            ON deferred_system_inputs(session_id, sequence) WHERE delivered_at IS NULL;
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -1740,6 +1816,16 @@ class SqliteSessionStore:
         await conn.commit()
 
     async def _apply_migrations(self, conn: aiosqlite.Connection) -> None:
+        version_cursor = await conn.execute("PRAGMA user_version")
+        version_row = await version_cursor.fetchone()
+        initial_version = int(version_row[0]) if version_row is not None else 0
+        migration_pragmas_changed = initial_version < SCHEMA_VERSION
+        if migration_pragmas_changed:
+            # Version 40 rebuilds the membership parent table. Keep child FK
+            # declarations pointing at its replacement and verify all rows
+            # before the migration transaction commits.
+            await conn.execute("PRAGMA foreign_keys=OFF")
+            await conn.execute("PRAGMA legacy_alter_table=ON")
         await conn.execute("BEGIN IMMEDIATE")
         try:
             cursor = await conn.execute("PRAGMA user_version")
@@ -1792,10 +1878,18 @@ class SqliteSessionStore:
                         await self._backfill_change_plan_sort_keys(conn)
                     if version == MEMORY_PERMISSIONS_SCHEMA_VERSION:
                         await self._migrate_memory_permissions(conn)
+            if migration_pragmas_changed:
+                violation = await (await conn.execute("PRAGMA foreign_key_check")).fetchone()
+                if violation is not None:
+                    raise StorageError("session migration left an invalid foreign-key reference")
             await conn.commit()
         except BaseException:
             await conn.rollback()
             raise
+        finally:
+            if migration_pragmas_changed:
+                await conn.execute("PRAGMA legacy_alter_table=OFF")
+                await conn.execute("PRAGMA foreign_keys=ON")
 
     @staticmethod
     async def _verify_participant_state_owners(conn: aiosqlite.Connection) -> None:
@@ -4038,6 +4132,60 @@ class SqliteSessionStore:
                 project.require_workspace(workspace_id)
             return await self._insert_session(conn, agent.id, title, project_id, selected_role_ids)
 
+    async def create_group_for_agents(
+        self,
+        agent_participants: Sequence[SessionAgentMemberConfig],
+        title: str | None = None,
+        *,
+        workspace_id: str | None = None,
+        project_id: str | None = None,
+    ) -> Session:
+        members = tuple(agent_participants)
+        if not 1 <= len(members) <= 4:
+            raise ValueError("a group requires one to four agent participants")
+        names = tuple(member.display_name.casefold() for member in members)
+        if len(set(names)) != len(names):
+            raise ValueError("agent participant display names must be distinct")
+        async with self._agent_transaction() as conn:
+            if project_id is not None:
+                project = await self._require_project(conn, project_id)
+                project.require_workspace(workspace_id)
+            resolved: list[SessionAgentMemberConfig] = []
+            for member in members:
+                agent = await self._require_agent(conn, member.agent_id)
+                if not agent.is_eligible_in_workspace(workspace_id):
+                    raise AgentNotFound(member.agent_id)
+                if agent.archived:
+                    raise AgentArchived(member.agent_id)
+                role_ids = await self._validate_session_roles(conn, member.role_ids)
+                resolved.append(replace(member, role_ids=role_ids))
+            return await self._insert_session(
+                conn, resolved[0].agent_id, title, project_id, members=tuple(resolved)
+            )
+
+    async def resolve_agent_for_participant(
+        self, session_id: str, participant_id: str
+    ) -> AgentConfig:
+        async with self._connect() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT agent_id FROM session_participants "
+                    "WHERE session_id = ? AND id = ? AND kind = 'agent'",
+                    (session_id, participant_id),
+                )
+            ).fetchone()
+            if row is None:
+                exists = await (
+                    await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
+                ).fetchone()
+                if exists is None:
+                    raise SessionNotFound(session_id)
+                raise ParticipantReferenceError(participant_id, session_id)
+            agent = await self._resolve_agent(conn, row["agent_id"])
+            if agent is None:
+                raise AgentNotFound(row["agent_id"])
+            return agent
+
     async def _validate_session_roles(
         self, conn: aiosqlite.Connection, role_ids: Sequence[str]
     ) -> tuple[str, ...]:
@@ -4062,6 +4210,8 @@ class SqliteSessionStore:
         title: str | None,
         project_id: str | None,
         role_ids: tuple[str, ...] = (),
+        *,
+        members: Sequence[SessionAgentMemberConfig] | None = None,
     ) -> Session:
         session_id = self._ids.new_id()
         now = self._clock.now().isoformat()
@@ -4074,36 +4224,75 @@ class SqliteSessionStore:
             """,
             (session_id, agent_id, title_value, now, now, agent_id, project_id),
         )
-        participants = (
-            SessionParticipant(id=self._ids.new_id(), kind="user"),
-            SessionParticipant(
-                id=self._ids.new_id(), kind="agent", agent_id=agent_id, role_ids=role_ids
-            ),
-        )
-        if SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION:
-            await conn.executemany(
-                """
-                INSERT INTO session_participants (session_id, id, kind, agent_id, position)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    (session_id, participant.id, participant.kind, participant.agent_id, position)
-                    for position, participant in enumerate(participants)
+        if members is None:
+            agent_members = (
+                SessionParticipant(
+                    id=self._ids.new_id(), kind="agent", agent_id=agent_id, role_ids=role_ids
                 ),
             )
-            agent_participant = participants[1]
-            if role_ids:
+        else:
+            agent_members = tuple(
+                SessionParticipant(
+                    id=self._ids.new_id(),
+                    kind="agent",
+                    agent_id=member.agent_id,
+                    role_ids=member.role_ids,
+                    display_name=member.display_name,
+                )
+                for member in members
+            )
+        participants = (SessionParticipant(id=self._ids.new_id(), kind="user"), *agent_members)
+        if SCHEMA_VERSION >= SESSION_PARTICIPANTS_SCHEMA_VERSION:
+            if SCHEMA_VERSION >= GROUP_MEMBERSHIP_SCHEMA_VERSION:
                 await conn.executemany(
-                    """
-                    INSERT INTO session_participant_roles
-                        (session_id, participant_id, role_id, position)
-                    VALUES (?, ?, ?, ?)
-                    """,
+                    """INSERT INTO session_participants
+                       (session_id, id, kind, agent_id, position, display_name)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
                     (
-                        (session_id, agent_participant.id, role_id, position)
-                        for position, role_id in enumerate(role_ids)
+                        (
+                            session_id,
+                            participant.id,
+                            participant.kind,
+                            participant.agent_id,
+                            position,
+                            participant.display_name,
+                        )
+                        for position, participant in enumerate(participants)
                     ),
                 )
+            else:
+                await conn.executemany(
+                    """INSERT INTO session_participants
+                       (session_id, id, kind, agent_id, position)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (
+                        (
+                            session_id,
+                            participant.id,
+                            participant.kind,
+                            participant.agent_id,
+                            position,
+                        )
+                        for position, participant in enumerate(participants)
+                    ),
+                )
+            await conn.executemany(
+                """
+                INSERT INTO session_participant_roles
+                    (session_id, participant_id, role_id, position)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    (session_id, participant.id, role_id, position)
+                    for participant in agent_members
+                    for position, role_id in enumerate(participant.role_ids)
+                ),
+            )
+        if SCHEMA_VERSION >= GROUP_TURN_QUEUE_SCHEMA_VERSION:
+            await conn.execute(
+                "UPDATE sessions SET selected_participant_ids_json = ? WHERE id = ?",
+                (json.dumps([member.id for member in agent_members]), session_id),
+            )
         return Session(
             id=session_id,
             agent=await self._resolve_agent(conn, agent_id),
@@ -4113,6 +4302,7 @@ class SqliteSessionStore:
             created_at=now,
             updated_at=now,
             participants=participants,
+            selected_participant_ids=tuple(member.id for member in agent_members),
         )
 
     async def get_participant_state(self, session_id: str, participant_id: str) -> ParticipantState:
@@ -4164,6 +4354,60 @@ class SqliteSessionStore:
             )
         return None
 
+    async def enqueue_system_input(self, item: DeferredSystemInput) -> bool:
+        async with self._agent_transaction() as conn:
+            exists = await (
+                await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (item.session_id,))
+            ).fetchone()
+            if exists is None:
+                raise SessionNotFound(item.session_id)
+            result = await conn.execute(
+                """INSERT OR IGNORE INTO deferred_system_inputs
+                   (session_id, delivery_id, content, author_kind, author_id, received_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    item.session_id,
+                    item.delivery_id,
+                    item.content,
+                    item.author.kind,
+                    item.author.id,
+                    item.received_at,
+                ),
+            )
+            return result.rowcount == 1
+
+    async def pending_system_inputs(self, session_id: str) -> tuple[DeferredSystemInput, ...]:
+        async with self._connect() as conn:
+            rows = await (
+                await conn.execute(
+                    """SELECT delivery_id, session_id, content, author_kind, author_id, received_at
+                       FROM deferred_system_inputs WHERE session_id = ? AND delivered_at IS NULL
+                       ORDER BY sequence""",
+                    (session_id,),
+                )
+            ).fetchall()
+        return tuple(
+            DeferredSystemInput(
+                row["delivery_id"],
+                row["session_id"],
+                row["content"],
+                Author(row["author_kind"], row["author_id"]),
+                row["received_at"],
+            )
+            for row in rows
+        )
+
+    async def mark_system_input_delivered(
+        self, session_id: str, delivery_id: str, delivered_at: str
+    ) -> bool:
+        async with self._agent_transaction() as conn:
+            result = await conn.execute(
+                """UPDATE deferred_system_inputs SET delivered_at = ?
+                   WHERE session_id = ? AND delivery_id = ? AND delivered_at IS NULL""",
+                (delivered_at, session_id, delivery_id),
+            )
+            return result.rowcount == 1
+
     async def get(self, session_id: str) -> Session:
         async with self._connect() as conn:
             await conn.execute("BEGIN")
@@ -4173,6 +4417,8 @@ class SqliteSessionStore:
             )
             panel_columns = await self._has_column(conn, "sessions", "panel_open")
             columns = "id, title, created_at, updated_at, agent_ref, project_id"
+            if SCHEMA_VERSION >= GROUP_TURN_QUEUE_SCHEMA_VERSION:
+                columns += ", selected_participant_ids_json"
             if compacted:
                 columns += ", compaction_summary, compaction_boundary_id, compaction_created_at"
             if panel_columns:
@@ -4221,6 +4467,47 @@ class SqliteSessionStore:
             participants = (await self._session_participants(conn, [session_id])).get(
                 session_id, ()
             )
+            selected_participant_ids = (
+                tuple(json.loads(row["selected_participant_ids_json"]))
+                if SCHEMA_VERSION >= GROUP_TURN_QUEUE_SCHEMA_VERSION
+                else ()
+            )
+            if not selected_participant_ids:
+                selected_participant_ids = tuple(
+                    member.id for member in participants if member.kind == "agent"
+                )
+            pending_turns: tuple[Turn, ...] = ()
+            cancelled_turns: tuple[Turn, ...] = ()
+            turn_inputs: tuple[tuple[str, str], ...] = ()
+            if SCHEMA_VERSION >= GROUP_TURN_QUEUE_SCHEMA_VERSION:
+                turns_rows = await (
+                    await conn.execute(
+                        "SELECT id, input_message_id FROM turns WHERE session_id = ? "
+                        "AND input_message_id IS NOT NULL ORDER BY started_at, id",
+                        (session_id,),
+                    )
+                ).fetchall()
+                turn_inputs = tuple((item["id"], item["input_message_id"]) for item in turns_rows)
+                queue_rows = await (
+                    await conn.execute(
+                        """SELECT turns.*, queue.participant_id
+                           FROM session_group_turn_queue AS queue
+                           JOIN turns ON turns.id = queue.turn_id
+                           WHERE queue.session_id = ? AND turns.status IN ('pending', 'cancelled')
+                           ORDER BY queue.message_id, queue.position""",
+                        (session_id,),
+                    )
+                ).fetchall()
+                loaded_queue = tuple(
+                    replace(self._row_to_turn(item), participant_id=item["participant_id"])
+                    for item in queue_rows
+                )
+                pending_turns = tuple(item for item in loaded_queue if item.status == "pending")
+                cancelled_turns = tuple(
+                    item
+                    for item in loaded_queue
+                    if item.status == "cancelled" and item.started_at is None
+                )
             if member_state:
                 actor = next(member for member in participants if member.kind == "agent")
                 compaction = (
@@ -4244,6 +4531,10 @@ class SqliteSessionStore:
                 compaction=compaction,
                 panel=panel,
                 participants=participants,
+                selected_participant_ids=selected_participant_ids,
+                pending_turns=pending_turns,
+                cancelled_turns=cancelled_turns,
+                turn_inputs=turn_inputs,
             )
 
     async def create_tool_approval(self, approval: ToolApproval) -> None:
@@ -4530,7 +4821,7 @@ class SqliteSessionStore:
             await conn.execute(
                 f"""
                 SELECT participant.session_id, participant.id, participant.kind,
-                       participant.agent_id, role.role_id
+                       participant.agent_id, participant.display_name, role.role_id
                 FROM session_participants AS participant
                 LEFT JOIN session_participant_roles AS role
                   ON role.session_id = participant.session_id
@@ -4549,6 +4840,7 @@ class SqliteSessionStore:
                 {
                     "kind": row["kind"],
                     "agent_id": row["agent_id"],
+                    "display_name": row["display_name"],
                     "roles": [],
                 },
             )
@@ -4561,6 +4853,7 @@ class SqliteSessionStore:
                     kind=entry["kind"],
                     agent_id=entry["agent_id"],
                     role_ids=tuple(entry["roles"]),
+                    display_name=entry["display_name"],
                 )
                 for participant_id, entry in members.items()
             )
@@ -4583,12 +4876,17 @@ class SqliteSessionStore:
         def key(row) -> tuple[str, str | None]:
             return row["kind"], row["agent_id"] if row["kind"] == "agent" else None
 
+        # Only inherited messages need translation. Multiple local memberships
+        # can share an agent, so matching by agent would merge their histories.
         local = {key(row): row["id"] for row in rows if row["session_id"] == session_id}
-        return {
-            (row["session_id"], row["id"]): local[selector]
-            for row in rows
-            if (selector := key(row)) in local
-        }
+        projection = {}
+        for row in rows:
+            source = (row["session_id"], row["id"])
+            if row["session_id"] == session_id:
+                projection[source] = row["id"]
+            elif key(row) in local:
+                projection[source] = local[key(row)]
+        return projection
 
     @staticmethod
     def _project_participant(
@@ -6333,8 +6631,386 @@ class SqliteSessionStore:
                     display=message.command.display,
                 )
 
+    async def admit_group_turn(
+        self,
+        turn: Turn,
+        message: UserMessage,
+        *,
+        expected_count: int,
+        recipient_ids: Sequence[str],
+        queued_turns: Sequence[Turn],
+    ) -> None:
+        if SCHEMA_VERSION < GROUP_TURN_QUEUE_SCHEMA_VERSION:
+            raise StorageError("group turn queue storage is unavailable")
+        selected = tuple(recipient_ids)
+        async with self._agent_transaction() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT id FROM session_participants WHERE session_id = ? "
+                    "AND kind = 'agent' ORDER BY position",
+                    (turn.session_id,),
+                )
+            ).fetchall()
+            ordered_ids = tuple(row["id"] for row in rows)
+            if (
+                not selected
+                or len(set(selected)) != len(selected)
+                or any(recipient not in ordered_ids for recipient in selected)
+            ):
+                raise ValueError("recipients must be a nonempty set of session agent participants")
+            if selected != tuple(item for item in ordered_ids if item in selected):
+                raise ValueError("recipients must follow session membership order")
+            if len(queued_turns) != len(selected) - 1:
+                raise ValueError("one waiting turn is required for each remaining recipient")
+            if turn.status != "running" or turn.input_message_id != message.id:
+                raise ValueError("the first group turn must be running and link to its input")
+            if turn.participant_id != selected[0]:
+                raise ParticipantReferenceError(turn.participant_id or "", turn.session_id)
+            if turn.execution is not None and turn.execution.participant_id != selected[0]:
+                raise ParticipantReferenceError(turn.execution.participant_id, turn.session_id)
+            count = await (
+                await conn.execute(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?", (turn.session_id,)
+                )
+            ).fetchone()
+            actual_count = int(count[0])
+            if actual_count != expected_count:
+                raise SessionConflict(turn.session_id, expected_count, actual_count)
+            unfinished = await (
+                await conn.execute(
+                    "SELECT 1 FROM turns WHERE session_id = ? "
+                    "AND status IN ('running', 'pending') LIMIT 1",
+                    (turn.session_id,),
+                )
+            ).fetchone()
+            if unfinished is not None:
+                raise SessionConflict(turn.session_id, expected_count, actual_count)
+            for participant_id, queued in zip(selected[1:], queued_turns, strict=True):
+                if (
+                    queued.session_id != turn.session_id
+                    or queued.status != "pending"
+                    or queued.input_message_id != message.id
+                    or queued.participant_id != participant_id
+                    or queued.started_at is not None
+                    or queued.execution is not None
+                ):
+                    raise ValueError("waiting turns must be pending and have no execution snapshot")
+            message = bind_turn_input(turn, message)
+            await self._insert_turn(conn, turn)
+            await self._append_messages(conn, turn.session_id, [message], expected_count)
+            for queued in queued_turns:
+                await self._insert_turn(conn, queued)
+            await conn.executemany(
+                """INSERT INTO session_group_turn_queue
+                   (session_id, message_id, turn_id, participant_id, position)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (
+                    (turn.session_id, message.id, item.id, participant_id, position)
+                    for position, (participant_id, item) in enumerate(
+                        zip(selected, (turn, *queued_turns), strict=True)
+                    )
+                ),
+            )
+            await conn.execute(
+                "UPDATE sessions SET selected_participant_ids_json = ? WHERE id = ?",
+                (json.dumps(selected), turn.session_id),
+            )
+
+    async def stop_group_message(
+        self,
+        session_id: str,
+        message_id: str,
+        active_turn_id: str,
+        *,
+        partial_message: AssistantMessage | None,
+        finished_at: str,
+    ) -> bool:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                active = await (
+                    await conn.execute(
+                        """SELECT turns.* FROM turns
+                           JOIN session_group_turn_queue AS queue ON queue.turn_id = turns.id
+                           WHERE turns.id = ? AND turns.session_id = ?
+                             AND queue.message_id = ? AND turns.status = 'running'""",
+                        (active_turn_id, session_id, message_id),
+                    )
+                ).fetchone()
+                if active is None:
+                    return False
+                count_row = await (
+                    await conn.execute(
+                        "SELECT COUNT(*) FROM messages WHERE session_id = ?", (session_id,)
+                    )
+                ).fetchone()
+                expected_count = int(count_row[0])
+                if partial_message is not None:
+                    if (
+                        partial_message.turn_id != active_turn_id
+                        or partial_message.participant_id != active["participant_id"]
+                        or partial_message.tool_calls
+                        or any(not isinstance(part, TextPart) for part in partial_message.content)
+                        or not any(
+                            part.text.strip()
+                            for part in partial_message.content
+                            if isinstance(part, TextPart)
+                        )
+                    ):
+                        raise ValueError(
+                            "a cancelled partial answer must contain visible text "
+                            "for the active turn"
+                        )
+                    duplicate = await (
+                        await conn.execute(
+                            "SELECT 1 FROM messages WHERE session_id = ? AND id = ?",
+                            (session_id, partial_message.id),
+                        )
+                    ).fetchone()
+                    if duplicate is not None:
+                        return False
+                    await self._append_messages(conn, session_id, [partial_message], expected_count)
+                changed = await conn.execute(
+                    """UPDATE turns SET status = 'cancelled', reason = 'stopped', finished_at = ?
+                       WHERE id = ? AND status = 'running'""",
+                    (finished_at, active_turn_id),
+                )
+                if changed.rowcount != 1:
+                    return False
+                await conn.execute(
+                    """UPDATE turns SET status = 'cancelled', reason = 'stopped_before_dispatch',
+                       finished_at = ? WHERE id IN (
+                           SELECT turn_id FROM session_group_turn_queue
+                           WHERE session_id = ? AND message_id = ? AND turn_id != ?
+                       ) AND status = 'pending'""",
+                    (finished_at, session_id, message_id, active_turn_id),
+                )
+                if SCHEMA_VERSION >= TOOL_APPROVAL_SCHEMA_VERSION:
+                    await conn.execute(
+                        """UPDATE tool_approval_requests SET status = 'cancelled', updated_at = ?
+                           WHERE turn_id = ? AND status = 'pending'""",
+                        (finished_at, active_turn_id),
+                    )
+                checkpoint = await (
+                    await conn.execute(
+                        "SELECT * FROM user_input_checkpoints WHERE turn_id = ?",
+                        (active_turn_id,),
+                    )
+                ).fetchone()
+                if checkpoint is not None:
+                    await conn.execute(
+                        "INSERT OR IGNORE INTO user_input_resolutions "
+                        "(session_id, request_id, turn_id, actor_kind, actor_id, "
+                        "outcome, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            checkpoint["session_id"],
+                            checkpoint["request_id"],
+                            checkpoint["turn_id"],
+                            checkpoint["actor_kind"],
+                            checkpoint["actor_id"],
+                            UserInputOutcome.cancelled.value,
+                            finished_at,
+                        ),
+                    )
+                    await conn.execute(
+                        "DELETE FROM user_input_checkpoints WHERE turn_id = ?", (active_turn_id,)
+                    )
+                await conn.commit()
+                return True
+            except BaseException:
+                await conn.rollback()
+                raise
+
+    async def handoff_group_turn(
+        self,
+        turn_id: str,
+        *,
+        status: str,
+        finished_at: str,
+        next_started_at: str,
+        reason: str | None = None,
+        error_kind: str | None = None,
+        detail: str | None = None,
+        source: Author | None = None,
+    ) -> Turn | None:
+        if status not in {"finished", "failed", "cancelled"}:
+            raise ValueError("group handoff requires a terminal status")
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                current = await (
+                    await conn.execute(
+                        """SELECT turns.session_id, turns.input_message_id, queue.message_id
+                           FROM turns JOIN session_group_turn_queue AS queue
+                             ON queue.turn_id = turns.id
+                           WHERE turns.id = ? AND turns.status = 'running'""",
+                        (turn_id,),
+                    )
+                ).fetchone()
+                if current is None or current["input_message_id"] != current["message_id"]:
+                    return None
+                changed = await conn.execute(
+                    """UPDATE turns SET status = ?, reason = ?, error_kind = ?, detail = ?,
+                       finished_at = ?, source_kind = ?, source_id = ?
+                       WHERE id = ? AND status = 'running'""",
+                    (
+                        status,
+                        reason,
+                        error_kind,
+                        detail,
+                        finished_at,
+                        source.kind if status == "failed" and source else None,
+                        source.id if status == "failed" and source else None,
+                        turn_id,
+                    ),
+                )
+                if changed.rowcount != 1:
+                    return None
+                if status in {"failed", "cancelled"}:
+                    if SCHEMA_VERSION >= TOOL_APPROVAL_SCHEMA_VERSION:
+                        await conn.execute(
+                            """UPDATE tool_approval_requests SET status = ?, updated_at = ?
+                               WHERE turn_id = ? AND status = 'pending'""",
+                            (
+                                ToolApprovalRequestStatus.cancelled.value
+                                if status == "cancelled"
+                                else ToolApprovalRequestStatus.failed.value,
+                                finished_at,
+                                turn_id,
+                            ),
+                        )
+                    checkpoint = await (
+                        await conn.execute(
+                            "SELECT * FROM user_input_checkpoints WHERE turn_id = ?", (turn_id,)
+                        )
+                    ).fetchone()
+                    if checkpoint is not None:
+                        await conn.execute(
+                            "INSERT OR IGNORE INTO user_input_resolutions "
+                            "(session_id, request_id, turn_id, actor_kind, actor_id, "
+                            "outcome, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                checkpoint["session_id"],
+                                checkpoint["request_id"],
+                                checkpoint["turn_id"],
+                                checkpoint["actor_kind"],
+                                checkpoint["actor_id"],
+                                UserInputOutcome.cancelled.value,
+                                finished_at,
+                            ),
+                        )
+                        await conn.execute(
+                            "DELETE FROM user_input_checkpoints WHERE turn_id = ?", (turn_id,)
+                        )
+                if status == "failed" and reason == "backend_error":
+                    await self._place_backend_error(conn, current["session_id"], turn_id)
+                next_row = await (
+                    await conn.execute(
+                        """SELECT turns.id FROM turns
+                           JOIN session_group_turn_queue AS queue ON queue.turn_id = turns.id
+                           WHERE queue.session_id = ? AND queue.message_id = ?
+                             AND turns.status = 'pending'
+                           ORDER BY queue.position LIMIT 1""",
+                        (current["session_id"], current["message_id"]),
+                    )
+                ).fetchone()
+                if next_row is None:
+                    await conn.commit()
+                    return None
+                await conn.execute(
+                    "UPDATE turns SET status = 'running', started_at = ? "
+                    "WHERE id = ? AND status = 'pending'",
+                    (next_started_at, next_row["id"]),
+                )
+                turn_row = await (
+                    await conn.execute("SELECT * FROM turns WHERE id = ?", (next_row["id"],))
+                ).fetchone()
+                next_turn = self._row_to_turn(turn_row)
+                await conn.commit()
+                return next_turn
+            except BaseException:
+                await conn.rollback()
+                raise
+
+    async def reconcile_group_turns(
+        self, *, reason: str, detail: str, finished_at: str, source: Author
+    ) -> int:
+        if SCHEMA_VERSION < GROUP_TURN_QUEUE_SCHEMA_VERSION:
+            return 0
+        async with self._connect() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                running = await (
+                    await conn.execute(
+                        """SELECT turns.id, turns.session_id, turns.input_message_id
+                           FROM turns JOIN session_group_turn_queue AS queue
+                             ON queue.turn_id = turns.id
+                           WHERE turns.status = 'running'
+                             AND (SELECT COUNT(*) FROM session_participants AS participant
+                                  WHERE participant.session_id = turns.session_id
+                                    AND participant.kind = 'agent') > 1"""
+                    )
+                ).fetchall()
+                for turn in running:
+                    await conn.execute(
+                        """UPDATE turns SET status = 'failed', reason = ?, detail = ?,
+                           finished_at = ?, source_kind = ?, source_id = ?
+                           WHERE id = ? AND status = 'running'""",
+                        (reason, detail, finished_at, source.kind, source.id, turn["id"]),
+                    )
+                    if SCHEMA_VERSION >= TOOL_APPROVAL_SCHEMA_VERSION:
+                        await conn.execute(
+                            """UPDATE tool_approval_requests SET status = 'expired', updated_at = ?
+                               WHERE turn_id = ? AND status = 'pending'""",
+                            (finished_at, turn["id"]),
+                        )
+                    checkpoint = await (
+                        await conn.execute(
+                            "SELECT * FROM user_input_checkpoints WHERE turn_id = ?",
+                            (turn["id"],),
+                        )
+                    ).fetchone()
+                    if checkpoint is not None:
+                        await conn.execute(
+                            "INSERT OR IGNORE INTO user_input_resolutions "
+                            "(session_id, request_id, turn_id, actor_kind, actor_id, "
+                            "outcome, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                checkpoint["session_id"],
+                                checkpoint["request_id"],
+                                checkpoint["turn_id"],
+                                checkpoint["actor_kind"],
+                                checkpoint["actor_id"],
+                                UserInputOutcome.cancelled.value,
+                                finished_at,
+                            ),
+                        )
+                        await conn.execute(
+                            "DELETE FROM user_input_checkpoints WHERE turn_id = ?",
+                            (turn["id"],),
+                        )
+                await conn.execute(
+                    """UPDATE turns SET status = 'cancelled', reason = 'server_restarted',
+                       finished_at = ? WHERE status = 'pending' AND id IN (
+                           SELECT queue.turn_id FROM session_group_turn_queue AS queue
+                           WHERE (SELECT COUNT(*) FROM session_participants AS participant
+                                  WHERE participant.session_id = queue.session_id
+                                    AND participant.kind = 'agent') > 1
+                       )""",
+                    (finished_at,),
+                )
+                await conn.commit()
+                return len(running)
+            except BaseException:
+                await conn.rollback()
+                raise
+
     @staticmethod
     async def _insert_turn(conn: aiosqlite.Connection, turn: Turn) -> None:
+        if turn.max_steps_override is not None and turn.max_steps_override < 1:
+            raise ValueError("turn max steps override must be positive")
         session = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (turn.session_id,))
         if await session.fetchone() is None:
             raise SessionNotFound(turn.session_id)
@@ -6357,11 +7033,16 @@ class SqliteSessionStore:
             source.kind if source else None,
             source.id if source else None,
         )
+        if SCHEMA_VERSION >= GROUP_TURN_QUEUE_SCHEMA_VERSION:
+            columns += ", participant_id"
+            values += (turn.participant_id,)
+            columns += ", max_steps_override"
+            values += (turn.max_steps_override,)
         if SCHEMA_VERSION >= TURN_PARTICIPANT_STATE_SCHEMA_VERSION:
             execution = turn.execution
             encoded = None
             if execution is not None:
-                actor_id = await SqliteSessionStore._session_participant_id(
+                actor_id = turn.participant_id or await SqliteSessionStore._session_participant_id(
                     conn, turn.session_id, "agent"
                 )
                 if execution.participant_id != actor_id:
@@ -6402,7 +7083,9 @@ class SqliteSessionStore:
             if row is None:
                 return None
             turn = self._row_to_turn(row)
-            actor_id = await self._session_participant_id(conn, turn.session_id, "agent")
+            actor_id = turn.participant_id or await self._session_participant_id(
+                conn, turn.session_id, "agent"
+            )
             if actor_id != captured.participant_id:
                 raise ParticipantReferenceError(captured.participant_id, turn.session_id)
             execution = turn.execution.complete_from(captured) if turn.execution else captured
@@ -6872,7 +7555,14 @@ class SqliteSessionStore:
                     # second result or change the accepted resolution.
                     return None
                 checkpoint = _row_to_user_input(row)
-                cursor = await conn.execute("SELECT status FROM turns WHERE id = ?", (turn_id,))
+                turn_columns = (
+                    "status, participant_id"
+                    if SCHEMA_VERSION >= GROUP_TURN_QUEUE_SCHEMA_VERSION
+                    else "status"
+                )
+                cursor = await conn.execute(
+                    f"SELECT {turn_columns} FROM turns WHERE id = ?", (turn_id,)
+                )
                 turn = await cursor.fetchone()
                 if turn is None or turn["status"] != "running":
                     return None
@@ -6894,7 +7584,12 @@ class SqliteSessionStore:
                     # The linked result belongs to the agent that asked; the
                     # human answer stays an actor record.
                     participant_id=(
-                        await self._session_participant_id(conn, checkpoint.session_id, "agent")
+                        (
+                            turn["participant_id"]
+                            or await self._session_participant_id(
+                                conn, checkpoint.session_id, "agent"
+                            )
+                        )
                         if attributed
                         else None
                     ),
@@ -7219,6 +7914,10 @@ class SqliteSessionStore:
             if row["status"] == "failed" and kind is not None and producer_id is not None
             else None,
             execution=execution,
+            participant_id=row["participant_id"] if "participant_id" in row.keys() else None,
+            max_steps_override=(
+                row["max_steps_override"] if "max_steps_override" in row.keys() else None
+            ),
         )
 
     async def list(

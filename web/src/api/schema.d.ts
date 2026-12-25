@@ -199,6 +199,9 @@ export interface paths {
          *     With memory, the Memory API is available independently of the active workspace.
          *     With memory-permissions-v2, use the v2 Agent and Role create and patch
          *     operations. Settings reads expose the four canonical memory permissions.
+         *     multi-agent-chats requires agents and session-roles and enables ordered
+         *     group membership, recipient targeting, serial answer queues and
+         *     message-scoped Stop all.
          */
         get: operations["getInfo"];
         put?: never;
@@ -1626,6 +1629,9 @@ export interface paths {
          *     With session-roles, either creation mode accepts optional
          *     session_role_ids. They are validated as active roles and stored with the
          *     session; they add to the agent's current roles without changing the agent.
+         *     With multi-agent-chats, agent_participants creates an ordered group of
+         *     one to four independently named agent memberships. It cannot be combined
+         *     with agent_id, inline settings or top-level session_role_ids.
          */
         post: operations["createSession"];
         delete?: never;
@@ -1643,7 +1649,7 @@ export interface paths {
         };
         /**
          * Get a session
-         * @description Returns the session summary including active_turn_id (or null) and assignment state for delegated sessions.
+         * @description Returns the session summary including active_turn_id (or null), group recipient defaults and queued turns when multi-agent-chats is advertised, and assignment state for delegated sessions.
          */
         get: operations["getSession"];
         put?: never;
@@ -1769,6 +1775,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/messages/{message_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop all answers for a message
+         * @description Available with multi-agent-chats. Idempotently stops all work queued
+         *     for this user message and returns the current Session. A visible partial
+         *     answer from the active turn is committed once with status cancelled.
+         *     Turns cancelled before dispatch remain readable by message and
+         *     participant, but are never pending and have no start time, execution
+         *     snapshot or generated output. Previous completed answers are unchanged.
+         *     A retry for an older message cannot affect later work.
+         */
+        post: operations["cancelMessageTurns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/backend-errors": {
         parameters: {
             query?: never;
@@ -1854,7 +1886,7 @@ export interface paths {
         put?: never;
         /**
          * Submit command-aware session input
-         * @description Available with session-commands. Dispatches slash-prefixed text through invokeSessionCommand. A double leading slash escapes command parsing and removes one slash. Typed parts remain literal. Use turn overrides with ordinary input only.
+         * @description Available with session-commands. Dispatches slash-prefixed text through invokeSessionCommand. A double leading slash escapes command parsing and removes one slash. Typed parts remain literal. Use turn overrides and recipient_ids with ordinary input only. In group sessions, accepted recipients run serially in membership order and reference one stored message. New user messages while group answers are running or waiting return 409 answers_pending.
          */
         post: operations["submitSessionInput"];
         delete?: never;
@@ -1879,9 +1911,15 @@ export interface paths {
          *     and the id of the appended user message. Progress is observed through
          *     streamTurnEvents; closing that connection does not cancel the turn.
          *     The body carries exactly one of text (shorthand) or content (typed
-         *     parts), and optional overrides (backend_id, max_steps) that apply to
-         *     this turn only. The server assigns the turn ID and links the admitted
-         *     input to it. A client-supplied turn_id is a validation error.
+         *     parts), optional overrides (backend_id, max_steps), and optional
+         *     recipient_ids. Group recipients are distinct local agent membership IDs;
+         *     omission uses the last accepted selection, initially all group agents.
+         *     Successful selected turns run serially in membership order and reference
+         *     the same stored input. Rejections do not change the remembered selection.
+         *     In a group session new user input returns 409 answers_pending while any
+         *     answer is running or waiting, even if one recipient was selected. The
+         *     server assigns the turn ID and links the admitted input to it. A
+         *     client-supplied turn_id is a validation error.
          */
         post: operations["createTurn"];
         delete?: never;
@@ -3830,7 +3868,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "mcp_operator_required" | "mcp_integration_not_found" | "mcp_integration_in_use" | "mcp_revision_conflict" | "mcp_invalid_oauth_state" | "integration_credential_unavailable" | "integration_not_found" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "tool_approval_request_not_found" | "tool_approval_not_found" | "tool_approval_not_pending" | "tool_approval_ineligible" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "answers_pending" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "mcp_operator_required" | "mcp_integration_not_found" | "mcp_integration_in_use" | "mcp_revision_conflict" | "mcp_invalid_oauth_state" | "integration_credential_unavailable" | "integration_not_found" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "tool_approval_request_not_found" | "tool_approval_not_found" | "tool_approval_not_pending" | "tool_approval_ineligible" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
             /** @description Accessible active assignment sessions blocking deletion. */
             blocking_session_ids?: string[];
             /** @description Active turn blocking session admission, when known. */
@@ -3891,7 +3929,7 @@ export interface components {
             label?: string;
         };
         /**
-         * @description One fixed membership of a chat. Exactly one user and one agent
+         * @description One fixed membership of a chat. Exactly one user and one to four agents
          *     membership exist per session and neither is editable through the API.
          */
         SessionParticipant: {
@@ -3904,12 +3942,28 @@ export interface components {
             id: string;
             /** @description Stored agent reference. Present only on the agent membership. */
             agent_id?: string;
+            /** @description Session-local agent name, present on group agent memberships. */
+            display_name?: string;
             /**
              * @description Ordered session role selection owned by the agent membership.
              *     Present with session-roles and matching the session fields.
              */
             session_role_ids?: string[];
         } & unknown;
+        PendingTurn: {
+            id: string;
+            participant_id: string;
+            user_message_id: string;
+            /** @constant */
+            status: "queued";
+        };
+        CancelledQueuedTurn: {
+            id: string;
+            participant_id: string;
+            user_message_id: string;
+            /** @constant */
+            status: "cancelled";
+        };
         ProjectBoardColumn: {
             id: string;
             /** @enum {string} */
@@ -4041,7 +4095,25 @@ export interface components {
         OpenSpecArchive: {
             changes: components["schemas"]["OpenSpecChangeSummary"][];
         };
-        SessionCreate: components["schemas"]["SessionCreateByAgent"] | components["schemas"]["SessionCreateInline"];
+        SessionCreate: components["schemas"]["SessionCreateByAgent"] | components["schemas"]["SessionCreateGroup"] | components["schemas"]["SessionCreateInline"];
+        SessionCreateGroup: {
+            /** @description Optional session title. Omission or null produces an empty title. */
+            title?: string | null;
+            /** @description Requires projects. Omission or null creates a projectless session. */
+            project_id?: string | null;
+            /** @description Ordered agent memberships. Repeated agent IDs are allowed. */
+            agent_participants: components["schemas"]["AgentParticipantCreate"][];
+        };
+        AgentParticipantCreate: {
+            /** @description Opaque identifier of an active agent. */
+            agent_id: string;
+            /** @description Session-local name, trimmed and compared case-insensitively for uniqueness. */
+            display_name: string;
+            /** @description Requires session-roles. Active global role IDs granted only to this participant. */
+            session_role_ids?: string[];
+        };
+        /** @description Distinct local agent membership IDs. Omission uses the last accepted selection. */
+        RecipientIds: string[];
         SessionCreateByAgent: {
             /** @description Opaque identifier of the active agent to select. */
             agent_id: string;
@@ -4135,7 +4207,7 @@ export interface components {
             /** @description The configured agent and all distinct authors in the session. */
             participants: components["schemas"]["Participant"][];
             /**
-             * @description The fixed memberships of this chat: exactly one user and one agent,
+             * @description The fixed memberships of this chat: exactly one user and one to four agents,
              *     recorded at creation and independent of history paging. Membership
              *     IDs are opaque and confer no permissions.
              */
@@ -4148,6 +4220,12 @@ export interface components {
             agent_role_ids?: string[];
             /** @description Stored session role IDs in first occurrence order. Present when session-roles is advertised. Independent of the agent's current roles. */
             session_role_ids?: string[];
+            /** @description Last accepted recipient selection for the next ordinary group message. */
+            recipient_ids?: string[];
+            /** @description Queued selected turns in execution order, excluding the active turn. */
+            pending_turns?: components["schemas"]["PendingTurn"][];
+            /** @description Group turns cancelled before dispatch, readable by message and participant and never eligible to run. */
+            cancelled_turns?: components["schemas"]["CancelledQueuedTurn"][];
             /** @description Subset of session_role_ids that no longer resolves to an active role (missing or archived). Present when session-roles is advertised. These references are ignored for turns but retained for restoration. */
             unavailable_session_role_ids?: string[];
             panel?: components["schemas"]["SessionPanel"];
@@ -4256,7 +4334,7 @@ export interface components {
         GenerationInfo: {
             backend_id: string;
             model?: string | null;
-            /** @description Finish reason of the generation. `interrupted` marks a generation stopped by the harness. */
+            /** @description Finish reason of the generation. `interrupted` marks a generation stopped by the harness. `cancelled` marks visible partial text retained when group Stop all cancels an active answer. */
             finish_reason?: string | null;
             usage?: components["schemas"]["Usage"] | null;
             duration_ms?: number | null;
@@ -4404,6 +4482,8 @@ export interface components {
             finished_at?: string | null;
             /** @description Id of the user message appended for this turn. */
             user_message_id?: string | null;
+            /** @description Agent membership responsible for this turn, present for group answers. */
+            participant_id?: string;
             overrides?: components["schemas"]["TurnOverrides"];
         };
         SessionBackendError: {
@@ -4426,6 +4506,8 @@ export interface components {
             /** @description Backend error kind from the turn when available. */
             error_kind?: string;
             source?: components["schemas"]["Author"];
+            /** @description Session membership that owned the failed turn, when known. */
+            participant_id?: string;
         };
         TurnOverrides: {
             /** @description Backend id for this turn only. */
@@ -4632,7 +4714,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -5210,6 +5292,8 @@ export interface components {
         backendId: string;
         /** @description Opaque session identifier. */
         sessionId: string;
+        /** @description Opaque user message identifier. */
+        messageId: string;
         /** @description Opaque turn identifier. */
         turnId: string;
         /** @description Opaque structured input request identifier. */
@@ -9943,6 +10027,40 @@ export interface operations {
             };
         };
     };
+    cancelMessageTurns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+                /** @description Opaque user message identifier. */
+                message_id: components["parameters"]["messageId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current session after cancellation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Session or message not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listSessionBackendErrors: {
         parameters: {
             query?: {
@@ -10214,6 +10332,7 @@ export interface operations {
                     /** @description User text parts. */
                     content?: components["schemas"]["TextPart"][];
                     overrides?: components["schemas"]["TurnOverrides"];
+                    recipient_ids?: components["schemas"]["RecipientIds"];
                 } & (unknown | unknown);
             };
         };
@@ -10256,7 +10375,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Session busy (session_busy) or concurrent write (session_conflict). Delegated sessions reject interactive input (delegated_session_read_only). */
+            /** @description Session busy (session_busy), group answers pending (answers_pending), or concurrent write (session_conflict). Delegated sessions reject interactive input (delegated_session_read_only). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10285,6 +10404,7 @@ export interface operations {
                     /** @description User text parts. */
                     content?: components["schemas"]["TextPart"][];
                     overrides?: components["schemas"]["TurnOverrides"];
+                    recipient_ids?: components["schemas"]["RecipientIds"];
                 } & (unknown | unknown);
             };
         };
@@ -10327,7 +10447,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Session busy (a turn is already running). Delegated sessions reject interactive input (delegated_session_read_only). */
+            /** @description Session busy (session_busy), group answers pending (answers_pending), or delegated session read-only (delegated_session_read_only). */
             409: {
                 headers: {
                     [name: string]: unknown;

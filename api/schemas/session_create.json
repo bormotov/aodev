@@ -7,10 +7,59 @@
       "$ref": "#/$defs/SessionCreateByAgent"
     },
     {
+      "$ref": "#/$defs/SessionCreateGroup"
+    },
+    {
       "$ref": "#/$defs/SessionCreateInline"
     }
   ],
   "$defs": {
+    "SessionCreateGroup": {
+      "type": "object",
+      "required": ["agent_participants"],
+      "properties": {
+        "title": {
+          "type": ["string", "null"],
+          "description": "Optional session title. Omission or null produces an empty title."
+        },
+        "project_id": {
+          "type": ["string", "null"],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Requires projects. Omission or null creates a projectless session."
+        },
+        "agent_participants": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "description": "Ordered agent memberships. Repeated agent IDs are allowed.",
+          "items": {"$ref": "#/$defs/AgentParticipantCreate"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentParticipantCreate": {
+      "type": "object",
+      "required": ["agent_id", "display_name"],
+      "properties": {
+        "agent_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Opaque identifier of an active agent."
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Session-local name, trimmed and compared case-insensitively for uniqueness."
+        },
+        "session_role_ids": {
+          "type": "array",
+          "description": "Requires session-roles. Active global role IDs granted only to this participant.",
+          "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        }
+      },
+      "additionalProperties": false
+    },
     "SessionCreateByAgent": {
       "type": "object",
       "required": [

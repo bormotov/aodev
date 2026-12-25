@@ -69,4 +69,5 @@ def history_entry(turn: Turn, after_message_id: str | None) -> BackendErrorHisto
         error_kind=turn.error_kind,
         stored_detail=turn.detail,
         source=turn.source,
+        participant_id=turn.participant_id,
     )

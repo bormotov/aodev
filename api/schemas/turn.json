@@ -52,6 +52,11 @@
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
       "description": "Id of the user message appended for this turn."
     },
+    "participant_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Agent membership responsible for this turn, present for group answers."
+    },
     "overrides": {
       "type": ["object", "null"],
       "description": "Per-turn overrides applied to this turn only.",

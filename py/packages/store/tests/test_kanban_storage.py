@@ -50,8 +50,13 @@ async def test_v25_migrates_projects_and_sessions_with_a_verified_v24_backup(
     reopened = SqliteSessionStore(path)
     assert await reopened.list_projects() == (replace(project, board_enabled=True), sibling)
     restored = await reopened.get(session.id)
-    assert replace(restored, participants=()) == replace(session, participants=())
+    assert replace(restored, participants=(), selected_participant_ids=()) == replace(
+        session, participants=(), selected_participant_ids=()
+    )
     assert {participant.kind for participant in restored.participants} == {"user", "agent"}
+    assert restored.selected_participant_ids == tuple(
+        participant.id for participant in restored.agent_participants
+    )
     assert await reopened.is_board_enabled(project.workspace_id, project.id)
     assert not await reopened.is_board_enabled(sibling.workspace_id, sibling.id)
     async with reopened._connect() as conn:
