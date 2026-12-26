@@ -69,6 +69,78 @@ test("the composer regains focus after a turn so typing continues", async ({
   await expect(composer).toHaveValue("w");
 });
 
+for (const branching of [true, false]) {
+  test(`Stop keeps Send's position ${branching ? "with" : "without"} branching`, async ({
+    page,
+    request,
+  }) => {
+    await seedSession(request);
+    if (!branching) {
+      await page.route("**/v1/info", async (route) => {
+        const response = await route.fetch();
+        const info = await response.json();
+        await route.fulfill({
+          response,
+          json: {
+            ...info,
+            capabilities: info.capabilities.filter(
+              (capability: string) => capability !== "session-branching",
+            ),
+          },
+        });
+      });
+    }
+    await page.goto("/#token=e2e-secret");
+    const field = page.getByRole("textbox", { name: "Message", exact: true });
+    const row = page.locator(".composer-input");
+    const send = row.getByRole("button", { name: "Send", exact: true });
+    const branch = row.getByRole("button", { name: "Send in new branch" });
+    const stop = row.getByRole("button", { name: "Stop", exact: true });
+    const measure = () =>
+      row.evaluate((element) => {
+        const field = element
+          .querySelector("textarea")
+          ?.getBoundingClientRect();
+        const button = element.querySelector("button")?.getBoundingClientRect();
+        if (!field || !button)
+          throw new Error("Missing composer field or action");
+        return {
+          fieldWidth: field.width,
+          fieldHeight: field.height,
+          gap: button.left - field.right,
+          button: button.toJSON(),
+          unusedWidth: element.getBoundingClientRect().right - button.right,
+        };
+      });
+
+    await expect(branch).toHaveCount(branching ? 1 : 0);
+    await expect(send).toHaveAttribute("title", "Send");
+    if (branching) {
+      await expect(branch).toHaveAttribute("title", "Send in new branch");
+    }
+    await field.fill("//slow");
+    const before = await measure();
+    expect(before.unusedWidth > 0).toBe(branching);
+    await field.press("Enter");
+    await expect(stop).toBeVisible();
+    await expect(row.getByRole("button")).toHaveCount(1);
+    await expect(send).toHaveCount(0);
+    await expect(branch).toHaveCount(0);
+    await expect(field).toBeDisabled();
+    expect
+      .soft(await measure(), "composer geometry while waiting")
+      .toEqual(before);
+
+    await stop.click();
+    await expect(field).toBeEnabled();
+    await expect(send).toBeVisible();
+    await expect(branch).toHaveCount(branching ? 1 : 0);
+    expect(await measure(), "composer geometry after cancellation").toEqual(
+      before,
+    );
+  });
+}
+
 test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("alert")).toContainText("Unauthorized");
@@ -226,7 +298,8 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.keyboard.press("Enter");
   const stop = page.getByRole("button", { name: "Stop" });
   await expect(stop).toBeVisible();
-  await expect(stop.locator("svg.lucide-square")).toBeVisible();
+  await expect(stop).toHaveAttribute("title", "Stop");
+  await expect(stop.locator("svg")).toBeVisible();
   for (const appearance of [
     { width: 375, height: 800, colorScheme: "light" as const },
     { width: 1280, height: 800, colorScheme: "dark" as const },
@@ -268,7 +341,8 @@ test("session lifecycle and streaming recovery", async ({ page }) => {
   await page.reload();
   const reloadedStop = page.getByRole("button", { name: "Stop" });
   await expect(reloadedStop).toBeVisible();
-  await expect(reloadedStop.locator("svg.lucide-square")).toBeVisible();
+  await expect(reloadedStop).toHaveAttribute("title", "Stop");
+  await expect(reloadedStop.locator("svg")).toBeVisible();
   await reloadedStop.click();
   await expect(
     page.getByRole("paragraph").filter({ hasText: "Turn cancelled." }),

@@ -1,5 +1,5 @@
 import { AxeBuilder } from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 
 import { AUTH, resetSessions, seedSession, seedSessions } from "./helpers";
 
@@ -111,6 +111,61 @@ test("layout metrics at 1280x800", async ({ page, request }) => {
   await expect(page.locator(".session-open").first()).toBeVisible();
   await page.locator(".session-open").first().focus();
   await expect(page.locator(".session-open").first()).toBeFocused();
+});
+
+test("composer actions stay top-aligned as the draft expands", async ({
+  page,
+  request,
+}) => {
+  await seedSession(request);
+  await page.goto("/#token=e2e-secret");
+  const field = page.getByRole("textbox", { name: "Message", exact: true });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const branch = page.getByRole("button", { name: "Send in new branch" });
+  await expect(field).toBeFocused();
+  await expect(send).toBeVisible();
+  await expect(branch).toBeVisible();
+
+  const rootFontSize = await page.evaluate(() =>
+    parseFloat(getComputedStyle(document.documentElement).fontSize),
+  );
+  const bounds = async (locator: Locator) => {
+    const box = await locator.boundingBox();
+    if (!box) throw new Error(`Missing bounds for ${locator}`);
+    return box;
+  };
+  const restingActions = await Promise.all([bounds(send), bounds(branch)]);
+  for (const state of ["resting", "multiline", "resized"]) {
+    const fieldBox = await bounds(field);
+    const [sendBox, branchBox] = await Promise.all([send, branch].map(bounds));
+    expect
+      .soft(sendBox.x - fieldBox.x - fieldBox.width, `${state} field gap`)
+      .toBeCloseTo(0.75 * rootFontSize, 1);
+    for (const [index, box] of [sendBox, branchBox].entries()) {
+      expect
+        .soft(box.y - fieldBox.y, `${state} action ${index + 1} top offset`)
+        .toBeCloseTo(0, 1);
+      expect(box.width).toBe(restingActions[index]?.width);
+      expect(box.height).toBe(restingActions[index]?.height);
+    }
+
+    if (state === "resting") {
+      await field.fill("First line\nSecond line\nThird line");
+      await expect
+        .poll(async () => (await bounds(field)).height)
+        .toBeGreaterThan(fieldBox.height);
+    } else if (state === "multiline") {
+      const x = fieldBox.x + fieldBox.width - 4;
+      const y = fieldBox.y + fieldBox.height - 4;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 48, { steps: 4 });
+      await page.mouse.up();
+      await expect
+        .poll(async () => (await bounds(field)).height)
+        .toBeGreaterThan(fieldBox.height);
+    }
+  }
 });
 
 test("conversation header stays compact at a narrow viewport", async ({

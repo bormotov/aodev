@@ -1720,8 +1720,20 @@ details[open] > .transcript-disclosure .transcript-chevron {
 .composer-input {
   position: relative;
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+.composer-actions {
+  display: grid;
+  flex: none;
+  grid-template-columns: var(--composer-line);
+  grid-auto-flow: column;
+  grid-auto-columns: var(--composer-line);
+  align-items: start;
   gap: 0.35rem;
+}
+.composer-actions-branching {
+  grid-template-columns: repeat(2, var(--composer-line));
 }
 .mention-suggestions {
   position: absolute;
@@ -1812,7 +1824,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
   min-height: var(--composer-line);
 }
 .composer-action {
-  flex: none;
   height: var(--composer-line);
   border-radius: var(--radius-sm);
 }

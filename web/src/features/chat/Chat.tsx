@@ -9,7 +9,6 @@ import {
   FileText,
   Lightbulb,
   PanelRight,
-  Square,
   Wrench,
 } from "lucide-react";
 import {
@@ -2659,80 +2658,116 @@ export function Chat({
                   ))}
                 </div>
               )}
-              {turnId ? (
-                <>
-                  <button
-                    type="button"
-                    className="composer-action composer-action-icon composer-action-danger"
-                    onClick={stop}
-                    aria-label={ui.stop}
-                  >
-                    <Square size={14} fill="currentColor" aria-hidden="true" />
-                  </button>
-                  {groupSession && (
-                    <Button
-                      variant="secondary"
-                      onClick={() => void stopAll()}
-                      disabled={
-                        !activeTurn.data?.user_message_id && !pending?.id
-                      }
-                    >
-                      Stop all
-                    </Button>
-                  )}
-                </>
-              ) : (
-                <TooltipProvider>
-                  <Tooltip text={ui.send}>
-                    <Button
-                      variant="primary"
-                      className="composer-action composer-action-icon"
-                      onClick={() => void send()}
-                      disabled={
-                        !input.trim() ||
-                        sending ||
-                        (groupSession && !selectedRecipients.length)
-                      }
-                      aria-label={ui.send}
-                    >
-                      {/* Google Material Symbols: North (Outlined, Apache-2.0). */}
-                      <svg
-                        width="24"
-                        height="24"
-                        viewBox="0 -960 960 960"
-                        fill="currentColor"
-                        aria-hidden="true"
+              <div
+                className={
+                  branching
+                    ? "composer-actions composer-actions-branching"
+                    : "composer-actions"
+                }
+              >
+                {turnId ? (
+                  <TooltipProvider>
+                    <Tooltip text={ui.stop}>
+                      <button
+                        type="button"
+                        className="composer-action composer-action-icon composer-action-danger"
+                        onClick={stop}
+                        aria-label={ui.stop}
+                        title={ui.stop}
                       >
-                        <path d="M440-80v-647L256-544l-56-56 280-280 280 280-56 57-184-184v647h-80Z" />
-                      </svg>
-                    </Button>
-                  </Tooltip>
-                  {branching && (
-                    <Tooltip text={ui.sendInNewBranch}>
-                      <Button
-                        className="composer-action composer-action-icon"
-                        onClick={() => {
-                          if (branching && composerEnabled && input.trim())
-                            void submitBranch({ kind: "text", text: input });
-                        }}
-                        disabled={!input.trim() || sending}
-                        aria-label={ui.sendInNewBranch}
-                      >
-                        {/* Google Material Symbols: Fork Right (Outlined, Apache-2.0). */}
+                        {/* Google Material Symbols: Stop (Outlined, filled, Apache-2.0). */}
                         <svg
-                          width="26"
-                          height="26"
+                          width="24"
+                          height="24"
                           viewBox="0 -960 960 960"
                           fill="currentColor"
                           aria-hidden="true"
                         >
-                          <path d="M360-120v-567l-64 63-56-56 160-160 160 160-56 57-64-64v261q35-31 79-44.5t88-13.5q11 0 21 1t19 3l-63-64 56-56 160 160-160 160-56-56 63-64q-11-2-22-3.5t-22-1.5q-54 0-99.5 30.5T440-280v160h-80Z" />
+                          <path d="M240-240v-480h480v480H240Z" />
+                        </svg>
+                      </button>
+                    </Tooltip>
+                    {groupSession && (
+                      <Tooltip text={ui.stopAll}>
+                        <Button
+                          variant="secondary"
+                          className="composer-action composer-action-icon"
+                          onClick={() => void stopAll()}
+                          disabled={
+                            !activeTurn.data?.user_message_id && !pending?.id
+                          }
+                          aria-label={ui.stopAll}
+                          title={ui.stopAll}
+                        >
+                          {/* Google Material Symbols: Filter None (Outlined, Apache-2.0). */}
+                          <svg
+                            width="24"
+                            height="24"
+                            viewBox="0 -960 960 960"
+                            fill="currentColor"
+                            aria-hidden="true"
+                          >
+                            <path d="M320-240q-33 0-56.5-23.5T240-320v-480q0-33 23.5-56.5T320-880h480q33 0 56.5 23.5T880-800v480q0 33-23.5 56.5T800-240H320Zm0-80h480v-480H320v480ZM160-80q-33 0-56.5-23.5T80-160v-560h80v560h560v80H160Zm160-720v480-480Z" />
+                          </svg>
+                        </Button>
+                      </Tooltip>
+                    )}
+                  </TooltipProvider>
+                ) : (
+                  <TooltipProvider>
+                    <Tooltip text={ui.send}>
+                      <Button
+                        variant="primary"
+                        className="composer-action composer-action-icon"
+                        onClick={() => void send()}
+                        disabled={
+                          !input.trim() ||
+                          sending ||
+                          (groupSession && !selectedRecipients.length)
+                        }
+                        aria-label={ui.send}
+                        title={ui.send}
+                      >
+                        {/* Google Material Symbols: North (Outlined, Apache-2.0). */}
+                        <svg
+                          width="24"
+                          height="24"
+                          viewBox="0 -960 960 960"
+                          fill="currentColor"
+                          aria-hidden="true"
+                        >
+                          <path d="M440-80v-647L256-544l-56-56 280-280 280 280-56 57-184-184v647h-80Z" />
                         </svg>
                       </Button>
                     </Tooltip>
-                  )}
-                </TooltipProvider>
-              )}
+                    {branching && (
+                      <Tooltip text={ui.sendInNewBranch}>
+                        <Button
+                          className="composer-action composer-action-icon"
+                          onClick={() => {
+                            if (branching && composerEnabled && input.trim())
+                              void submitBranch({ kind: "text", text: input });
+                          }}
+                          disabled={!input.trim() || sending}
+                          aria-label={ui.sendInNewBranch}
+                          title={ui.sendInNewBranch}
+                        >
+                          {/* Google Material Symbols: Fork Right (Outlined, Apache-2.0). */}
+                          <svg
+                            width="26"
+                            height="26"
+                            viewBox="0 -960 960 960"
+                            fill="currentColor"
+                            aria-hidden="true"
+                          >
+                            <path d="M360-120v-567l-64 63-56-56 160-160 160 160-56 57-64-64v261q35-31 79-44.5t88-13.5q11 0 21 1t19 3l-63-64 56-56 160 160-160 160-56-56 63-64q-11-2-22-3.5t-22-1.5q-54 0-99.5 30.5T440-280v160h-80Z" />
+                          </svg>
+                        </Button>
+                      </Tooltip>
+                    )}
+                  </TooltipProvider>
+                )}
+              </div>
             </div>
             <div className="composer-chip">
               <StatusDot

@@ -137,6 +137,9 @@ test("restores a stopped group answer and queued cancellation after reload", asy
   await expect(page.getByText("Partial answer before waiting.")).toBeVisible();
   const stopAll = page.getByRole("button", { name: "Stop all" });
   await expect(stopAll).toBeEnabled();
+  await expect(stopAll).toHaveAttribute("title", "Stop all");
+  await expect(stopAll).toHaveText("");
+  await expect(stopAll.locator("svg")).toBeVisible();
   await stopAll.click();
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Responders" }).click();

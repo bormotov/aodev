@@ -711,6 +711,7 @@ export const text = {
   turnBackend: "Backend for this turn",
   sessionDefault: "Session default",
   stop: "Stop",
+  stopAll: "Stop all",
   send: "Send",
   sendInNewBranch: "Send in new branch",
   invalidUrl:
