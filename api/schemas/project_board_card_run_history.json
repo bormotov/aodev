@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_card_run_history.json",
+  "title": "ProjectBoardCardRunHistory",
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/ProjectBoardCardRunHistoryItem"}
+    }
+  },
+  "required": ["items"],
+  "additionalProperties": false,
+  "$defs": {
+    "ProjectBoardCardRunHistoryItem": {
+      "type": "object",
+      "properties": {
+        "launch_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "session_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "task_type": {"$ref": "https://aodev.dev/schemas/project_board_task_type.json"},
+        "created_at": {"type": "string", "format": "date-time"},
+        "available": {"type": "boolean"}
+      },
+      "required": ["launch_id", "session_id", "task_type", "created_at", "available"],
+      "additionalProperties": false
+    }
+  }
+}

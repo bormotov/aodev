@@ -88,6 +88,8 @@
         "project_board_card_not_found",
         "project_board_column_not_found",
         "project_board_creation_conflict",
+        "project_board_run_conflict",
+        "project_board_task_type_conflict",
         "project_board_move_conflict",
         "openspec_unavailable",
         "openspec_change_not_found",

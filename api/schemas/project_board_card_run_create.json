@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_card_run_create.json",
+  "title": "ProjectBoardCardRunCreate",
+  "type": "object",
+  "properties": {
+    "launch_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "task_type": {"$ref": "https://aodev.dev/schemas/project_board_task_type.json"},
+    "agent_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "session_role_ids": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+    },
+    "agent_participants": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "items": {"$ref": "https://aodev.dev/schemas/session_create.json#/$defs/AgentParticipantCreate"}
+    }
+  },
+  "oneOf": [
+    {"required": ["agent_id"], "not": {"required": ["agent_participants"]}},
+    {"required": ["agent_participants"], "not": {"required": ["agent_id"]}}
+  ],
+  "required": ["launch_id", "task_type"],
+  "additionalProperties": false
+}

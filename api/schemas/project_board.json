@@ -126,6 +126,10 @@
           "minLength": 1,
           "pattern": "\\S"
         },
+        "task_type": {
+          "type": "string",
+          "enum": ["task", "bug", "feature", "improvement"]
+        },
         "description": {
           "type": [
             "string",

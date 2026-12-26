@@ -94,6 +94,8 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `project_board_column_not_found` | 404 | The column is absent from the selected board |
 | `project_board_card_not_found` | 404 | The card is absent from the selected board |
 | `project_board_creation_conflict` | 409 | The creation identifier was used with different input |
+| `project_board_run_conflict` | 409 | A launch identifier was reused with different input |
+| `project_board_task_type_conflict` | 409 | The card task type changed after launch review |
 | `project_board_move_conflict` | 409 | The action is unavailable in the card's current column |
 | `openspec_unavailable` | 404 | The selected project has not enabled OpenSpec support |
 | `openspec_change_not_found` | 404 | The requested OpenSpec change does not exist |
@@ -131,6 +133,16 @@ Use the deployment's normal project authentication for all requests.
 | GET | `/board/cards/{card_id}` | Read a card by its stable ID |
 | POST | `/board/cards/{card_id}/take` | Move a backlog card into progress and record the caller |
 | POST | `/board/cards/{card_id}/finish` | Move an in-progress card to Done and retain the taker |
+
+Servers advertising `project-board-runs` also include `task_type` on cards, accept it during
+creation, and support a strict merge PATCH with `{"task_type":"bug"}`. The type defaults to
+`task`; the accepted values are `task`, `bug`, `feature` and `improvement`. A run POST to
+`/board/cards/{card_id}/runs` includes a caller-generated `launch_id`, the reviewed `task_type`,
+and either `agent_id` for one participant or `agent_participants` for two to four. The card's
+nonblank description becomes the exact first user message. Replaying the same launch ID and
+input returns the original session; changed input conflicts. GET on the same path returns newest-
+first history and marks deleted sessions unavailable. Successful edits and launches publish one
+`board.updated` event.
 
 A matching creation retry returns `201`, the same `Location` and the card's
 current state. Use a new creation identifier for each intended card, including

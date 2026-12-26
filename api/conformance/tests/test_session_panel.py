@@ -181,3 +181,121 @@ def test_board_change_events_reach_project_sessions(panel_api: httpx.Client) -> 
     ) as replay:
         _, _, replayed = next_event(replay, "board.updated")
         assert replayed["project_id"] == first["id"]
+
+
+def test_board_type_edit_and_run_emit_one_event(panel_api: httpx.Client) -> None:
+    client = panel_api
+    info = assert_json(client.get("/info"), 200, "info")
+    capabilities = set(info["capabilities"])
+    if "project-board-runs" not in capabilities:
+        pytest.skip("implementation does not advertise project-board-runs")
+    workspace = info["active_workspace_id"]
+    collection = f"/workspaces/{workspace}/projects"
+    project = assert_json(
+        client.post(collection, json={"name": f"Panel runs {uuid4().hex}"}), 201, "project"
+    )
+    detail = f"{collection}/{project['id']}"
+    card_session: dict | None = None
+    run_session: str | None = None
+    agent_id: str | None = None
+    try:
+        assert_json(
+            client.patch(
+                detail,
+                json={"board_enabled": True},
+                headers={"Content-Type": MERGE_PATCH},
+            ),
+            200,
+            "project",
+        )
+        card_session = create_session(client, project["id"])
+        board = f"{detail}/board"
+        card = assert_json(
+            client.post(
+                f"{board}/cards",
+                json={
+                    "creation_id": uuid4().hex,
+                    "title": "Type edit event",
+                    "description": "Start this work",
+                },
+            ),
+            201,
+            "project_board_card",
+        )
+        card_path = f"{board}/cards/{card['id']}"
+
+        with open_events(client, f"/sessions/{card_session['id']}/events") as live:
+            assert_json(
+                client.patch(
+                    card_path,
+                    json={"task_type": "bug"},
+                    headers={"Content-Type": MERGE_PATCH},
+                ),
+                200,
+                "project_board_card",
+            )
+            _, event_id, data = next_event(live, "board.updated")
+            assert data["project_id"] == project["id"]
+        with open_events(
+            client,
+            f"/sessions/{card_session['id']}/events",
+            last_event_id=event_id,
+            timeout=httpx.Timeout(10, read=0.3),
+        ) as replay:
+            try:
+                duplicate = next_event(replay, "board.updated")
+            except httpx.ReadTimeout:
+                pass
+            else:
+                pytest.fail(f"card type edit emitted duplicate board event: {duplicate}")
+
+        from test_agents import create_agent
+
+        backends_response = client.get("/backends")
+        assert backends_response.status_code == 200, backends_response.text
+        backend_ids = [item["id"] for item in backends_response.json()["backends"]]
+        assert backend_ids
+        agent = create_agent(
+            client, "conformance" if "conformance" in backend_ids else backend_ids[0]
+        )
+        agent_id = agent["id"]
+        launch_body = {
+            "launch_id": uuid4().hex,
+            "task_type": "bug",
+            "agent_id": agent_id,
+        }
+        with open_events(client, f"/sessions/{card_session['id']}/events") as live:
+            started = assert_json(
+                client.post(f"{card_path}/runs", json=launch_body),
+                201,
+                "project_board_card_run",
+            )
+            run_session = started["session_id"]
+            _, event_id, data = next_event(live, "board.updated")
+            assert data["project_id"] == project["id"]
+        replayed_launch = assert_json(
+            client.post(f"{card_path}/runs", json=launch_body),
+            201,
+            "project_board_card_run",
+        )
+        assert replayed_launch == started
+        with open_events(
+            client,
+            f"/sessions/{card_session['id']}/events",
+            last_event_id=event_id,
+            timeout=httpx.Timeout(10, read=0.3),
+        ) as replay:
+            try:
+                duplicate = next_event(replay, "board.updated")
+            except httpx.ReadTimeout:
+                pass
+            else:
+                pytest.fail(f"card run emitted duplicate board event: {duplicate}")
+    finally:
+        if run_session is not None:
+            client.delete(f"/sessions/{run_session}")
+        if card_session is not None:
+            client.delete(f"/sessions/{card_session['id']}")
+        client.delete(detail)
+        if agent_id is not None:
+            client.post(f"/agents/{agent_id}/archive")

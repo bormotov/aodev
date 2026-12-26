@@ -13,6 +13,13 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Message count and last activity | Secondary text in the sidebar and conversation header |
 | Backend | Backend for the next message on the composer chip, and configuration in Details |
 | Session panel, project board and OpenSpec | A panel control in the conversation header when the server supports the session panel and at least one tab is available; the board lives in the panel's Board tab and OpenSpec work in its OpenSpec tab |
+
+Project board task types and Run controls appear only when the server advertises
+`project-board-runs`. Keep the type selector labelled and keyboard-operable. Run opens a
+reviewable participant selection initialized from the current session, with explicit Add and
+Remove controls and a visible one-to-four member bound. Explain a blank card description beside
+the disabled Run action. Keep retry errors and stale type conflicts beside the dialog controls;
+history links must identify unavailable chats without presenting dead links.
 | Backend settings | System Backends tab: the list selects the backend and the detail shows its settings |
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
 | Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; current agent values in conversation Details |

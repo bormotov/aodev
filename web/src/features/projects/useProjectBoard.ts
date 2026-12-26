@@ -10,9 +10,11 @@ import type { components } from "../../api/schema";
 type Api = ReturnType<typeof createApi>;
 type NewCard = components["schemas"]["ProjectBoardCardCreate"];
 type ColumnPatch = components["schemas"]["ProjectBoardColumnPatch"];
+type CardPatch = components["schemas"]["ProjectBoardCardPatch"];
 type BoardChange =
   | { action: "create"; body: NewCard }
   | { action: "rename"; columnId: string; body: ColumnPatch }
+  | { action: "type"; cardId: string; body: CardPatch }
   | {
       action: components["schemas"]["ProjectBoardTransition"]["action"];
       cardId: string;
@@ -101,6 +103,62 @@ export function useBoardCard(
   });
 }
 
+export function useBoardRuns(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  cardId: string | undefined,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: [
+      ...boardCardKey(baseUrl, workspaceId, projectId, cardId),
+      "runs",
+    ],
+    queryFn:
+      cardId && enabled
+        ? async ({ signal }) => {
+            const result = await api.GET(`${boardPath}/cards/{card_id}/runs`, {
+              params: {
+                path: {
+                  workspace_id: workspaceId,
+                  project_id: projectId,
+                  card_id: cardId,
+                },
+              },
+              signal,
+            });
+            if (!result.data)
+              throw new ApiError(result.response.status, result.error);
+            return result.data;
+          }
+        : skipToken,
+    refetchOnMount: "always",
+  });
+}
+
+export async function startBoardRun(
+  api: Api,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+  body: components["schemas"]["ProjectBoardCardRunCreate"],
+) {
+  const result = await api.POST(`${boardPath}/cards/{card_id}/runs`, {
+    params: {
+      path: {
+        workspace_id: workspaceId,
+        project_id: projectId,
+        card_id: cardId,
+      },
+    },
+    body,
+  });
+  if (!result.data) throw new ApiError(result.response.status, result.error);
+  return result.data;
+}
+
 export function useBoardMutation(
   api: Api,
   baseUrl: string,
@@ -124,6 +182,16 @@ export function useBoardMutation(
         case "rename": {
           const result = await api.PATCH(`${boardPath}/columns/{column_id}`, {
             params: { path: { ...path, column_id: change.columnId } },
+            headers: { "Content-Type": "application/merge-patch+json" },
+            body: change.body,
+          });
+          if (!result.data)
+            throw new ApiError(result.response.status, result.error);
+          break;
+        }
+        case "type": {
+          const result = await api.PATCH(`${boardPath}/cards/{card_id}`, {
+            params: { path: { ...path, card_id: change.cardId } },
             headers: { "Content-Type": "application/merge-patch+json" },
             body: change.body,
           });

@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_task_type.json",
+  "title": "ProjectBoardTaskType",
+  "type": "string",
+  "enum": ["task", "bug", "feature", "improvement"]
+}

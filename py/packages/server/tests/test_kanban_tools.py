@@ -9,7 +9,7 @@ import pytest
 from aodev_core.domain import Capabilities, ToolCall, ToolMessage, ToolMode
 from aodev_core.inference import Done, TextDelta, ToolCallChunk
 from aodev_inference.apple_fm.sdk import is_supported_tool_schema
-from aodev_server.kanban_tools import ADD, BOARD_GUIDES, FINISH, INSPECT, TAKE
+from aodev_server.kanban_tools import ADD, BOARD_GUIDES, FINISH, INSPECT, TAKE, project_board_tools
 from aodev_server.managed_config import resolve_configuration
 from aodev_store import SqliteSessionStore
 from starlette.testclient import TestClient
@@ -124,6 +124,15 @@ def test_project_board_tools_use_session_scope_and_original_taker(tmp_path: Path
         assert backend.calls == 5
         sibling_card = client.get(f"{sibling}/board/cards/{backend.foreign_id}").json()
         assert sibling_card["taker"] is None
+
+
+def test_project_board_agent_tools_do_not_start_runs(tmp_path: Path) -> None:
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    tools = project_board_tools(store, "workspace", "project", None)
+    names = {tool.spec.name for tool in tools}
+    assert names == BOARD_TOOLS
+    assert "project_board_run" not in names
+    assert "project_board_start_run" not in names
 
 
 @pytest.mark.parametrize("scenario", ["projectless", "tool-disabled", "board-disabled", "raced"])

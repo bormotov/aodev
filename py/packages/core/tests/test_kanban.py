@@ -1,11 +1,15 @@
 from dataclasses import replace
 
 import pytest
+from aodev_core.domain import SessionAgentMemberConfig
 from aodev_core.kanban import (
     BoardAction,
     BoardCard,
     BoardColumn,
     BoardMoveConflict,
+    BoardRunHistoryRef,
+    BoardRunLaunch,
+    BoardTaskType,
     BoardTransition,
     ColumnRole,
     ProjectBoard,
@@ -64,3 +68,36 @@ def test_board_rename_preserves_role_and_transitions() -> None:
             BoardTransition(doing.id, BoardAction.FINISH, done.id),
         )
     )
+
+
+def test_board_card_defaults_and_validates_task_type() -> None:
+    assert BoardCard("card", "backlog", "Do work").task_type is BoardTaskType.TASK
+    assert BoardCard("card", "backlog", "Fix", task_type="bug").task_type is BoardTaskType.BUG
+    with pytest.raises(ValueError, match="task type"):
+        BoardCard("card", "backlog", "Do work", task_type="unknown")
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+def test_board_run_launch_accepts_one_to_four_memberships(count: int) -> None:
+    members = tuple(SessionAgentMemberConfig("agent", f"Member {index}") for index in range(count))
+    launch = BoardRunLaunch("launch", BoardTaskType.FEATURE, "  Keep literal  ", members)
+
+    assert launch.task_type is BoardTaskType.FEATURE
+    assert launch.description == "  Keep literal  "
+    assert len(launch.participants) == count
+
+
+@pytest.mark.parametrize("count", [0, 5])
+def test_board_run_launch_rejects_membership_counts_outside_bounds(count: int) -> None:
+    members = tuple(SessionAgentMemberConfig("agent", f"Member {index}") for index in range(count))
+    with pytest.raises(ValueError, match="one and four"):
+        BoardRunLaunch("launch", BoardTaskType.TASK, "Do work", members)
+
+
+def test_board_run_launch_rejects_blank_description_and_history_is_typed() -> None:
+    member = SessionAgentMemberConfig("agent", "Member")
+    with pytest.raises(ValueError, match="description"):
+        BoardRunLaunch("launch", BoardTaskType.TASK, " \t", (member,))
+
+    reference = BoardRunHistoryRef("launch", "session", "turn", "bug", "2026-01-01T00:00:00Z", True)
+    assert reference.task_type is BoardTaskType.BUG

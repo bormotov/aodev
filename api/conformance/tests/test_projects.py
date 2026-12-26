@@ -339,6 +339,11 @@ def board_api(base_url: str) -> Iterator[tuple[httpx.Client, str, str]]:
     yield from _project_api(base_url, "project-kanban-board")
 
 
+@pytest.fixture
+def board_runs_api(base_url: str) -> Iterator[tuple[httpx.Client, str, str]]:
+    yield from _project_api(base_url, "project-board-runs")
+
+
 def set_board(client: httpx.Client, project: str, enabled: bool) -> None:
     response = client.patch(project, headers=MERGE_PATCH, json={"board_enabled": enabled})
     assert assert_json(response, 200, "project")["board_enabled"] is enabled
@@ -502,3 +507,159 @@ def test_project_board_access(
     finally:
         for detail in projects:
             client.delete(detail)
+
+
+def test_project_board_card_types_and_run_history(
+    board_runs_api: tuple[httpx.Client, str, str],
+) -> None:
+    from test_agents import create_agent
+
+    client, _, collection = board_runs_api
+    project = create_project(client, collection, name=f"Runs {uuid4().hex}")
+    detail = f"{collection}/{project['id']}"
+    board = f"{detail}/board"
+    sessions: list[str] = []
+    agent_response = client.get("/backends")
+    assert agent_response.status_code == 200, agent_response.text
+    backend_ids = [item["id"] for item in agent_response.json()["backends"]]
+    assert backend_ids
+    agent = create_agent(client, "conformance" if "conformance" in backend_ids else backend_ids[0])
+    try:
+        set_board(client, detail, True)
+        cards = f"{board}/cards"
+        create_body = {
+            "creation_id": uuid4().hex,
+            "title": "Implement parser",
+            "description": "  Keep this exact.  ",
+        }
+        card = assert_json(client.post(cards, json=create_body), 201, "project_board_card")
+        assert card["task_type"] == "task"
+        card_path = f"{cards}/{card['id']}"
+
+        for invalid in (
+            {**create_body, "task_type": "unknown"},
+            {**create_body, "run_mode": "group"},
+        ):
+            assert_problem(client.post(cards, json=invalid), 400, "validation_error")
+        assert_problem(
+            client.patch(card_path, headers=MERGE_PATCH, json={"task_type": "unknown"}),
+            400,
+            "validation_error",
+        )
+        changed = assert_json(
+            client.patch(card_path, headers=MERGE_PATCH, json={"task_type": "bug"}),
+            200,
+            "project_board_card",
+        )
+        assert changed == {**card, "task_type": "bug"}
+        assert (
+            assert_json(client.post(cards, json=create_body), 201, "project_board_card") == changed
+        )
+
+        for description in (None, "", " \t\n "):
+            blank_card = assert_json(
+                client.post(
+                    cards,
+                    json={
+                        "creation_id": uuid4().hex,
+                        "title": "Missing details",
+                        "description": description,
+                    },
+                ),
+                201,
+                "project_board_card",
+            )
+            launch = client.post(
+                f"{cards}/{blank_card['id']}/runs",
+                json={"launch_id": uuid4().hex, "task_type": "task", "agent_id": agent["id"]},
+            )
+            assert_problem(launch, 400, "validation_error")
+
+        launch_body = {"launch_id": uuid4().hex, "task_type": "bug", "agent_id": agent["id"]}
+        launched_response = client.post(f"{card_path}/runs", json=launch_body)
+        launched = assert_json(launched_response, 201, "project_board_card_run")
+        sessions.append(launched["session_id"])
+        assert launched["task_type"] == "bug"
+        assert (
+            assert_json(
+                client.post(f"{card_path}/runs", json=launch_body), 201, "project_board_card_run"
+            )
+            == launched
+        )
+        messages_response = client.get(f"/sessions/{launched['session_id']}/messages")
+        assert messages_response.status_code == 200, messages_response.text
+        messages = messages_response.json()["items"]
+        assert len(messages) == 1
+        assert messages[0]["role"] == "user"
+        assert messages[0]["content"] == [{"type": "text", "text": create_body["description"]}]
+
+        assert_problem(
+            client.post(
+                f"{card_path}/runs",
+                json={**launch_body, "launch_id": uuid4().hex, "task_type": "feature"},
+            ),
+            409,
+            "project_board_task_type_conflict",
+        )
+        assert_problem(
+            client.post(
+                f"{card_path}/runs",
+                json={**launch_body, "agent_id": "unknown-agent", "launch_id": uuid4().hex},
+            ),
+            404,
+            "agent_not_found",
+        )
+        assert_problem(
+            client.post(f"{card_path}/runs", json={**launch_body, "run_mode": "group"}),
+            400,
+            "validation_error",
+        )
+
+        assert_json(
+            client.patch(card_path, headers=MERGE_PATCH, json={"task_type": "feature"}),
+            200,
+            "project_board_card",
+        )
+        group_body = {
+            "launch_id": uuid4().hex,
+            "task_type": "feature",
+            "agent_participants": [
+                {"agent_id": agent["id"], "display_name": "First"},
+                {"agent_id": agent["id"], "display_name": "Second"},
+            ],
+        }
+        group_run = assert_json(
+            client.post(f"{card_path}/runs", json=group_body), 201, "project_board_card_run"
+        )
+        sessions.append(group_run["session_id"])
+        assert group_run["session_id"] != launched["session_id"]
+        group_session = client.get(f"/sessions/{group_run['session_id']}").json()
+        assert len([p for p in group_session["session_participants"] if p["kind"] == "agent"]) == 2
+
+        history = assert_json(
+            client.get(f"{card_path}/runs"), 200, "project_board_card_run_history"
+        )["items"]
+        assert [item["session_id"] for item in history[:2]] == [
+            group_run["session_id"],
+            launched["session_id"],
+        ]
+        assert [item["task_type"] for item in history[:2]] == ["feature", "bug"]
+        other_project = create_project(client, collection, name=f"Other {uuid4().hex}")
+        other_board = f"{collection}/{other_project['id']}/board"
+        set_board(client, f"{collection}/{other_project['id']}", True)
+        assert_problem(
+            client.get(f"{other_board}/cards/{card['id']}/runs"),
+            404,
+            "project_board_card_not_found",
+        )
+        assert_problem(
+            client.post(f"{other_board}/cards/{card['id']}/runs", json=launch_body),
+            404,
+            "project_board_card_not_found",
+        )
+        client.delete(f"{collection}/{other_project['id']}")
+    finally:
+        for session_id in sessions:
+            client.delete(f"/sessions/{session_id}")
+        client.delete(detail)
+        client.post(f"/agents/{agent['id']}/archive")

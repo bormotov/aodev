@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, createApi } from "../../api/client";
+import type { components } from "../../api/schema";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
@@ -10,11 +11,14 @@ import {
   type CardAction,
 } from "../projects/BoardCardContent";
 import { CreateCardForm, RenameColumnForm } from "../projects/BoardForms";
+import { BoardRunForm } from "../projects/BoardRunForm";
 import {
   boardAccessError,
   boardKey,
+  startBoardRun,
   useBoardCard,
   useBoardMutation,
+  useBoardRuns,
   useProjectBoard,
 } from "../projects/useProjectBoard";
 import { projectWorkspaceId } from "../projects/useProjects";
@@ -35,6 +39,8 @@ export function BoardTab({
   cardId,
   cardHref,
   boardHref,
+  session,
+  sessionHref,
 }: {
   connection: ConnectionInfo;
   onUnauthorized: () => void;
@@ -44,6 +50,8 @@ export function BoardTab({
   cardId?: string;
   cardHref: (id: string) => string;
   boardHref: string;
+  session: components["schemas"]["Session"];
+  sessionHref: (id: string) => string;
 }) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
@@ -51,6 +59,9 @@ export function BoardTab({
   );
   const cache = useQueryClient();
   const [accessLost, setAccessLost] = useState(false);
+  const [runOpen, setRunOpen] = useState(false);
+  const [runPending, setRunPending] = useState(false);
+  const [runError, setRunError] = useState<unknown>();
   const [editor, setEditor] = useState<
     { kind: "create" } | { kind: "rename"; columnId: string } | null
   >(null);
@@ -74,6 +85,15 @@ export function BoardTab({
     connection.baseUrl,
     workspaceId,
     projectId,
+  );
+  const runEnabled = connection.capabilities.includes("project-board-runs");
+  const runs = useBoardRuns(
+    api,
+    connection.baseUrl,
+    workspaceId,
+    projectId,
+    cardId,
+    runEnabled,
   );
   const errorDeniesAccess =
     boardAccessError(query.error) ||
@@ -154,6 +174,15 @@ export function BoardTab({
           message={ui.projectBoardSaveError}
         />
       )}
+      {runError && (
+        <ProblemNotice
+          message={
+            runError instanceof ApiError && runError.status === 409
+              ? ui.boardRunStale
+              : ui.boardRunFailed
+          }
+        />
+      )}
       {cardId ? (
         <div className="board-detail">
           <p>
@@ -174,6 +203,53 @@ export function BoardTab({
                 pending={mutation.isPending}
                 move={move}
                 href={cardHref(card.id)}
+                runEnabled={runEnabled}
+                runs={runs.data?.items}
+                sessionHref={sessionHref}
+                onTypeChange={(taskType) =>
+                  mutation.mutate({
+                    action: "type",
+                    cardId: card.id,
+                    body: { task_type: taskType },
+                  })
+                }
+                onRun={() => setRunOpen(true)}
+                runForm={
+                  runOpen && runEnabled ? (
+                    <BoardRunForm
+                      api={api}
+                      session={session}
+                      description={card.description}
+                      taskType={card.task_type ?? "task"}
+                      pending={runPending}
+                      onCancel={() => setRunOpen(false)}
+                      onRun={(body) => {
+                        setRunPending(true);
+                        setRunError(undefined);
+                        void startBoardRun(
+                          api,
+                          workspaceId,
+                          projectId,
+                          card.id,
+                          body,
+                        )
+                          .then((result) => {
+                            setRunPending(false);
+                            setRunOpen(false);
+                            window.location.hash = sessionHref(
+                              result.session_id,
+                            ).slice(1);
+                            void runs.refetch();
+                          })
+                          .catch((error: unknown) => {
+                            setRunPending(false);
+                            setRunError(error);
+                            void runs.refetch();
+                          });
+                      }}
+                    />
+                  ) : undefined
+                }
               />
             </article>
           )}
@@ -199,6 +275,7 @@ export function BoardTab({
           </div>
           {editor?.kind === "create" && (
             <CreateCardForm
+              taskTypes={runEnabled}
               pending={mutation.isPending}
               cancel={closeEditor}
               save={(body) =>

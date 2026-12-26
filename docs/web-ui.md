@@ -1,5 +1,12 @@
 # WebUI behaviour
 
+Project board cards use the `project-board-runs` capability for task type selection and run
+history. On supporting servers, card creation and type edits preserve the existing workflow fields.
+Run starts a fresh session with the description as its first user message and the memberships
+confirmed in the dialog. The dialog starts from the current viewing session on each opening. A
+launch retry reuses its launch ID and history links navigate to the original session. Older servers
+continue to use the board actions without task types, Run controls or run-history requests.
+
 ## Visual review
 
 - `just web-shots` writes deterministic review screenshots (conversation, chat commands, empty chat, System with

@@ -31,9 +31,25 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
     (item: { name: string }) => item.name === projectName,
   );
   expect(project).toBeTruthy();
+  const runsSupported = info.capabilities.includes("project-board-runs");
+  const agent = runsSupported
+    ? await (
+        await request.post("/v2/agents", {
+          headers: AUTH,
+          data: {
+            name: `Board writer ${Date.now()}`,
+            backend_id: "conformance",
+          },
+        })
+      ).json()
+    : undefined;
   const sessionResponse = await request.post("/v1/sessions", {
     headers: AUTH,
-    data: { backend_id: "conformance", project_id: project.id },
+    data: {
+      project_id: project.id,
+      ...(!agent ? { backend_id: "conformance" } : {}),
+      ...(agent ? { agent_id: agent.id } : {}),
+    },
   });
   expect(sessionResponse.ok()).toBeTruthy();
   const session = await sessionResponse.json();
@@ -58,6 +74,9 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
 
   await panel.getByRole("button", { name: "New card" }).click();
   await page.getByLabel("Card title").fill(cardTitle);
+  await page
+    .getByLabel("Description (optional)")
+    .fill("Keep this exact run brief.");
   await page.getByRole("button", { name: "Add card" }).click();
   const backlog = panel.getByRole("region", { name: "Backlog" });
   await backlog.getByRole("button", { name: "Take" }).click();
@@ -79,4 +98,43 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
   await expect(
     page.getByRole("tabpanel").getByText("In progress", { exact: true }),
   ).toBeVisible();
+
+  if (runsSupported && agent) {
+    await page.getByRole("button", { name: "Run" }).click();
+    const runDialog = page.getByRole("region", { name: "Run" });
+    await expect(runDialog.getByLabel("Agent")).toHaveValue(agent.id);
+    await runDialog.getByRole("button", { name: "Run" }).click();
+    await expect(page).not.toHaveURL(
+      new RegExp(`/sessions/${session.id}(?:/|$)`),
+    );
+    const launchedSessionId = /\/sessions\/([^/]+)/.exec(
+      new URL(page.url()).hash,
+    )?.[1];
+    expect(launchedSessionId).toBeTruthy();
+    const launched = await (
+      await request.get(`/v1/sessions/${launchedSessionId}`, { headers: AUTH })
+    ).json();
+    expect(launched.project_id).toBe(project.id);
+    expect(
+      launched.session_participants.filter(
+        (item: { kind: string }) => item.kind === "agent",
+      ),
+    ).toHaveLength(1);
+    const messages = await (
+      await request.get(`/v1/sessions/${launchedSessionId}/messages`, {
+        headers: AUTH,
+      })
+    ).json();
+    expect(messages.items[0].content).toEqual([
+      { type: "text", text: "Keep this exact run brief." },
+    ]);
+    const original = await (
+      await request.get(`/v1/sessions/${session.id}`, { headers: AUTH })
+    ).json();
+    expect(
+      original.session_participants.filter(
+        (item: { kind: string }) => item.kind === "agent",
+      ),
+    ).toHaveLength(1);
+  }
 });

@@ -3048,6 +3048,7 @@ paths:
                   - id: card-1
                     column_id: col-in-progress
                     title: Draft notes
+                    task_type: task
                     description: null
                     taker:
                       kind: agent
@@ -3150,6 +3151,7 @@ paths:
                 id: card-1
                 column_id: col-in-progress
                 title: Draft notes
+                task_type: task
                 description: null
                 taker:
                   kind: agent
@@ -3224,6 +3226,7 @@ paths:
                 id: card-1
                 column_id: col-in-progress
                 title: Draft notes
+                task_type: task
                 description: null
                 taker:
                   kind: agent
@@ -3249,6 +3252,99 @@ paths:
                   or project_board_unavailable). Missing resource on the selected board (project_board_card_not_found).
                 status: 404
                 code: project_board_unavailable
+    patch:
+      tags: [projects]
+      operationId: updateProjectBoardCard
+      summary: Update a board card
+      description: Requires project-board-runs. Updates the card task type in any column without changing its identity, workflow, taker or run history.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/ProjectBoardCardPatch'
+            example: {task_type: improvement}
+      responses:
+        '200':
+          description: Updated card
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectBoardCard'}
+        '400':
+          description: Invalid request (validation_error)
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '401': {$ref: '#/components/responses/UnauthorizedProjectRequest'}
+        '404':
+          description: Board, project, or card unavailable
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+  /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/runs:
+    parameters:
+      - {$ref: '#/components/parameters/workspaceIdPath'}
+      - {$ref: '#/components/parameters/projectIdPath'}
+      - {$ref: '#/components/parameters/projectBoardCardIdPath'}
+    get:
+      tags: [projects]
+      operationId: listProjectBoardCardRuns
+      summary: List linked sessions for a board card
+      description: Requires project-board-runs and project access. Returns newest-first durable run history; unavailable sessions remain represented.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Run history
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectBoardCardRunHistory'}
+        '401': {$ref: '#/components/responses/UnauthorizedProjectRequest'}
+        '404':
+          description: Board, project, or card unavailable
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+    post:
+      tags: [projects]
+      operationId: createProjectBoardCardRun
+      summary: Start a session from a board card
+      description: Requires project-board-runs and an authorized human viewer. The card description is submitted unchanged as the first user message. Replays with the same launch_id and input return the original result without side effects; reuse with different input returns project_board_run_conflict. Stale task_type returns project_board_task_type_conflict. One participant creates a regular chat; two to four create a group chat.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProjectBoardCardRunCreate'}
+            example:
+              launch_id: launch-1
+              task_type: task
+              agent_id: agent-1
+      responses:
+        '201':
+          description: Session created and initial turn admitted
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectBoardCardRun'}
+        '400':
+          description: Invalid input, blank description, or invalid membership
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '401': {$ref: '#/components/responses/UnauthorizedProjectRequest'}
+        '404':
+          description: Board, project, card, or agent unavailable
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '409':
+          description: Launch input conflict, stale task type, or session busy
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
   /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take:
     parameters:
       - $ref: '#/components/parameters/workspaceIdPath'
@@ -9829,6 +9925,8 @@ components:
             - project_board_card_not_found
             - project_board_column_not_found
             - project_board_creation_conflict
+            - project_board_run_conflict
+            - project_board_task_type_conflict
             - project_board_move_conflict
             - project_name_conflict
             - project_in_use
@@ -10120,6 +10218,10 @@ components:
           type: string
           minLength: 1
           pattern: \S
+        task_type:
+          type: string
+          enum: [task, bug, feature, improvement]
+          description: Card classification used to resolve launch behavior.
         description:
           type:
             - string
@@ -10186,10 +10288,103 @@ components:
           type:
             - string
             - 'null'
+        task_type:
+          $ref: '#/components/schemas/ProjectBoardTaskType'
+          description: Omitted values default to task.
       additionalProperties: false
       required:
         - creation_id
         - title
+
+    ProjectBoardTaskType:
+      type: string
+      enum: [task, bug, feature, improvement]
+      description: Card task type. The default on creation is task.
+
+    ProjectBoardCardPatch:
+      type: object
+      properties:
+        task_type:
+          $ref: '#/components/schemas/ProjectBoardTaskType'
+      additionalProperties: false
+      required: [task_type]
+
+    ProjectBoardCardRunCreate:
+      type: object
+      properties:
+        launch_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Caller-generated idempotency identifier scoped to this card.
+        task_type:
+          $ref: '#/components/schemas/ProjectBoardTaskType'
+        agent_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Active agent for a regular chat. Supply this or agent_participants.
+        session_role_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Optional active global roles granted to the single membership; requires session-roles.
+        agent_participants:
+          type: array
+          minItems: 2
+          maxItems: 4
+          description: Ordered group memberships. Repeated agent IDs are allowed.
+          items:
+            $ref: '#/components/schemas/AgentParticipantCreate'
+      oneOf:
+        - required: [agent_id]
+          not: {required: [agent_participants]}
+        - required: [agent_participants]
+          not: {required: [agent_id]}
+      required: [launch_id, task_type]
+      additionalProperties: false
+
+    ProjectBoardCardRun:
+      type: object
+      properties:
+        launch_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        session_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        task_type:
+          $ref: '#/components/schemas/ProjectBoardTaskType'
+        turn_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      required: [launch_id, session_id, task_type, turn_id]
+      additionalProperties: false
+
+    ProjectBoardCardRunHistory:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              launch_id:
+                type: string
+                pattern: ^[A-Za-z0-9_-]{1,128}$
+              session_id:
+                type: string
+                pattern: ^[A-Za-z0-9_-]{1,128}$
+              task_type:
+                $ref: '#/components/schemas/ProjectBoardTaskType'
+              created_at:
+                type: string
+                format: date-time
+              available:
+                type: boolean
+            required: [launch_id, session_id, task_type, created_at, available]
+            additionalProperties: false
+      required: [items]
+      additionalProperties: false
 
     Project:
       type: object
@@ -11733,7 +11928,7 @@ components:
           description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, project-kanban-board, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, project-kanban-board, project-board-runs, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]

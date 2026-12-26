@@ -120,6 +120,19 @@
   `project-kanban-board`. The project PATCH updates `board_enabled` atomically with project edits.
   Tool-capable project turns use the stored session project and recheck board access on every board
   tool call. The bundled board Skills are offered on demand when their tools are available.
+- Project board runs: servers that also support agent sessions and group chats advertise
+  `project-board-runs`. Cards default to `task` and accept `task`, `bug`, `feature` or `improvement`
+  at creation or through card PATCH. An authenticated human can POST a run with a launch ID, the
+  expected current type and one agent or two to four named agent memberships. The server reads the
+  card description and project, rejects disabled boards, blank descriptions and stale type choices,
+  then atomically creates a fresh session, its initial user message and turn, history link and one
+  `board.updated` event. The description is sent unchanged. Agent board tools cannot start runs.
+  Repeating the same launch ID and input returns its original session link; reusing the ID with
+  different input returns a conflict. History is newest first and records each launch's type and
+  session availability. Deleting a session leaves an unavailable history link; disabling and
+  re-enabling a board preserves history. Each launch captures fresh memberships, so later card type
+  edits or launches do not alter existing chats. Dispatch starts after the admission transaction
+  commits, and later inference failures remain visible in the linked session.
 
 ## Session panel
 

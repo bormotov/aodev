@@ -1,0 +1,245 @@
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { useMemo, useRef, useState } from "react";
+import { ApiError, type createApi } from "../../api/client";
+import type { components } from "../../api/schema";
+import { Button } from "../../components/ui";
+import { text as ui } from "../../strings";
+
+type Api = ReturnType<typeof createApi>;
+type Session = components["schemas"]["Session"];
+type Member = {
+  key: string;
+  agent_id: string;
+  display_name?: string;
+  session_role_ids?: string[];
+};
+
+function validName(value: string): boolean {
+  const name = value.trim();
+  const folded = name
+    .toLocaleLowerCase()
+    .replaceAll("ß", "ss")
+    .replaceAll("ς", "σ")
+    .replaceAll("ſ", "s");
+  return (
+    /^[\p{L}\p{Nd}][\p{L}\p{Nd}\p{M}_-]{0,63}$/u.test(name) &&
+    folded !== "user" &&
+    folded !== "all"
+  );
+}
+
+export function BoardRunForm({
+  api,
+  session,
+  description,
+  taskType,
+  pending,
+  onCancel,
+  onRun,
+}: {
+  api: Api;
+  session: Session;
+  description: string | null;
+  taskType: components["schemas"]["ProjectBoardTaskType"];
+  pending: boolean;
+  onCancel: () => void;
+  onRun: (body: components["schemas"]["ProjectBoardCardRunCreate"]) => void;
+}) {
+  const agents = useInfiniteQuery({
+    queryKey: ["board-run-agents", session.id],
+    initialPageParam: "",
+    queryFn: async ({ pageParam }) => {
+      const result = await api.GET("/agents", {
+        params: {
+          query: { limit: 100, ...(pageParam ? { cursor: pageParam } : {}) },
+        },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+    getNextPageParam: (page) => page.next_cursor || undefined,
+  });
+  const active = useMemo(
+    () =>
+      (agents.data?.pages.flatMap((page) => page.items) ?? []).filter(
+        (item) => !item.archived,
+      ),
+    [agents.data],
+  );
+  const [members, setMembers] = useState<Member[]>(() =>
+    session.session_participants.flatMap((item) =>
+      item.kind === "agent" && item.agent_id
+        ? [
+            {
+              key: item.id,
+              agent_id: item.agent_id,
+              display_name: item.display_name,
+              session_role_ids: item.session_role_ids,
+            },
+          ]
+        : [],
+    ),
+  );
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  const valid =
+    members.length >= 1 &&
+    members.length <= 4 &&
+    members.every((member) => {
+      const agent = active.find((item) => item.id === member.agent_id);
+      return agent && validName(member.display_name ?? agent.name);
+    }) &&
+    new Set(
+      members.map((member) => {
+        const name =
+          member.display_name ??
+          active.find((agent) => agent.id === member.agent_id)?.name ??
+          "";
+        return name.trim().toLocaleLowerCase();
+      }),
+    ).size === members.length;
+  const launch = () => {
+    if (!valid || pending || !description?.trim()) return;
+    const key = JSON.stringify([taskType, members]);
+    if (attempt.current?.key !== key) {
+      attempt.current = {
+        key,
+        id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join(""),
+      };
+    }
+    const id = attempt.current.id;
+    onRun(
+      members.length === 1
+        ? {
+            launch_id: id,
+            task_type: taskType,
+            agent_id: members[0].agent_id,
+            ...(members[0].session_role_ids?.length
+              ? { session_role_ids: members[0].session_role_ids }
+              : {}),
+          }
+        : {
+            launch_id: id,
+            task_type: taskType,
+            agent_participants: members.map((member) => ({
+              agent_id: member.agent_id,
+              display_name:
+                member.display_name ??
+                active.find((agent) => agent.id === member.agent_id)?.name ??
+                "Agent",
+              ...(member.session_role_ids?.length
+                ? { session_role_ids: member.session_role_ids }
+                : {}),
+            })),
+          },
+    );
+  };
+  return (
+    <section className="board-form" aria-label={ui.boardRun}>
+      {!description?.trim() && (
+        <output>{ui.boardRunDescriptionRequired}</output>
+      )}
+      {agents.isLoading ? (
+        <p>{ui.loadingAgents}</p>
+      ) : agents.isError ? (
+        <p role="alert">{ui.agentLoadError}</p>
+      ) : (
+        <>
+          {members.map((member, index) => (
+            <div className="form-actions" key={member.key}>
+              <label>
+                {ui.agent}
+                <select
+                  value={member.agent_id}
+                  disabled={pending}
+                  onChange={(event) =>
+                    setMembers((current) =>
+                      current.map((item, position) =>
+                        position === index
+                          ? {
+                              ...item,
+                              agent_id: event.target.value,
+                            }
+                          : item,
+                      ),
+                    )
+                  }
+                >
+                  {active.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      {agent.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                {ui.agentName}
+                <input
+                  value={
+                    member.display_name ??
+                    active.find((agent) => agent.id === member.agent_id)
+                      ?.name ??
+                    "Agent"
+                  }
+                  disabled={pending}
+                  onChange={(event) =>
+                    setMembers((current) =>
+                      current.map((item, position) =>
+                        position === index
+                          ? { ...item, display_name: event.target.value }
+                          : item,
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <Button
+                size="sm"
+                disabled={pending || members.length <= 1}
+                onClick={() =>
+                  setMembers((current) =>
+                    current.filter((_, position) => position !== index),
+                  )
+                }
+              >
+                {ui.removeBoardRunAgent}
+              </Button>
+            </div>
+          ))}
+          <div className="form-actions">
+            <Button
+              size="sm"
+              disabled={pending || members.length >= 4 || active.length === 0}
+              onClick={() => {
+                const agent = active[0];
+                if (agent)
+                  setMembers((current) => [
+                    ...current,
+                    {
+                      agent_id: agent.id,
+                      key: crypto.randomUUID(),
+                      display_name: undefined,
+                    },
+                  ]);
+              }}
+            >
+              {ui.addBoardRunAgent}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={pending || !valid || !description?.trim()}
+              onClick={launch}
+            >
+              {ui.boardRun}
+            </Button>
+            <Button disabled={pending} onClick={onCancel}>
+              {ui.cancel}
+            </Button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

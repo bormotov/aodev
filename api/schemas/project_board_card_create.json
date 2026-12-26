@@ -19,6 +19,11 @@
         "string",
         "null"
       ]
+    },
+    "task_type": {
+      "type": "string",
+      "enum": ["task", "bug", "feature", "improvement"],
+      "description": "Omitted values default to task."
     }
   },
   "additionalProperties": false,

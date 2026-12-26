@@ -3,7 +3,16 @@
 
 from __future__ import annotations
 
+from enum import Enum
+
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class TaskType(Enum):
+    task = "task"
+    bug = "bug"
+    feature = "feature"
+    improvement = "improvement"
 
 
 class ProjectBoardCardCreate(BaseModel):
@@ -17,3 +26,4 @@ class ProjectBoardCardCreate(BaseModel):
     )
     title: str = Field(..., min_length=1, pattern="\\S")
     description: str | None = None
+    task_type: TaskType | None = Field(None, description="Omitted values default to task.")

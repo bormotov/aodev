@@ -303,3 +303,17 @@ attention flag for assistant messages. Existing rows remain null and do not
 acquire retroactive mention or attention state. To roll back from version
 43, stop the server and restore the verified `<session-db>.bak-42` with matching
 version 42 code; reconcile later session writes before reverting.
+
+## Session database version 44
+
+Version 44 adds current and original creation task types to project board cards,
+backfilling both values to `task`. The original value preserves creation retry
+comparison after a card is reclassified. It also adds indexed per-card run
+history with the launch identifier, request digest, task type, session and turn
+references, and creation time. Existing cards have no synthesized run records.
+Session references are intentionally not foreign keys so deleting a session
+leaves history that can be shown as unavailable. Deleting a project cascades
+through its cards and run history. Disabled boards and their records are
+preserved. To roll back from version 44, stop the server and restore the
+verified `<session-db>.bak-43` with matching version 43 code; this discards
+board type changes and launches written after the backup.

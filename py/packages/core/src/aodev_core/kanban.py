@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from aodev_core.domain import Author
+from aodev_core.domain import Author, Session, SessionAgentMemberConfig, Turn
 
 
 class ColumnRole(StrEnum):
@@ -25,6 +25,13 @@ DEFAULT_COLUMNS = (
 class BoardAction(StrEnum):
     TAKE = "take"
     FINISH = "finish"
+
+
+class BoardTaskType(StrEnum):
+    TASK = "task"
+    BUG = "bug"
+    FEATURE = "feature"
+    IMPROVEMENT = "improvement"
 
 
 _WORKFLOW = {
@@ -53,6 +60,14 @@ class BoardCreationConflict(RuntimeError):
     """The creation identifier was already used with different input."""
 
 
+class BoardRunConflict(RuntimeError):
+    """A launch identifier was reused with different input."""
+
+
+class BoardTaskTypeConflict(RuntimeError):
+    """The card task type changed after a launch was reviewed."""
+
+
 type BoardTaker = Author
 
 
@@ -74,10 +89,81 @@ class BoardCard:
     title: str
     description: str | None = None
     taker: BoardTaker | None = None
+    task_type: BoardTaskType = BoardTaskType.TASK
 
     def __post_init__(self) -> None:
         if not self.title.strip():
             raise ValueError("card title must be nonblank")
+        try:
+            object.__setattr__(self, "task_type", BoardTaskType(self.task_type))
+        except ValueError as exc:
+            raise ValueError("card task type is invalid") from exc
+
+
+@dataclass(frozen=True, slots=True)
+class BoardRunLaunch:
+    """Validated, one-launch input captured from a project board card."""
+
+    launch_id: str
+    task_type: BoardTaskType
+    description: str
+    participants: tuple[SessionAgentMemberConfig, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.launch_id, str) or not self.launch_id.strip():
+            raise ValueError("launch identifier must be nonblank")
+        try:
+            object.__setattr__(self, "task_type", BoardTaskType(self.task_type))
+        except ValueError as exc:
+            raise ValueError("launch task type is invalid") from exc
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError("launch description must be nonblank")
+        if not isinstance(self.participants, tuple) or any(
+            not isinstance(member, SessionAgentMemberConfig) for member in self.participants
+        ):
+            raise ValueError("launch participants must be session agent member configs")
+        if not 1 <= len(self.participants) <= 4:
+            raise ValueError("launch must contain between one and four agent memberships")
+        names = tuple(member.display_name.casefold() for member in self.participants)
+        if len(names) != len(set(names)):
+            raise ValueError("launch participant names must be distinct")
+
+
+@dataclass(frozen=True, slots=True)
+class BoardRunHistoryRef:
+    """Durable link from a card to one launched session."""
+
+    launch_id: str
+    session_id: str
+    turn_id: str
+    task_type: BoardTaskType
+    created_at: str
+    available: bool
+
+    def __post_init__(self) -> None:
+        if not self.launch_id or not self.session_id or not self.turn_id:
+            raise ValueError("run history requires launch, session and turn identifiers")
+        try:
+            object.__setattr__(self, "task_type", BoardTaskType(self.task_type))
+        except ValueError as exc:
+            raise ValueError("run history task type is invalid") from exc
+        if not self.created_at:
+            raise ValueError("run history requires a creation timestamp")
+        if not isinstance(self.available, bool):
+            raise ValueError("run history availability must be boolean")
+
+
+@dataclass(frozen=True, slots=True)
+class BoardRunAdmission:
+    """Atomic board launch result, with persistence records on a fresh admission."""
+
+    launch_id: str
+    session_id: str
+    turn_id: str
+    task_type: BoardTaskType
+    session: Session | None
+    turn: Turn | None
+    replayed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +213,22 @@ class ProjectBoardStore(Protocol):
         self, workspace_id: str, project_id: str, card_id: str
     ) -> BoardCard: ...
 
+    async def update_board_card_task_type(
+        self, workspace_id: str, project_id: str, card_id: str, task_type: BoardTaskType
+    ) -> BoardCard: ...
+
+    async def list_board_card_runs(
+        self, workspace_id: str, project_id: str, card_id: str
+    ) -> tuple[BoardRunHistoryRef, ...]: ...
+
+    async def create_board_run(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        launch: BoardRunLaunch,
+    ) -> BoardRunAdmission: ...
+
     async def create_board_card(
         self,
         workspace_id: str,
@@ -135,6 +237,7 @@ class ProjectBoardStore(Protocol):
         creation_id: str,
         title: str,
         description: str | None = None,
+        task_type: BoardTaskType = BoardTaskType.TASK,
     ) -> BoardCard: ...
 
     async def take_board_card(

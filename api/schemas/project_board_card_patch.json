@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_card_patch.json",
+  "title": "ProjectBoardCardPatch",
+  "type": "object",
+  "properties": {
+    "task_type": {
+      "type": "string",
+      "enum": ["task", "bug", "feature", "improvement"]
+    }
+  },
+  "additionalProperties": false,
+  "required": ["task_type"]
+}

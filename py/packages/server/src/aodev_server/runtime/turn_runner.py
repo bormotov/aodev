@@ -842,6 +842,44 @@ class TurnRunner:
         """Schedule an admitted branch once, including after startup recovery."""
         await self._activate_admitted_turn(turn, delegation=False)
 
+    async def activate_board_run(self, turn: Turn) -> None:
+        """Dispatch a board run whose session and initial turn already committed."""
+        if self._closed:
+            return
+        stored = await self._turn_store.get_turn(turn.id)
+        if stored is None or stored.status != "running" or stored.participant_id is None:
+            return
+        session = await self._store.get(stored.session_id)
+        if len(session.agent_participants) > 1:
+            await self._activate_group_turn(stored)
+            return
+        message = next(
+            (item for item in session.messages if item.id == stored.input_message_id), None
+        )
+        if message is None:
+            return
+        agent = _agent_for(session, stored.backend_id, stored.max_steps_override)
+        backend = self._backends.get(agent.backend_id)
+        async with self._lock:
+            if stored.id in self._turns or self._closed:
+                return
+            state = _TurnState(turn=stored, log=TurnEventLog())
+            self._turns[stored.id] = state
+            self._active_by_session[session.id] = stored.id
+            if backend is None:
+                state.task = asyncio.create_task(
+                    self._fail(
+                        state,
+                        TurnFailureReason.BACKEND_ERROR,
+                        f"backend {agent.backend_id!r} is unavailable",
+                        source=runtime_author("turn-runner"),
+                    )
+                )
+            else:
+                state.task = asyncio.create_task(
+                    self._run_turn(state, session, agent, message, backend)
+                )
+
     async def _activate_admitted_turn(self, turn: Turn, *, delegation: bool) -> None:
         store = self._store
         if turn.status != "running" or not isinstance(store, SqliteSessionStore):

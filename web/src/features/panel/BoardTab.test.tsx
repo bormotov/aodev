@@ -51,6 +51,7 @@ const initial: Board = {
       title: "Write notes",
       description: "For Friday",
       taker: null,
+      task_type: "task",
     },
     {
       id: "review",
@@ -58,6 +59,7 @@ const initial: Board = {
       title: "Review design",
       description: null,
       taker: { kind: "agent", id: "helper" },
+      task_type: "task",
     },
     {
       id: "ship",
@@ -65,6 +67,7 @@ const initial: Board = {
       title: "Ship draft",
       description: null,
       taker: null,
+      task_type: "task",
     },
   ],
   transitions: [
@@ -83,7 +86,11 @@ const initial: Board = {
 
 function setup(
   handler: (request: Request) => Promise<Response>,
-  { cached = false, cardId }: { cached?: boolean; cardId?: string } = {},
+  {
+    cached = false,
+    cardId,
+    runs = false,
+  }: { cached?: boolean; cardId?: string; runs?: boolean } = {},
 ) {
   const fetch = vi.fn(async (request: Request) =>
     new URL(request.url).pathname === detail
@@ -107,7 +114,31 @@ function setup(
   render(
     <QueryClientProvider client={cache}>
       <BoardTab
-        connection={connection}
+        connection={
+          runs
+            ? {
+                ...connection,
+                capabilities: [
+                  ...connection.capabilities,
+                  "project-board-runs",
+                ],
+              }
+            : connection
+        }
+        session={
+          {
+            id: "s1",
+            session_participants: [
+              { kind: "user", id: "u" },
+              {
+                kind: "agent",
+                id: "m1",
+                agent_id: "helper",
+              },
+            ],
+          } as components["schemas"]["Session"]
+        }
+        sessionHref={(id) => `#/sessions/${id}`}
         workspaceId={workspaceId}
         projectId={projectId}
         projectName={project.name}
@@ -246,6 +277,7 @@ it("uses the same creation identifier when retrying unchanged input", async () =
       title: body.title,
       description: body.description ?? null,
       taker: null,
+      task_type: body.task_type || "task",
     };
     board.cards.push(created);
     return Response.json(created, { status: 201 });
@@ -339,4 +371,51 @@ it("offers a selectable card link when the clipboard is unavailable", async () =
   expect(await screen.findByRole("textbox", { name: "Card link" })).toHaveValue(
     new URL(href, window.location.href).href,
   );
+});
+
+it("edits the task type and initializes Run from current session memberships", async () => {
+  const board = structuredClone(initial);
+  let runHistoryReads = 0;
+  setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === `${path}/cards/notes/runs`) {
+        runHistoryReads += 1;
+        return Response.json({ items: [] });
+      }
+      if (url.pathname === "/v1/agents") {
+        return Response.json({
+          items: [{ id: "helper", name: "Blender", archived: false }],
+          next_cursor: null,
+        });
+      }
+      if (request.method === "GET" && url.pathname === `${path}/cards/notes`)
+        return Response.json(board.cards[0]);
+      if (request.method === "GET") return Response.json(board);
+      if (request.method === "PATCH") {
+        const body = await request.json();
+        expect(body).toEqual({ task_type: "bug" });
+        board.cards[0].task_type = "bug";
+        return Response.json(board.cards[0]);
+      }
+      throw new Error(`Unexpected ${request.method} ${url.pathname}`);
+    },
+    { cardId: "notes", runs: true },
+  );
+  await screen.findByRole("heading", { name: "Write notes" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Type" }), {
+    target: { value: "bug" },
+  });
+  await waitFor(() => expect(board.cards[0].task_type).toBe("bug"));
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  expect(await screen.findByLabelText("Agent")).toHaveValue("helper");
+  const name = screen.getByLabelText("Name");
+  expect(name).toHaveValue("Blender");
+  name.focus();
+  for (const value of ["B", "Bl", "Ble", "Blend"]) {
+    fireEvent.change(name, { target: { value } });
+    expect(name).toHaveFocus();
+  }
+  expect(screen.getAllByRole("button", { name: "Run" }).at(-1)).toBeEnabled();
+  expect(runHistoryReads).toBeGreaterThan(0);
 });

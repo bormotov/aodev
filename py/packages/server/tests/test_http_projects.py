@@ -9,7 +9,7 @@ import pytest
 from aodev_core.domain import Agent, AgentConfig, Project, SkillContext
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from starlette.testclient import TestClient
-from test_api import _build_app, _settings
+from test_api import FakeBackend, _build_app, _settings
 from test_http_skills import checked
 
 MERGE = {"content-type": "application/merge-patch+json"}
@@ -302,3 +302,176 @@ def test_board_is_absent_for_in_memory_projects(tmp_path: Path) -> None:
             client.patch(detail, json={"board_enabled": True}, headers=MERGE), 400, "problem"
         )
         assert error["errors"] == ["board_enabled"]
+
+
+def test_board_run_routes_are_capability_gated_and_start_regular_and_group_chats(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    with TestClient(
+        _build_app(
+            workspace_root=workspace,
+            store=store,
+            backends={"stub": FakeBackend()},
+        )
+    ) as client:
+        info = checked(client.get("/v1/info"), 200, "info")
+        assert {"project-kanban-board", "project-board-runs", "multi-agent-chats"} <= set(
+            info["capabilities"]
+        )
+        collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
+        project = checked(client.post(collection, json={"name": "Runs"}), 201, "project")
+        detail = f"{collection}/{project['id']}"
+        checked(client.patch(detail, json={"board_enabled": True}, headers=MERGE), 200, "project")
+        agent = checked(
+            client.post("/v2/agents", json={"name": "Writer", "backend_id": "stub"}),
+            201,
+            "agent",
+        )
+        card = checked(
+            client.post(
+                f"{detail}/board/cards",
+                json={
+                    "creation_id": "card-create",
+                    "title": "Build parser",
+                    "description": "  Keep this as the first message.  ",
+                    "task_type": "bug",
+                },
+            ),
+            201,
+            "project_board_card",
+        )
+        card_path = f"{detail}/board/cards/{card['id']}"
+        assert card["task_type"] == "bug"
+        changed = checked(
+            client.patch(card_path, json={"task_type": "feature"}, headers=MERGE),
+            200,
+            "project_board_card",
+        )
+        assert changed["task_type"] == "feature"
+
+        single_body = {
+            "launch_id": "launch-single",
+            "task_type": "feature",
+            "agent_id": agent["id"],
+        }
+        single = checked(
+            client.post(f"{card_path}/runs", json=single_body),
+            201,
+            "project_board_card_run",
+        )
+        assert (
+            checked(
+                client.post(f"{card_path}/runs", json=single_body), 201, "project_board_card_run"
+            )
+            == single
+        )
+        session = checked(client.get(f"/v1/sessions/{single['session_id']}"), 200, "session")
+        assert (
+            len([item for item in session["session_participants"] if item["kind"] == "agent"]) == 1
+        )
+        messages = client.get(f"/v1/sessions/{single['session_id']}/messages").json()["items"]
+        assert messages[0]["content"] == [
+            {"type": "text", "text": "  Keep this as the first message.  "}
+        ]
+
+        for invalid in (
+            single_body | {"run_mode": "regular"},
+            single_body | {"author": {"kind": "agent", "id": "spoofed"}},
+            single_body | {"task_type": "unknown", "launch_id": "bad-type"},
+            {
+                "launch_id": "bad-count",
+                "task_type": "feature",
+                "agent_participants": [
+                    {"agent_id": agent["id"], "display_name": f"Member {index}"}
+                    for index in range(5)
+                ],
+            },
+        ):
+            assert (
+                checked(client.post(f"{card_path}/runs", json=invalid), 400, "problem")["code"]
+                == "validation_error"
+            )
+
+        group = checked(
+            client.post(
+                f"{card_path}/runs",
+                json={
+                    "launch_id": "launch-group",
+                    "task_type": "feature",
+                    "agent_participants": [
+                        {"agent_id": agent["id"], "display_name": "First"},
+                        {"agent_id": agent["id"], "display_name": "Second"},
+                    ],
+                },
+            ),
+            201,
+            "project_board_card_run",
+        )
+        group_session = checked(client.get(f"/v1/sessions/{group['session_id']}"), 200, "session")
+        assert (
+            len([item for item in group_session["session_participants"] if item["kind"] == "agent"])
+            == 2
+        )
+        history = checked(client.get(f"{card_path}/runs"), 200, "project_board_card_run_history")[
+            "items"
+        ]
+        assert [item["session_id"] for item in history] == [
+            group["session_id"],
+            single["session_id"],
+        ]
+
+        for index, task_type in enumerate(("task", "bug", "feature", "improvement")):
+            checked(
+                client.patch(card_path, json={"task_type": task_type}, headers=MERGE),
+                200,
+                "project_board_card",
+            )
+            one = checked(
+                client.post(
+                    f"{card_path}/runs",
+                    json={
+                        "launch_id": f"all-types-one-{index}",
+                        "task_type": task_type,
+                        "agent_id": agent["id"],
+                    },
+                ),
+                201,
+                "project_board_card_run",
+            )
+            many = checked(
+                client.post(
+                    f"{card_path}/runs",
+                    json={
+                        "launch_id": f"all-types-many-{index}",
+                        "task_type": task_type,
+                        "agent_participants": [
+                            {"agent_id": agent["id"], "display_name": f"Member{index}A"},
+                            {"agent_id": agent["id"], "display_name": f"Member{index}B"},
+                        ],
+                    },
+                ),
+                201,
+                "project_board_card_run",
+            )
+            assert one["session_id"] != many["session_id"]
+
+        sibling = checked(client.post(collection, json={"name": "Sibling"}), 201, "project")
+        sibling_path = f"{collection}/{sibling['id']}"
+        checked(
+            client.patch(sibling_path, json={"board_enabled": True}, headers=MERGE),
+            200,
+            "project",
+        )
+        foreign = f"{sibling_path}/board/cards/{card['id']}/runs"
+        assert (
+            checked(client.get(foreign), 404, "problem")["code"] == "project_board_card_not_found"
+        )
+
+        checked(client.patch(detail, json={"board_enabled": False}, headers=MERGE), 200, "project")
+        assert (
+            checked(client.get(f"{card_path}/runs"), 404, "problem")["code"]
+            == "project_board_unavailable"
+        )

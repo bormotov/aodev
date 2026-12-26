@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { components } from "../../api/schema";
+import { routeHref } from "../../app/routes";
 import type { ConnectionInfo } from "../connection/Connection";
 import { OpenSpecTab } from "../openspec/OpenSpecTab";
 import { supportsProjectBoard } from "../projects/useProjects";
@@ -49,6 +50,7 @@ const boardTab: PanelTabDefinition = {
     return (
       <BoardTab
         connection={context.connection}
+        session={context.session}
         onUnauthorized={context.onUnauthorized}
         workspaceId={project.workspace_id}
         projectId={project.id}
@@ -56,6 +58,7 @@ const boardTab: PanelTabDefinition = {
         cardId={context.cardId}
         cardHref={context.cardHref}
         boardHref={context.boardHref}
+        sessionHref={(id) => routeHref({ name: "session", sessionId: id })}
       />
     );
   },

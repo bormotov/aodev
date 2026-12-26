@@ -131,7 +131,13 @@ from aodev_core.kanban import (
     BoardColumn,
     BoardColumnNotFound,
     BoardCreationConflict,
+    BoardRunAdmission,
+    BoardRunConflict,
+    BoardRunHistoryRef,
+    BoardRunLaunch,
     BoardTaker,
+    BoardTaskType,
+    BoardTaskTypeConflict,
     BoardUnavailable,
     ColumnRole,
     ProjectBoard,
@@ -206,10 +212,11 @@ GROUP_MEMBERSHIP_SCHEMA_VERSION = 40
 GROUP_TURN_QUEUE_SCHEMA_VERSION = 41
 DEFERRED_SYSTEM_INPUT_SCHEMA_VERSION = 42
 GROUP_MENTIONS_SCHEMA_VERSION = 43
-SCHEMA_VERSION = GROUP_MENTIONS_SCHEMA_VERSION
+PROJECT_BOARD_RUNS_SCHEMA_VERSION = 44
+SCHEMA_VERSION = PROJECT_BOARD_RUNS_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
-    SELECT id, column_id, title, description, taker_kind, taker_id
+    SELECT *
     FROM project_board_cards
     WHERE project_id = ?
 """
@@ -1308,6 +1315,30 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             CHECK (mentions_applied IS NULL OR mentions_applied IN (0, 1));
         ALTER TABLE messages ADD COLUMN needs_user_attention INTEGER
             CHECK (needs_user_attention IS NULL OR needs_user_attention IN (0, 1));
+        """,
+    ),
+    (
+        PROJECT_BOARD_RUNS_SCHEMA_VERSION,
+        """
+        ALTER TABLE project_board_cards ADD COLUMN task_type TEXT NOT NULL DEFAULT 'task'
+            CHECK (task_type IN ('task', 'bug', 'feature', 'improvement'));
+        ALTER TABLE project_board_cards ADD COLUMN creation_task_type TEXT NOT NULL DEFAULT 'task'
+            CHECK (creation_task_type IN ('task', 'bug', 'feature', 'improvement'));
+        CREATE TABLE project_board_runs (
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            launch_id TEXT NOT NULL,
+            request_digest TEXT NOT NULL,
+            task_type TEXT NOT NULL CHECK (task_type IN ('task', 'bug', 'feature', 'improvement')),
+            session_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, card_id, launch_id),
+            FOREIGN KEY (project_id, card_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX project_board_runs_card_created
+            ON project_board_runs(project_id, card_id, created_at DESC, launch_id DESC);
         """,
     ),
 )
@@ -3802,7 +3833,14 @@ class SqliteSessionStore:
         taker = None
         if row["taker_kind"] is not None:
             taker = Author(row["taker_kind"], row["taker_id"])
-        return BoardCard(row["id"], row["column_id"], row["title"], row["description"], taker)
+        return BoardCard(
+            row["id"],
+            row["column_id"],
+            row["title"],
+            row["description"],
+            taker,
+            BoardTaskType(row["task_type"] if "task_type" in row.keys() else BoardTaskType.TASK),
+        )
 
     @staticmethod
     async def _board_columns(
@@ -3861,6 +3899,225 @@ class SqliteSessionStore:
             await self._require_enabled_board(conn, workspace_id, project_id)
             return await self._require_board_card(conn, project_id, card_id)
 
+    async def update_board_card_task_type(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        task_type: BoardTaskType,
+    ) -> BoardCard:
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            card = await self._require_board_card(conn, project_id, card_id)
+            updated = replace(card, task_type=BoardTaskType(task_type))
+            await conn.execute(
+                "UPDATE project_board_cards SET task_type = ? WHERE project_id = ? AND id = ?",
+                (updated.task_type.value, project_id, card_id),
+            )
+            await self._record_board_event(conn, project_id)
+            return updated
+
+    async def list_board_card_runs(
+        self, workspace_id: str, project_id: str, card_id: str
+    ) -> tuple[BoardRunHistoryRef, ...]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            await self._require_board_card(conn, project_id, card_id)
+            async with conn.execute(
+                """
+                SELECT launch_id, session_id, turn_id, task_type, created_at,
+                    EXISTS(SELECT 1 FROM sessions WHERE sessions.id = project_board_runs.session_id)
+                        AS available
+                FROM project_board_runs
+                WHERE project_id = ? AND card_id = ?
+                ORDER BY created_at DESC, launch_id DESC
+                """,
+                (project_id, card_id),
+            ) as rows:
+                return tuple(
+                    BoardRunHistoryRef(
+                        row["launch_id"],
+                        row["session_id"],
+                        row["turn_id"],
+                        BoardTaskType(row["task_type"]),
+                        row["created_at"],
+                        bool(row["available"]),
+                    )
+                    for row in await rows.fetchall()
+                )
+
+    async def create_board_run(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        launch: BoardRunLaunch,
+    ) -> BoardRunAdmission:
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            card = await self._require_board_card(conn, project_id, card_id)
+            if launch.description != card.description:
+                raise ValueError("launch description must match the current card description")
+            request_digest = hashlib.sha256(
+                json.dumps(
+                    {
+                        "task_type": launch.task_type.value,
+                        "description": card.description,
+                        "participants": [
+                            {
+                                "agent_id": member.agent_id,
+                                "display_name": member.display_name,
+                                "role_ids": member.role_ids,
+                            }
+                            for member in launch.participants
+                        ],
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                ).encode()
+            ).hexdigest()
+            existing = await (
+                await conn.execute(
+                    """SELECT request_digest, session_id, turn_id, task_type
+                       FROM project_board_runs
+                       WHERE project_id = ? AND card_id = ? AND launch_id = ?""",
+                    (project_id, card_id, launch.launch_id),
+                )
+            ).fetchone()
+            if existing is not None:
+                if existing["request_digest"] != request_digest:
+                    raise BoardRunConflict("launch identifier already used with different input")
+                return BoardRunAdmission(
+                    launch.launch_id,
+                    existing["session_id"],
+                    existing["turn_id"],
+                    BoardTaskType(existing["task_type"]),
+                    None,
+                    None,
+                    True,
+                )
+            if card.task_type != launch.task_type:
+                raise BoardTaskTypeConflict("card task type changed after launch review")
+            if card.description is None or not card.description.strip():
+                raise ValueError("card description must be nonblank to start a run")
+
+            members = launch.participants
+            if len(members) > 1:
+                member_list: list[SessionAgentMemberConfig] = []
+                for member in members:
+                    agent = await self._require_agent(conn, member.agent_id)
+                    if not agent.is_eligible_in_workspace(workspace_id):
+                        raise AgentNotFound(member.agent_id)
+                    if agent.archived:
+                        raise AgentArchived(member.agent_id)
+                    role_ids = await self._validate_session_roles(conn, member.role_ids)
+                    member_list.append(replace(member, role_ids=role_ids))
+                members = tuple(member_list)
+                agent = await self._require_agent(conn, members[0].agent_id)
+                candidates = tuple(
+                    SessionParticipant(
+                        id=f"validation-{index}",
+                        kind="agent",
+                        agent_id=member.agent_id,
+                        role_ids=member.role_ids,
+                        display_name=member.display_name,
+                    )
+                    for index, member in enumerate(members)
+                )
+                if not mention_eligible(candidates):
+                    raise ValueError("group launch requires eligible participant names")
+                session = await self._insert_session(
+                    conn, members[0].agent_id, None, project_id, members=members
+                )
+            else:
+                member = members[0]
+                agent = await self._require_agent(conn, member.agent_id)
+                if not agent.is_eligible_in_workspace(workspace_id):
+                    raise AgentNotFound(member.agent_id)
+                if agent.archived:
+                    raise AgentArchived(member.agent_id)
+                role_ids = await self._validate_session_roles(conn, member.role_ids)
+                members = (replace(member, role_ids=role_ids),)
+                session = await self._insert_session(
+                    conn, agent.id, None, project_id, role_ids=role_ids
+                )
+
+            selected = tuple(participant.id for participant in session.agent_participants)
+            first_participant = session.agent_participants[0]
+            turn_id = self._ids.new_id()
+            message = UserMessage(
+                id=self._ids.new_id(),
+                content=(TextPart(card.description),),
+                author=local_human_author(),
+                participant_id=session.user_participant.id if session.user_participant else None,
+                turn_id=turn_id,
+                addressed_participant_ids=selected
+                if len(selected) > 1 and session.mentions_enabled
+                else None,
+                mentions_applied=False if len(selected) > 1 and session.mentions_enabled else None,
+            )
+            started_at = self._clock.now().isoformat()
+            turn = Turn(
+                id=turn_id,
+                session_id=session.id,
+                status="running",
+                backend_id=agent.backend_id,
+                input_message_id=message.id,
+                started_at=started_at,
+                participant_id=first_participant.id,
+            )
+            if len(selected) > 1:
+                queued = tuple(
+                    Turn(
+                        id=self._ids.new_id(),
+                        session_id=session.id,
+                        status="pending",
+                        backend_id=None,
+                        input_message_id=message.id,
+                        participant_id=participant_id,
+                    )
+                    for participant_id in selected[1:]
+                )
+                await self._admit_group_turn_in_transaction(
+                    conn,
+                    turn,
+                    message,
+                    expected_count=0,
+                    recipient_ids=selected,
+                    queued_turns=queued,
+                )
+            else:
+                await self._admit_turn_in_transaction(conn, turn, message, expected_count=0)
+
+            await conn.execute(
+                """INSERT INTO project_board_runs
+                   (project_id, card_id, launch_id, request_digest, task_type,
+                    session_id, turn_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    project_id,
+                    card_id,
+                    launch.launch_id,
+                    request_digest,
+                    card.task_type.value,
+                    session.id,
+                    turn.id,
+                    started_at,
+                ),
+            )
+            await self._record_board_event(conn, project_id)
+            return BoardRunAdmission(
+                launch.launch_id,
+                session.id,
+                turn.id,
+                card.task_type,
+                replace(session, messages=(message,)),
+                turn,
+                False,
+            )
+
     async def create_board_card(
         self,
         workspace_id: str,
@@ -3869,6 +4126,7 @@ class SqliteSessionStore:
         creation_id: str,
         title: str,
         description: str | None = None,
+        task_type: BoardTaskType = BoardTaskType.TASK,
     ) -> BoardCard:
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
@@ -3880,21 +4138,63 @@ class SqliteSessionStore:
                 existing = await rows.fetchone()
             if existing is not None:
                 card = self._row_to_board_card(existing)
-                if (card.title, card.description) != (title, description):
+                creation_task_type = (
+                    existing["creation_task_type"]
+                    if "creation_task_type" in existing.keys()
+                    else BoardTaskType.TASK.value
+                )
+                if (
+                    card.title,
+                    card.description,
+                    creation_task_type,
+                ) != (title, description, BoardTaskType(task_type).value):
                     raise BoardCreationConflict(
                         "creation identifier already used with different input"
                     )
                 return card
             columns = await self._board_columns(conn, project_id)
-            card = BoardCard(self._ids.new_id(), columns[ColumnRole.BACKLOG].id, title, description)
-            await conn.execute(
-                """
-                INSERT INTO project_board_cards
-                    (project_id, id, column_id, creation_id, title, description)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (project_id, card.id, card.column_id, creation_id, card.title, card.description),
+            card = BoardCard(
+                self._ids.new_id(),
+                columns[ColumnRole.BACKLOG].id,
+                title,
+                description,
+                task_type=BoardTaskType(task_type),
             )
+            if SCHEMA_VERSION >= PROJECT_BOARD_RUNS_SCHEMA_VERSION:
+                await conn.execute(
+                    """
+                    INSERT INTO project_board_cards
+                        (project_id, id, column_id, creation_id, title, description,
+                         task_type, creation_task_type)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        project_id,
+                        card.id,
+                        card.column_id,
+                        creation_id,
+                        card.title,
+                        card.description,
+                        card.task_type.value,
+                        card.task_type.value,
+                    ),
+                )
+            else:
+                await conn.execute(
+                    """
+                    INSERT INTO project_board_cards
+                        (project_id, id, column_id, creation_id, title, description)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        project_id,
+                        card.id,
+                        card.column_id,
+                        creation_id,
+                        card.title,
+                        card.description,
+                    ),
+                )
             await self._record_board_event(conn, project_id)
             return card
 
@@ -6732,26 +7032,39 @@ class SqliteSessionStore:
 
     async def admit_turn(self, turn: Turn, message: UserMessage, *, expected_count: int) -> None:
         async with self._agent_transaction() as conn:
-            if SCHEMA_VERSION >= TURN_PARTICIPANT_STATE_SCHEMA_VERSION:
-                message = bind_turn_input(turn, message)
-            await self._insert_turn(conn, turn)
-            await self._append_messages(conn, turn.session_id, [message], expected_count)
-            if message.command is not None:
-                await self._insert_command_invocation(
-                    conn,
-                    CommandInvocation(
-                        message.command.invocation_id,
-                        turn.session_id,
-                        message.command.name,
-                        message.command.source,
-                        turn.started_at,
-                        turn.id,
-                        message.id,
-                        participant_id=message.participant_id,
-                    ),
-                    None,
-                    display=message.command.display,
-                )
+            await self._admit_turn_in_transaction(
+                conn, turn, message, expected_count=expected_count
+            )
+
+    async def _admit_turn_in_transaction(
+        self,
+        conn: aiosqlite.Connection,
+        turn: Turn,
+        message: UserMessage,
+        *,
+        expected_count: int,
+    ) -> UserMessage:
+        if SCHEMA_VERSION >= TURN_PARTICIPANT_STATE_SCHEMA_VERSION:
+            message = bind_turn_input(turn, message)
+        await self._insert_turn(conn, turn)
+        await self._append_messages(conn, turn.session_id, [message], expected_count)
+        if message.command is not None:
+            await self._insert_command_invocation(
+                conn,
+                CommandInvocation(
+                    message.command.invocation_id,
+                    turn.session_id,
+                    message.command.name,
+                    message.command.source,
+                    turn.started_at,
+                    turn.id,
+                    message.id,
+                    participant_id=message.participant_id,
+                ),
+                None,
+                display=message.command.display,
+            )
+        return message
 
     async def admit_group_turn(
         self,
@@ -6765,80 +7078,103 @@ class SqliteSessionStore:
     ) -> None:
         if SCHEMA_VERSION < GROUP_TURN_QUEUE_SCHEMA_VERSION:
             raise StorageError("group turn queue storage is unavailable")
-        selected = tuple(recipient_ids)
         async with self._agent_transaction() as conn:
-            rows = await (
-                await conn.execute(
-                    "SELECT id FROM session_participants WHERE session_id = ? "
-                    "AND kind = 'agent' ORDER BY position",
-                    (turn.session_id,),
-                )
-            ).fetchall()
-            ordered_ids = tuple(row["id"] for row in rows)
-            if (
-                not selected
-                or len(set(selected)) != len(selected)
-                or any(recipient not in ordered_ids for recipient in selected)
-            ):
-                raise ValueError("recipients must be a nonempty set of session agent participants")
-            if selected != tuple(item for item in ordered_ids if item in selected):
-                raise ValueError("recipients must follow session membership order")
-            if len(queued_turns) != len(selected) - 1:
-                raise ValueError("one waiting turn is required for each remaining recipient")
-            if turn.status != "running" or turn.input_message_id != message.id:
-                raise ValueError("the first group turn must be running and link to its input")
-            if turn.participant_id != selected[0]:
-                raise ParticipantReferenceError(turn.participant_id or "", turn.session_id)
-            if turn.execution is not None and turn.execution.participant_id != selected[0]:
-                raise ParticipantReferenceError(turn.execution.participant_id, turn.session_id)
-            count = await (
-                await conn.execute(
-                    "SELECT COUNT(*) FROM messages WHERE session_id = ?", (turn.session_id,)
-                )
-            ).fetchone()
-            actual_count = int(count[0])
-            if actual_count != expected_count:
-                raise SessionConflict(turn.session_id, expected_count, actual_count)
-            unfinished = await (
-                await conn.execute(
-                    "SELECT 1 FROM turns WHERE session_id = ? "
-                    "AND status IN ('running', 'pending') LIMIT 1",
-                    (turn.session_id,),
-                )
-            ).fetchone()
-            if unfinished is not None:
-                raise SessionConflict(turn.session_id, expected_count, actual_count)
-            for participant_id, queued in zip(selected[1:], queued_turns, strict=True):
-                if (
-                    queued.session_id != turn.session_id
-                    or queued.status != "pending"
-                    or queued.input_message_id != message.id
-                    or queued.participant_id != participant_id
-                    or queued.started_at is not None
-                    or queued.execution is not None
-                ):
-                    raise ValueError("waiting turns must be pending and have no execution snapshot")
-            message = bind_turn_input(turn, message)
-            await self._insert_turn(conn, turn)
-            await self._append_messages(conn, turn.session_id, [message], expected_count)
-            for queued in queued_turns:
-                await self._insert_turn(conn, queued)
-            await conn.executemany(
-                """INSERT INTO session_group_turn_queue
-                   (session_id, message_id, turn_id, participant_id, position)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (
-                    (turn.session_id, message.id, item.id, participant_id, position)
-                    for position, (participant_id, item) in enumerate(
-                        zip(selected, (turn, *queued_turns), strict=True)
-                    )
-                ),
+            await self._admit_group_turn_in_transaction(
+                conn,
+                turn,
+                message,
+                expected_count=expected_count,
+                recipient_ids=recipient_ids,
+                queued_turns=queued_turns,
+                update_default=update_default,
             )
-            if update_default:
-                await conn.execute(
-                    "UPDATE sessions SET selected_participant_ids_json = ? WHERE id = ?",
-                    (json.dumps(selected), turn.session_id),
+
+    async def _admit_group_turn_in_transaction(
+        self,
+        conn: aiosqlite.Connection,
+        turn: Turn,
+        message: UserMessage,
+        *,
+        expected_count: int,
+        recipient_ids: Sequence[str],
+        queued_turns: Sequence[Turn],
+        update_default: bool = True,
+    ) -> None:
+        if SCHEMA_VERSION < GROUP_TURN_QUEUE_SCHEMA_VERSION:
+            raise StorageError("group turn queue storage is unavailable")
+        selected = tuple(recipient_ids)
+        rows = await (
+            await conn.execute(
+                "SELECT id FROM session_participants WHERE session_id = ? "
+                "AND kind = 'agent' ORDER BY position",
+                (turn.session_id,),
+            )
+        ).fetchall()
+        ordered_ids = tuple(row["id"] for row in rows)
+        if (
+            not selected
+            or len(set(selected)) != len(selected)
+            or any(recipient not in ordered_ids for recipient in selected)
+        ):
+            raise ValueError("recipients must be a nonempty set of session agent participants")
+        if selected != tuple(item for item in ordered_ids if item in selected):
+            raise ValueError("recipients must follow session membership order")
+        if len(queued_turns) != len(selected) - 1:
+            raise ValueError("one waiting turn is required for each remaining recipient")
+        if turn.status != "running" or turn.input_message_id != message.id:
+            raise ValueError("the first group turn must be running and link to its input")
+        if turn.participant_id != selected[0]:
+            raise ParticipantReferenceError(turn.participant_id or "", turn.session_id)
+        if turn.execution is not None and turn.execution.participant_id != selected[0]:
+            raise ParticipantReferenceError(turn.execution.participant_id, turn.session_id)
+        count = await (
+            await conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?", (turn.session_id,)
+            )
+        ).fetchone()
+        actual_count = int(count[0])
+        if actual_count != expected_count:
+            raise SessionConflict(turn.session_id, expected_count, actual_count)
+        unfinished = await (
+            await conn.execute(
+                "SELECT 1 FROM turns WHERE session_id = ? "
+                "AND status IN ('running', 'pending') LIMIT 1",
+                (turn.session_id,),
+            )
+        ).fetchone()
+        if unfinished is not None:
+            raise SessionConflict(turn.session_id, expected_count, actual_count)
+        for participant_id, queued in zip(selected[1:], queued_turns, strict=True):
+            if (
+                queued.session_id != turn.session_id
+                or queued.status != "pending"
+                or queued.input_message_id != message.id
+                or queued.participant_id != participant_id
+                or queued.started_at is not None
+                or queued.execution is not None
+            ):
+                raise ValueError("waiting turns must be pending and have no execution snapshot")
+        message = await self._admit_turn_in_transaction(
+            conn, turn, message, expected_count=expected_count
+        )
+        for queued in queued_turns:
+            await self._insert_turn(conn, queued)
+        await conn.executemany(
+            """INSERT INTO session_group_turn_queue
+               (session_id, message_id, turn_id, participant_id, position)
+               VALUES (?, ?, ?, ?, ?)""",
+            (
+                (turn.session_id, message.id, item.id, participant_id, position)
+                for position, (participant_id, item) in enumerate(
+                    zip(selected, (turn, *queued_turns), strict=True)
                 )
+            ),
+        )
+        if update_default:
+            await conn.execute(
+                "UPDATE sessions SET selected_participant_ids_json = ? WHERE id = ?",
+                (json.dumps(selected), turn.session_id),
+            )
 
     async def stop_group_message(
         self,

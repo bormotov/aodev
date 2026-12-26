@@ -5,15 +5,19 @@ import { text as ui } from "../../strings";
 
 export function CreateCardForm({
   pending,
+  taskTypes = false,
   cancel,
   save,
 }: {
   pending: boolean;
+  taskTypes?: boolean;
   cancel: () => void;
   save: (body: components["schemas"]["ProjectBoardCardCreate"]) => void;
 }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [taskType, setTaskType] =
+    useState<components["schemas"]["ProjectBoardTaskType"]>("task");
   const attempt = useRef<{
     title: string;
     description: string | null;
@@ -44,7 +48,11 @@ export function CreateCardForm({
             ).join(""),
           };
         }
-        save(attempt.current);
+        save(
+          taskTypes
+            ? { ...attempt.current, task_type: taskType }
+            : attempt.current,
+        );
       }}
     >
       <h2 id={headingId}>{ui.newBoardCard}</h2>
@@ -67,6 +75,26 @@ export function CreateCardForm({
           rows={3}
         />
       </label>
+      {taskTypes && (
+        <label>
+          {ui.boardCardType}
+          <select
+            value={taskType}
+            onChange={(event) =>
+              setTaskType(event.target.value as typeof taskType)
+            }
+            disabled={pending}
+          >
+            {(["task", "bug", "feature", "improvement"] as const).map(
+              (type) => (
+                <option key={type} value={type}>
+                  {ui.boardTaskType(type)}
+                </option>
+              ),
+            )}
+          </select>
+        </label>
+      )}
       <div className="form-actions">
         <Button
           type="submit"

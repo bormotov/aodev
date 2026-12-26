@@ -34,6 +34,7 @@
       "id": "card-1",
       "column_id": "col-in-progress",
       "title": "Draft notes",
+      "task_type": "task",
       "description": null,
       "taker": {
         "kind": "agent",

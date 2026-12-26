@@ -33,6 +33,7 @@ from aodev_core.command_history import (
     CommandHistoryStore,
     CommandResult,
     CommandSessionEvent,
+    TurnAdmissionStore,
 )
 from aodev_core.delegation import DelegationExecutor, DelegationSettings
 from aodev_core.domain import (
@@ -101,6 +102,10 @@ from aodev_core.kanban import (
     BoardColumnNotFound,
     BoardCreationConflict,
     BoardMoveConflict,
+    BoardRunConflict,
+    BoardRunLaunch,
+    BoardTaskType,
+    BoardTaskTypeConflict,
     BoardUnavailable,
     ProjectBoardStore,
 )
@@ -212,6 +217,11 @@ from aodev_server.api.models.memory_entry_patch_v2 import MemoryEntryPatchV2
 from aodev_server.api.models.memory_search_results import MemorySearchResults
 from aodev_server.api.models.memory_stats import MemoryStats
 from aodev_server.api.models.project_board_card_create import ProjectBoardCardCreate
+from aodev_server.api.models.project_board_card_patch import ProjectBoardCardPatch
+from aodev_server.api.models.project_board_card_run_create import (
+    ProjectBoardCardRunCreate,
+    ProjectBoardCardRunCreate1,
+)
 from aodev_server.api.models.project_board_column_patch import ProjectBoardColumnPatch
 from aodev_server.api.models.project_create import ProjectCreate
 from aodev_server.api.models.project_patch import ProjectPatch
@@ -965,6 +975,9 @@ def create_app(
     )
     session_panel_supported = panel_store is not None
     agents_supported = isinstance(store, AgentStore)
+    board_runs_supported = (
+        board_store is not None and agents_supported and isinstance(store, TurnAdmissionStore)
+    )
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     user_input_supported = isinstance(store, UserInputStore)
     tool_approval_supported = isinstance(store, ToolApprovalStore)
@@ -1111,6 +1124,8 @@ def create_app(
             capabilities.append("projects")
         if board_store is not None:
             capabilities.append("project-kanban-board")
+        if board_runs_supported:
+            capabilities.append("project-board-runs")
         if openspec_store is not None:
             capabilities.append("openspec")
         if session_panel_supported:
@@ -3226,6 +3241,19 @@ def create_app(
             )
             return _agent_validation_problem(request, "invalid project request", errors)
 
+    async def _parse_board_body[T: BaseModel](request: Request, model: type[T]) -> T | JSONResponse:
+        try:
+            body = await request.body()
+        except Exception:
+            return _agent_validation_problem(request, "invalid JSON body", ["body"])
+        try:
+            return model.model_validate_json(body, strict=True)
+        except ValidationError as exc:
+            errors = sorted(
+                {".".join(str(part) for part in error["loc"]) or "body" for error in exc.errors()}
+            )
+            return _agent_validation_problem(request, "invalid project request", errors)
+
     async def _project_payload[T: (ProjectCreate, ProjectPatch)](
         request: Request, model: type[T]
     ) -> T | JSONResponse:
@@ -3577,6 +3605,12 @@ def create_app(
         BoardCardNotFound: (404, "project_board_card_not_found", "Board card not found"),
         BoardCreationConflict: (409, "project_board_creation_conflict", "Card creation conflict"),
         BoardMoveConflict: (409, "project_board_move_conflict", "Card action is unavailable"),
+        BoardRunConflict: (409, "project_board_run_conflict", "Card launch conflict"),
+        BoardTaskTypeConflict: (409, "project_board_task_type_conflict", "Card type changed"),
+        AgentNotFound: (404, "agent_not_found", "Agent not found"),
+        AgentArchived: (409, "agent_archived", "Agent is archived"),
+        RoleNotFound: (404, "role_not_found", "Role not found"),
+        RoleArchived: (409, "role_archived", "Role is archived"),
     }
     board_errors = tuple(board_problems)
 
@@ -3622,17 +3656,26 @@ def create_app(
     async def create_board_card(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
     ) -> Response:
-        payload = await _parse_project_body(request, ProjectBoardCardCreate)
+        payload = await _parse_board_body(request, ProjectBoardCardCreate)
         if isinstance(payload, JSONResponse):
             return payload
         if not payload.title.strip():
             return _agent_validation_problem(request, "title must be nonblank text", ["title"])
+        if "task_type" in payload.model_fields_set and not board_runs_supported:
+            return _agent_validation_problem(
+                request, "task_type requires project-board-runs", ["task_type"]
+            )
+        if payload.task_type is None:
+            return _agent_validation_problem(
+                request, "task_type must be a supported type", ["task_type"]
+            )
         card = await boards.create_board_card(
             ws,
             project,
             creation_id=payload.creation_id,
             title=payload.title,
             description=payload.description,
+            task_type=BoardTaskType(getattr(payload.task_type, "value", payload.task_type)),
         )
         return _json_response(
             request,
@@ -3646,6 +3689,121 @@ def create_app(
     ) -> Response:
         card = await boards.get_board_card(ws, project, request.path_params["card_id"])
         return _json_response(request, asdict(card))
+
+    async def update_board_card(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        if not board_runs_supported:
+            return _project_problem(
+                request, 404, "project_board_unavailable", "Project board unavailable"
+            )
+        payload = await _parse_board_body(request, ProjectBoardCardPatch)
+        if isinstance(payload, JSONResponse):
+            return payload
+        card = await boards.update_board_card_task_type(
+            ws,
+            project,
+            request.path_params["card_id"],
+            BoardTaskType(payload.task_type.value),
+        )
+        return _json_response(request, asdict(card))
+
+    async def list_board_card_runs(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        history = await boards.list_board_card_runs(ws, project, request.path_params["card_id"])
+        return _json_response(
+            request,
+            {
+                "items": [
+                    {
+                        "launch_id": item.launch_id,
+                        "session_id": item.session_id,
+                        "task_type": item.task_type.value,
+                        "created_at": item.created_at,
+                        "available": item.available,
+                    }
+                    for item in history
+                ]
+            },
+        )
+
+    async def create_board_run(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        if not board_runs_supported:
+            return _project_problem(
+                request, 404, "project_board_unavailable", "Project board unavailable"
+            )
+        payload = await _parse_board_body(request, ProjectBoardCardRunCreate)
+        if isinstance(payload, JSONResponse):
+            return payload
+        body = payload.root
+        if isinstance(body, ProjectBoardCardRunCreate1):
+            role_ids = tuple(item.root for item in (body.session_role_ids or ()))
+            if role_ids and (role_api is None or not role_api.ready):
+                return _agent_validation_problem(
+                    request, "session role selection requires session-roles", ["session_role_ids"]
+                )
+            agent = await store.get_agent(body.agent_id)
+            members = (SessionAgentMemberConfig(body.agent_id, agent.name, role_ids),)
+        else:
+            if body.agent_id is not None or body.session_role_ids is not None:
+                return _agent_validation_problem(
+                    request,
+                    "group launch uses only agent_participants",
+                    ["agent_id", "session_role_ids"],
+                )
+            members = tuple(
+                SessionAgentMemberConfig(
+                    member.agent_id,
+                    member.display_name,
+                    tuple(item.root for item in (member.session_role_ids or ())),
+                )
+                for member in body.agent_participants
+            )
+            if any(member.role_ids for member in members) and (
+                role_api is None or not role_api.ready
+            ):
+                return _agent_validation_problem(
+                    request,
+                    "participant role selection requires session-roles",
+                    ["agent_participants.session_role_ids"],
+                )
+            if len(members) > 1 and any(
+                not mention_name_is_valid(member.display_name) for member in members
+            ):
+                return _agent_validation_problem(
+                    request,
+                    "participant display names must use valid group names",
+                    ["agent_participants.display_name"],
+                )
+        try:
+            card = await boards.get_board_card(ws, project, request.path_params["card_id"])
+            launch = BoardRunLaunch(
+                body.launch_id,
+                BoardTaskType(body.task_type.value),
+                card.description or "",
+                members,
+            )
+            admission = await boards.create_board_run(
+                ws, project, request.path_params["card_id"], launch
+            )
+        except ValueError as exc:
+            return _agent_validation_problem(request, str(exc), ["agent_participants"])
+        if not admission.replayed and admission.turn is not None:
+            await runner.activate_board_run(admission.turn)
+        return _json_response(
+            request,
+            {
+                "launch_id": admission.launch_id,
+                "session_id": admission.session_id,
+                "task_type": admission.task_type.value,
+                "turn_id": admission.turn_id,
+            },
+            status=201,
+            headers={"Location": f"/v1/sessions/{admission.session_id}"},
+        )
 
     async def take_board_card(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
@@ -5718,6 +5876,14 @@ def create_app(
                     Route(card + "/finish", _board_route(finish_board_card), methods=["POST"]),
                 ]
             )
+            if board_runs_supported:
+                routes.extend(
+                    [
+                        Route(card, _board_route(update_board_card), methods=["PATCH"]),
+                        Route(card + "/runs", _board_route(list_board_card_runs), methods=["GET"]),
+                        Route(card + "/runs", _board_route(create_board_run), methods=["POST"]),
+                    ]
+                )
         if openspec_store is not None:
             openspec = detail + "/openspec"
             change = openspec + "/changes/{change_name}"

@@ -45,10 +45,18 @@ class Author(BaseModel):
     )
 
 
+class TaskType(Enum):
+    task = "task"
+    bug = "bug"
+    feature = "feature"
+    improvement = "improvement"
+
+
 class ProjectBoardCard(BaseModel):
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     column_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     title: str = Field(..., min_length=1, pattern="\\S")
+    task_type: TaskType | None = None
     description: str | None
     taker: Author | None
 
