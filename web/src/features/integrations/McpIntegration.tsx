@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, type createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { ConfirmDialog } from "../../components/overlays";
@@ -116,6 +116,10 @@ export function McpIntegrationForm({
   const [idleTimeout, setIdleTimeout] = useState(
     String(integration?.idle_timeout_seconds ?? 900),
   );
+  const [callTimeout, setCallTimeout] = useState(
+    String(integration?.call_timeout_seconds ?? 330),
+  );
+  const callTimeoutHintId = useId();
   const [transportType, setTransportType] = useState<TransportType>(
     initial.transportType,
   );
@@ -205,6 +209,7 @@ export function McpIntegrationForm({
     setCurrent(updated);
     setName(updated.name);
     setIdleTimeout(String(updated.idle_timeout_seconds));
+    setCallTimeout(String(updated.call_timeout_seconds ?? 330));
     setSkillBody(updated.skill_body ?? "");
     setSkillBaseline(updated.skill_body ?? "");
     setSecret("");
@@ -301,6 +306,11 @@ export function McpIntegrationForm({
       setError(ui.mcpInvalidIdle);
       return;
     }
+    const call = Number(callTimeout);
+    if (!Number.isInteger(call) || call < 1 || call > 86400) {
+      setError(ui.mcpInvalidCallTimeout);
+      return;
+    }
     const transport = buildTransport();
     if (!transport) return;
     setSaving(true);
@@ -309,6 +319,7 @@ export function McpIntegrationForm({
         const body: McpIntegrationCreate = {
           name: name.trim(),
           idle_timeout_seconds: idle,
+          call_timeout_seconds: call,
           transport,
           ...(skillBody ? { skill_body: skillBody } : {}),
         };
@@ -320,6 +331,7 @@ export function McpIntegrationForm({
         const body: McpIntegrationPatch = {
           name: name.trim(),
           idle_timeout_seconds: idle,
+          call_timeout_seconds: call,
           transport,
           ...(skillBody !== skillBaseline
             ? { skill_body: skillBody || null }
@@ -840,6 +852,22 @@ export function McpIntegrationForm({
               required
             />
           </label>
+          <label>
+            {ui.mcpCallTimeout}
+            <input
+              type="number"
+              min={1}
+              max={86400}
+              step={1}
+              value={callTimeout}
+              aria-describedby={callTimeoutHintId}
+              onChange={(event) => setCallTimeout(event.target.value)}
+              required
+            />
+          </label>
+          <p className="muted" id={callTimeoutHintId}>
+            {ui.mcpCallTimeoutHint}
+          </p>
         </fieldset>
         <label>
           {ui.integrationSkill}

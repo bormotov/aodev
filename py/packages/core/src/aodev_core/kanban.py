@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from aodev_core.domain import Author, Session, SessionAgentMemberConfig, Turn
+from aodev_core.scenario_runs import ScenarioPhase, ScenarioProgress, ScenarioStatus
 
 
 class ColumnRole(StrEnum):
@@ -32,6 +33,7 @@ class BoardTaskType(StrEnum):
     BUG = "bug"
     FEATURE = "feature"
     IMPROVEMENT = "improvement"
+    IDEAS = "ideas"
 
 
 _WORKFLOW = {
@@ -62,6 +64,10 @@ class BoardCreationConflict(RuntimeError):
 
 class BoardRunConflict(RuntimeError):
     """A launch identifier was reused with different input."""
+
+
+class BoardResultNotFound(LookupError):
+    """A completed result is unavailable in the selected project."""
 
 
 class BoardTaskTypeConflict(RuntimeError):
@@ -108,6 +114,8 @@ class BoardRunLaunch:
     task_type: BoardTaskType
     description: str
     participants: tuple[SessionAgentMemberConfig, ...]
+    max_proposals: int | None = None
+    input_result_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.launch_id, str) or not self.launch_id.strip():
@@ -122,11 +130,28 @@ class BoardRunLaunch:
             not isinstance(member, SessionAgentMemberConfig) for member in self.participants
         ):
             raise ValueError("launch participants must be session agent member configs")
+        if self.task_type is BoardTaskType.IDEAS and not 2 <= len(self.participants) <= 4:
+            raise ValueError("Ideas launch must contain between two and four agent memberships")
         if not 1 <= len(self.participants) <= 4:
             raise ValueError("launch must contain between one and four agent memberships")
         names = tuple(member.display_name.casefold() for member in self.participants)
         if len(names) != len(set(names)):
             raise ValueError("launch participant names must be distinct")
+        if self.task_type is BoardTaskType.IDEAS:
+            if self.max_proposals is None:
+                object.__setattr__(self, "max_proposals", 3)
+            elif (
+                isinstance(self.max_proposals, bool)
+                or not isinstance(self.max_proposals, int)
+                or not 1 <= self.max_proposals <= 10
+            ):
+                raise ValueError("Ideas proposal limit must be an integer from one to ten")
+        elif self.max_proposals is not None:
+            raise ValueError("proposal limit is only valid for Ideas launches")
+        if self.input_result_id is not None and (
+            not isinstance(self.input_result_id, str) or not self.input_result_id.strip()
+        ):
+            raise ValueError("input result identifier must be nonblank")
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +164,8 @@ class BoardRunHistoryRef:
     task_type: BoardTaskType
     created_at: str
     available: bool
+    scenario_status: str | None = None
+    result_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.launch_id or not self.session_id or not self.turn_id:
@@ -164,6 +191,8 @@ class BoardRunAdmission:
     session: Session | None
     turn: Turn | None
     replayed: bool
+    input_result_id: str | None = None
+    input_result_document: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +257,27 @@ class ProjectBoardStore(Protocol):
         card_id: str,
         launch: BoardRunLaunch,
     ) -> BoardRunAdmission: ...
+
+    async def update_board_run_progress(
+        self,
+        session_id: str,
+        *,
+        expected_phase: ScenarioPhase,
+        phase: ScenarioPhase,
+        completed_steps: int,
+        total_steps: int,
+        failure_count: int,
+    ) -> ScenarioProgress | None: ...
+
+    async def save_board_run_private_response(
+        self, session_id: str, phase: ScenarioPhase, membership_id: str, response_json: str
+    ) -> bool: ...
+
+    async def publish_board_run_result(
+        self, session_id: str, result_id: str, created_at: str, document_json: str
+    ) -> bool: ...
+
+    async def terminate_board_run(self, session_id: str, status: ScenarioStatus) -> bool: ...
 
     async def create_board_card(
         self,

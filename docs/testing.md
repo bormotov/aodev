@@ -21,6 +21,38 @@ just rs-test       # cargo test --workspace
 just rs-lint       # cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+## Ideas scenario conformance
+
+The optional Ideas HTTP suite skips unless the server advertises both
+`project-board-runs` and `scenario-runs-ideas`. Run it against a disposable configured server with
+an active workspace and a deterministic, tool-free agent backend. The suite creates its own
+project, board, card, agent and run, then removes them. The launch request keeps the card brief as
+the initial message and supplies its roster and proposal limit separately:
+
+```json
+{
+  "launch_id": "ideas-launch-1",
+  "task_type": "ideas",
+  "agent_participants": [
+    {"agent_id": "agent-a", "display_name": "First"},
+    {"agent_id": "agent-b", "display_name": "Second"}
+  ],
+  "max_proposals": 3
+}
+```
+
+Use the same base URL and token setup as the Configured Projects fixture, then run
+`uv run --package aodev-conformance pytest api/conformance/tests/test_scenario_runs.py`.
+Implementations without the capability skip the suite and continue to support the original four
+card types and launch payloads.
+
+`api/conformance/fixtures/scenario-results.json` contains a scored result and a degraded result
+with an unscored option. Both are checked against `project_board_result`. Read the collection at
+`GET /v1/workspaces/{workspace_id}/projects/{project_id}/board/results`; attach a listed ID to a
+later run with `input_result_id`. The attachment is independent of source session availability.
+An unknown, incomplete, inaccessible or foreign result must return
+`project_board_result_not_found` without creating a run.
+
 `just up` and `just dev` accept `--no-open`, `--port`, repeatable `--config`, `--db` and server arguments after `--`; `up` also accepts `--rebuild`. Set `AODEV_VITE_PORT` to change the Vite port.
 
 ## Conformance profiles
@@ -84,8 +116,8 @@ uv run pytest -m integration py/packages/inference/tests/integration/test_ollama
 Use a disposable authenticated MCP-enabled server with a deterministic backend
 and operator-provisioned connections. No desktop applications or live account
 credentials are required. Provision a local stdio or explicitly trusted HTTP
-fixture that publishes two pages, one tool per page. The tools are `counter`
-and `fail`, each accepts an object with a string `raw`. Counter returns the
+fixture that publishes two pages. The first contains `counter`. The second
+contains `fail` and `execute_blender_code`. Each accepts an object with a string `raw`. Counter returns the
 incremented per-client counter as plain text, starting at 1. Fail returns a
 tool error. Provision a second connection whose discovery fails, and an OAuth
 HTTP fixture with a disposable authorization server that automatically consents,
@@ -125,8 +157,8 @@ skips all MCP tests based on `GET /info`. Collection itself needs no server.
 uv run --package aodev-conformance pytest --collect-only api/conformance/tests/test_mcp_integrations.py
 ```
 
-The repository provides `scripts/mcp_conformance_fixture.py` for the two
-paginated stdio tools and the automatically consenting OAuth fixture.
+The repository provides `scripts/mcp_conformance_fixture.py` for the
+paginated stdio catalog and the automatically consenting OAuth fixture.
 Create a disposable TLS certificate, then start the OAuth fixture in its own
 terminal.
 
@@ -149,11 +181,18 @@ includes `AODEV_CONFORMANCE_MCP_SECRET` alongside that cause. The HTTP agent-tur
 and persisted history, generic fallback for unsafe content, a following counter
 call, and reuse of the same connection. Keep fixture secrets disposable.
 
+The same fixture accepts `bridge-refused`, `bridge-timeout` and `cli-timeout`
+to exercise the three sanitized Blender causes. Its `slow` case waits two
+seconds. The suite sets a one-second execution timeout for that call and
+restores the original setting afterward. A turn with the advertised
+`execute_blender_code` tool loads the packaged `using-blender` Skill by name
+without a saved attachment. Keep the packaged Skill root enabled for this check.
+
 Start the Python operator fixture in a second terminal with the same test
 certificate and explicitly trusted hostname.
 
 ```sh
-AODEV_CONFORMANCE_MCP=1 CONFORMANCE_TOKEN=test-token \
+AODEV_CONFORMANCE_MCP=1 AODEV_CONFORMANCE_BUILT_IN_SKILLS=1 CONFORMANCE_TOKEN=test-token \
 AODEV_CONFORMANCE_DATA_DIR=/tmp/aodev-mcp-conformance/data \
 AODEV_MCP_TRUSTED_HOSTS=localhost \
 SSL_CERT_FILE=/tmp/aodev-mcp-conformance/cert.pem \
@@ -175,3 +214,23 @@ is reused across turns within each session and isolated between sessions, and
 that a tool failure becomes a sanitized `[tool error]` result. Provide the
 counter, broken and OAuth connection IDs plus both implementation-supplied
 aliases as described above; checks without their fixture variables skip.
+
+To exercise the packaged Skill catalog and attachment API against the same
+fixture, set `CONFORMANCE_BUILT_IN_SKILL_NAME=using-blender` and include
+`api/conformance/tests/test_built_in_skills.py` in the pytest invocation.
+
+### MCP execution deadline integration checks
+
+Run the real SDK clients against disposable stdio and Streamable HTTP servers
+from the repository root. The HTTP fixture binds loopback and uses a
+disposable TLS certificate generated by `openssl`. No Blender process is needed.
+
+```sh
+AODEV_TEST_MCP_DEADLINES=1 uv run pytest -m integration py/packages/server/tests/test_mcp_deadlines_integration.py
+```
+
+Each transport waits 45 seconds for a tool that emits no progress under the
+330-second default, with the idle interval set to one second. Each then
+checks a one-second tool deadline, reconnects and reads the fixture's
+submission log to verify that the expired operation was submitted once.
+Allow about two minutes for the two checks.

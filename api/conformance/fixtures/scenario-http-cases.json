@@ -1,0 +1,41 @@
+{
+  "list_results": {
+    "method": "GET",
+    "path": "/v1/workspaces/workspace-a/projects/project-a/board/results",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "result-complete",
+          "card_id": "card-ideas",
+          "launch_id": "launch-complete",
+          "created_at": "2026-12-26T12:00:00Z",
+          "title": "Ideas comparison"
+        }
+      ]
+    }
+  },
+  "attach_after_source_chat_deletion": {
+    "source_session_available": false,
+    "request": {
+      "launch_id": "launch-follow-up",
+      "task_type": "bug",
+      "agent_id": "agent-a",
+      "input_result_id": "result-complete"
+    },
+    "target_card_id": "card-bug",
+    "expected_initial_message": "Investigate the regression exactly as written.",
+    "expected_input_result_id": "result-complete"
+  },
+  "foreign_or_unavailable_reference": {
+    "result_id": "result-opaque-unavailable",
+    "status": 404,
+    "problem": {
+      "type": "https://aodev.dev/problems/project-board-result-not-found",
+      "title": "Result unavailable",
+      "status": 404,
+      "code": "project_board_result_not_found"
+    },
+    "expected_side_effects": []
+  }
+}

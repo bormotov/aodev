@@ -77,3 +77,80 @@ async def test_reference_races_with_removal(tmp_path):
         assert isinstance(deleted, McpRecordInUse)
     await selecting.aclose()
     await removing.aclose()
+
+
+async def test_call_timeout_upgrade_and_rollback(tmp_path, monkeypatch):
+    path = tmp_path / "sessions.db"
+    prior_version = sqlite_store.SCENARIO_RUNS_SCHEMA_VERSION
+    old_values = (
+        "mcp",
+        "MCP",
+        '{"type":"stdio","command":"/fixture","args":[]}',
+        17,
+        None,
+        b"encrypted",
+        4,
+        "ready",
+        None,
+        None,
+        4,
+        '[{"name":"echo","input_schema":{}}]',
+    )
+    with monkeypatch.context() as legacy:
+        legacy.setattr(sqlite_store, "SCHEMA_VERSION", prior_version)
+        legacy.setattr(
+            sqlite_store,
+            "MIGRATIONS",
+            tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= prior_version),
+        )
+        store = SqliteSessionStore(path)
+        assert await store.schema_version() == prior_version
+        await store.aclose()
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO mcp_integrations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", old_values
+        )
+    store = SqliteSessionStore(path)
+    record = await store.get_mcp_integration("mcp")
+    assert record.call_timeout_seconds == 330
+    assert record.idle_timeout_seconds == 17
+    assert record.credentials == b"encrypted"
+    assert record.revision == record.snapshot_revision == 4
+    assert record.snapshot == ({"name": "echo", "input_schema": {}},)
+    assert record.status == "ready"
+    updated = await store.patch_mcp_integration(
+        "mcp",
+        lambda old: replace(old, call_timeout_seconds=90, revision=old.revision + 1),
+    )
+    with pytest.raises(McpRevisionConflict):
+        await store.patch_mcp_integration(
+            "mcp",
+            lambda old: replace(old, call_timeout_seconds=1),
+            expected_revision=record.revision,
+        )
+    assert await store.get_mcp_integration("mcp") == updated
+    await store.aclose()
+
+    backup = path.with_name(f"{path.name}.bak-{prior_version}")
+    with sqlite3.connect(backup) as old_db, sqlite3.connect(tmp_path / "restored.db") as restored:
+        assert old_db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        old_db.backup(restored)
+        assert restored.execute("PRAGMA user_version").fetchone() == (prior_version,)
+        assert restored.execute("SELECT * FROM mcp_integrations").fetchone() == old_values
+
+    reopened = SqliteSessionStore(path)
+    assert await reopened.get_mcp_integration("mcp") == updated
+    await reopened.aclose()
+    with sqlite3.connect(path) as db:
+        for invalid in (None, 0, 1.5, 86401):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute("UPDATE mcp_integrations SET call_timeout_seconds = ?", (invalid,))
+        assert db.execute("SELECT call_timeout_seconds FROM mcp_integrations").fetchone() == (90,)
+
+
+async def test_fresh_call_timeout_round_trip(tmp_path):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    record = McpRecord("mcp", "MCP", {"type": "stdio", "command": "/fixture"})
+    assert (await store.create_mcp_integration(record)).call_timeout_seconds == 330
+    assert await store.get_mcp_integration(record.id) == record
+    await store.aclose()

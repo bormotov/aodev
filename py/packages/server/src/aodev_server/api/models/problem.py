@@ -58,6 +58,7 @@ class Code(Enum):
     project_not_found = "project_not_found"
     project_board_unavailable = "project_board_unavailable"
     project_board_card_not_found = "project_board_card_not_found"
+    project_board_result_not_found = "project_board_result_not_found"
     project_board_column_not_found = "project_board_column_not_found"
     project_board_creation_conflict = "project_board_creation_conflict"
     project_board_run_conflict = "project_board_run_conflict"

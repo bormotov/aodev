@@ -3,5 +3,5 @@
   "$id": "https://aodev.dev/schemas/project_board_task_type.json",
   "title": "ProjectBoardTaskType",
   "type": "string",
-  "enum": ["task", "bug", "feature", "improvement"]
+  "enum": ["task", "bug", "feature", "improvement", "ideas"]
 }

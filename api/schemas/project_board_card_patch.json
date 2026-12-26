@@ -6,7 +6,7 @@
   "properties": {
     "task_type": {
       "type": "string",
-      "enum": ["task", "bug", "feature", "improvement"]
+      "enum": ["task", "bug", "feature", "improvement", "ideas"]
     }
   },
   "additionalProperties": false,

@@ -175,6 +175,30 @@ class ConformanceBackend:
             return
 
         text = last.text
+        if len(request.messages) == 2 and request.conversation_id is None:
+            instruction = request.messages[0].text
+            if instruction.startswith(
+                (
+                    "Return a JSON array with one to ",
+                    "Group equivalent proposals.",
+                    "Return a JSON array with one object per option ",
+                )
+            ):
+                data = json.loads(text)
+                if data.get("brief") == SLOW_MESSAGE:
+                    await asyncio.Event().wait()
+                if "proposals" in data:
+                    answer = [[proposal["id"]] for proposal in data["proposals"]]
+                elif "options" in data:
+                    answer = [
+                        {"option_id": option["id"], "score": 4, "objection": "Needs a pilot"}
+                        for option in data["options"]
+                    ]
+                else:
+                    answer = ["Start with a small pilot"]
+                yield TextDelta(json.dumps(answer))
+                yield _done()
+                return
         # Group participant context prepends the durable audience label to user
         # input. Keep the HTTP conformance slash fixtures recognizable without
         # changing the actual message stored in session history.
@@ -283,8 +307,9 @@ class ConformanceBackend:
             parts = text.split(maxsplit=2)
             name = parts[1] if len(parts) >= 2 else "unknown"
             rest = parts[2] if len(parts) == 3 else ""
+            parameter = "skill_id" if name == "load_skill" else "raw"
             yield ToolCallChunk(
-                ToolCall(id="conformance-call-1", name=name, arguments={"raw": rest})
+                ToolCall(id="conformance-call-1", name=name, arguments={parameter: rest})
             )
             yield _done()
             return
@@ -357,7 +382,7 @@ class PermissiveToolRegistry:
     """Resolves any requested tool name to a stub, for conformance mode."""
 
     def get(self, name: str) -> Tool:
-        if name == _INTEGRATION_TOOL_NAME:
+        if name in {_INTEGRATION_TOOL_NAME, "load_skill"}:
             raise ToolNotFound(name)
         return _PermissiveTool(name)
 

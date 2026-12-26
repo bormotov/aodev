@@ -549,3 +549,44 @@ def test_catalog_includes_stored_projects_with_owner_and_legacy_alias(tmp_path, 
     assert str(SkillRef("local", "workspace-id", "legacy-id")) in refs
     assert sum(item.origin == "project" for item in catalog) == 3
     assert scanned.count((project.resolve(), "project")) == 1
+
+
+def test_shipped_using_blender_skill_teaches_verified_artifacts():
+    root = Path(managed_config.__file__).with_name("built_in_skills")
+    (entry,) = (
+        item
+        for item in build_disk_skill_catalog(None, built_in_roots=(root,))
+        if item.skill_ref == "/!/using-blender"
+    )
+    assert entry.origin == "built-in"
+    (skill,) = (
+        item.skill for item in discover_built_in_skills((root,)) if item.skill.id == entry.id
+    )
+    for feature in (
+        "execute_blender_code",
+        "execute_blender_code_for_cli",
+        "get_blendfile_summary_path_info",
+        "Start MCP Bridge",
+        "--background --online-mode --command blender_mcp",
+        "BLENDER_PATH",
+        "authorized shell",
+        "330 seconds",
+        "300 seconds",
+        "120 for the installed CLI",
+        "inspect the scene and output path before deciding whether to retry",
+        "truncated icosahedron",
+        "60 vertices",
+        "90 edges",
+        "32 faces",
+        "12 pentagons",
+        "20 hexagons",
+        "1280 triangles",
+        "evaluated mesh",
+        "1e-5 * max_length",
+        "save_as_mainfile",
+        "Reopen the requested file",
+        "checks you could not run",
+    ):
+        assert feature in " ".join(skill.body.split())
+    (inspection,) = re.findall(r"```python\n(.*?)\n```", skill.body, flags=re.DOTALL)
+    compile(inspection, "using-blender inspection", "exec")

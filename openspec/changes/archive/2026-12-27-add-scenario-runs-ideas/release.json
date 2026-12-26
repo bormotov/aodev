@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "add-scenario-runs-ideas",
+  "from": "3.13.0",
+  "to": "3.14.0",
+  "level": "minor",
+  "rationale": "Adds Ideas scenario runs, durable results and project-board attachment support alongside MCP execution timeout and Blender guidance improvements.",
+  "archived_at": "2026-12-26T21:14:11.995741Z"
+}

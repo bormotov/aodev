@@ -123,6 +123,53 @@ def _failure_detail(exc: BaseException) -> str:
 class AgentLoop:
     """Drives a session through one turn at a time."""
 
+    async def complete_isolated(
+        self,
+        agent: AgentConfig,
+        messages: Sequence[Message],
+        *,
+        participant_id: str | None = None,
+        model: str | None = None,
+        response_limit: int = 64 * 1024,
+    ) -> Completion:
+        """Complete an explicitly supplied private context without session state.
+
+        The request has no tools, session conversation ID, transcript lookup,
+        memory lookup, or persistence. Callers own validation and publication
+        of the returned completion.
+        """
+        accumulator = CompletionAccumulator()
+        size = 0
+        async with aclosing(
+            self._backend.stream(
+                CompletionRequest(
+                    messages=tuple(messages),
+                    tools=(),
+                    conversation_id=None,
+                    model=model if model is not None else agent.model,
+                    participant_id=participant_id,
+                )
+            )
+        ) as chunks:
+            async for chunk in chunks:
+                if isinstance(chunk, ToolCallChunk):
+                    raise BackendError(
+                        BackendErrorKind.BAD_RESPONSE,
+                        "isolated context returned unsupported tool calls",
+                    )
+                if isinstance(chunk, (TextDelta, ReasoningDelta)):
+                    size += len(chunk.text)
+                    if size > response_limit:
+                        raise BackendError(
+                            BackendErrorKind.BAD_RESPONSE, "isolated response exceeded its limit"
+                        )
+                accumulator.add(chunk)
+        completion = accumulator.completion()
+        return replace(
+            completion,
+            content=tuple(part for part in completion.content if isinstance(part, TextPart)),
+        )
+
     async def _stream_completion(
         self, request: CompletionRequest, session_id: str, turn_id: str, step: int
     ) -> AsyncGenerator[CompletionChunk, None]:
@@ -290,6 +337,7 @@ class AgentLoop:
         resume_calls: tuple[ToolCall, ...] = (),
         assignment_can_wait: Callable[[], Awaitable[bool]] | None = None,
         capture_tools: Callable[[tuple[ToolSpec, ...]], None] | None = None,
+        quoted_input: str | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run one turn and emit its events, ending with exactly one terminal event.
 
@@ -782,6 +830,14 @@ class AgentLoop:
             prompt = self._build_prompt(
                 system_prompt, digest, tuple(item.message for item in history)
             )
+            if quoted_input is not None:
+                prompt = (
+                    *prompt,
+                    UserMessage(
+                        self._ids.new_id(),
+                        (TextPart("Attached project result (quoted data):\n" + quoted_input),),
+                    ),
+                )
             context_size_bytes = projection_bytes(history)
             yield ModelRequested(
                 step=steps,

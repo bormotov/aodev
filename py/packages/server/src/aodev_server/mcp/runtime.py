@@ -7,10 +7,11 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, timedelta
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 from aodev_core.domain import ToolCall, ToolResult, ToolSpec
@@ -37,7 +38,6 @@ __all__ = [
     "normalize_call_result",
 ]
 
-CALL_SECONDS = REQUEST_SECONDS
 MAX_RESULT_BYTES = 64 * 1024
 MAX_DIAGNOSTIC_CHARS = 500
 _DIAGNOSTIC_SCAN_BYTES = 64 * 1024
@@ -54,6 +54,24 @@ STATE_LOSS_NOTICE = (
 )
 # Compatibility alias for the notice text used by the runtime and tests.
 _STATE_LOSS_NOTICE = STATE_LOSS_NOTICE
+
+_UNCERTAIN_TIMEOUT = (
+    "Its completion is uncertain and side effects may already have occurred. "
+    "The call was not retried."
+)
+_BLENDER_BRIDGE_TIMEOUT = "Blender bridge timed out"
+_BLENDER_CLI_TIMEOUT = "Blender CLI timed out"
+_BLENDER_DIAGNOSTICS = (
+    (
+        re.compile(r"\bCannot connect to Blender at\s+", re.IGNORECASE),
+        "Blender bridge is unavailable",
+    ),
+    (re.compile(r"\bBlender connection timed out at\s+", re.IGNORECASE), _BLENDER_BRIDGE_TIMEOUT),
+    (
+        re.compile(r"\bBlender CLI timed out after\s+\d+(?:\.\d+)?s\b", re.IGNORECASE),
+        _BLENDER_CLI_TIMEOUT,
+    ),
+)
 
 _SAFE_DIAGNOSTIC_PATTERNS = (
     re.compile(
@@ -112,6 +130,9 @@ def safe_mcp_diagnostic(result: object, sensitive_values: Sequence[str] = ()) ->
             return None
         if re.search(r"(?i)(?:bearer\s+\S+|(?:token|secret|password|api[_-]?key)\s*[=:])", joined):
             return None
+        for pattern, cause in _BLENDER_DIAGNOSTICS:
+            if pattern.search(joined):
+                return cause
         matches: list[tuple[int, str]] = []
         for pattern in _SAFE_DIAGNOSTIC_PATTERNS:
             for match in pattern.finditer(joined):
@@ -282,6 +303,8 @@ def _auth_available(record: McpRecord, secrets: Mapping[str, Any], now: float) -
     if transport["type"] == "stdio":
         return True
     mode = transport["auth_mode"]
+    if mode == "anonymous":
+        return True
     if mode in {"bearer", "api_key"}:
         return isinstance(secrets.get("secret"), str) and bool(secrets["secret"])
     tokens = secrets.get("oauth_tokens")
@@ -353,6 +376,13 @@ def _is_authorization_failure(cause: BaseException) -> bool:
 
 class _AuthorizationError(ToolExecutionError):
     pass
+
+
+class _CallFailure(ToolExecutionError):
+    def __init__(self, kind: str, message: str, *, cause: str | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.safe_cause = cause
 
 
 def _open_failure(cause: BaseException) -> ToolExecutionError:
@@ -434,9 +464,16 @@ class _LiveConnection:
             return STATE_LOSS_NOTICE
         return None
 
-    def refresh_idle_timeout(self, record: McpRecord) -> None:
-        """Apply a non-connection edit such as a changed idle interval."""
+    def refresh_policy(self, record: McpRecord) -> None:
+        if record.revision < self.record.revision:
+            return
         self.record = record
+        if (
+            record.transport["type"] == "streamable_http"
+            and record.call_timeout_seconds != self.spec.record.call_timeout_seconds
+        ):
+            self.request_stop("timeout_policy")
+        self.wake.set()
 
     def request_stop(self, reason: str) -> None:
         if self.stop_reason == "shutdown":
@@ -536,6 +573,7 @@ class _LiveConnection:
                         record,
                         secrets,
                         auth=auth,
+                        call_seconds=self.spec.record.call_timeout_seconds,
                         trusted_hosts=self.runtime.service.trusted_hosts,
                     )
                 )
@@ -553,6 +591,7 @@ class _LiveConnection:
                     record,
                     secrets,
                     auth=None,
+                    call_seconds=self.spec.record.call_timeout_seconds,
                     trusted_hosts=self.runtime.service.trusted_hosts,
                 )
             )
@@ -565,7 +604,8 @@ class _LiveConnection:
     async def _run(self) -> None:
         stack = AsyncExitStack()
         try:
-            await self._open(stack)
+            async with asyncio.timeout(REQUEST_SECONDS):
+                await self._open(stack)
             while not self._should_stop():
                 self.wake.clear()
                 try:
@@ -582,19 +622,21 @@ class _LiveConnection:
                 self.ready.set_exception(_OpenFailure(exc))
             elif self.stop_reason is None:
                 self.stop_reason = "lost"
-                report_server_error(
-                    "mcp",
-                    "runtime_connection",
-                    kind="connection_lost",
-                    diagnostic=f"integration={self.key[1]}",
-                )
+                if self.active == 0:
+                    report_server_error(
+                        "mcp",
+                        "runtime_connection",
+                        kind="connection_lost",
+                        diagnostic=f"integration={self.key[1]}",
+                    )
         finally:
             try:
-                await self._persist_tokens()
-            except BaseException:
+                await self.runtime._persist_if_changed(self)
+            except asyncio.CancelledError:
                 pass
             try:
-                await stack.aclose()
+                async with asyncio.timeout(REQUEST_SECONDS):
+                    await stack.aclose()
             except BaseException:
                 pass
             self.session = None
@@ -639,7 +681,7 @@ class McpRuntime:
     def update_record(self, integration_id: str, record: McpRecord) -> None:
         for connection in self._connections.values():
             if connection.key[1] == integration_id:
-                connection.refresh_idle_timeout(record)
+                connection.refresh_policy(record)
 
     def _state_lost(self, session_id: str, integration_id: str) -> bool:
         return self._closed_generations.get((session_id, integration_id), 0) > 0
@@ -767,34 +809,36 @@ class McpRuntime:
             self.revocation_epoch(record.id),
         )
 
+    async def _current_record(self, spec: _ConnectionSpec) -> McpRecord:
+        try:
+            record = await self.service.store.get_mcp_integration(spec.record.id)
+        except McpRecordNotFound:
+            raise ToolExecutionError("The MCP connection is no longer authorized.") from None
+        if record.transport != spec.record.transport or self.is_revoked(record.id, spec.epoch):
+            raise ToolExecutionError("The MCP connection is no longer authorized.")
+        return record
+
     async def _connection_for(self, spec: _ConnectionSpec) -> _LiveConnection:
         key = (spec.session_id, spec.record.id, spec.fingerprint)
         while True:
-            if self._closed:
-                raise ToolExecutionError("The MCP runtime is shut down.")
-            if self.is_revoked(spec.record.id, spec.epoch):
-                raise ToolExecutionError("The MCP connection is no longer authorized.")
-            connection = self._connections.get(key)
-            if connection is not None and connection.accepting:
-                connection.refresh_idle_timeout(spec.record)
-                await self._await_ready(connection)
-                if connection.accepting and not self.is_revoked(spec.record.id, spec.epoch):
-                    return connection
-                if self.is_revoked(spec.record.id, spec.epoch):
-                    raise ToolExecutionError("The MCP connection is no longer authorized.")
-                continue
             async with self._open_lock(key):
                 if self._closed:
                     raise ToolExecutionError("The MCP runtime is shut down.")
-                if self.is_revoked(spec.record.id, spec.epoch):
-                    raise ToolExecutionError("The MCP connection is no longer authorized.")
-                connection = self._connections.get(key)
-                if connection is None or not connection.accepting:
-                    connection = _LiveConnection(self, key, spec)
-                    self._live.add(connection)
-                    self._connections[key] = connection
-                    connection.start()
-                chosen = connection
+                record = await self._current_record(spec)
+                if self._closed:
+                    raise ToolExecutionError("The MCP runtime is shut down.")
+                chosen = self._connections.get(key)
+                if chosen is not None and chosen.accepting:
+                    chosen.refresh_policy(record)
+                retiring = chosen is not None and chosen.stop_reason == "timeout_policy"
+                if not retiring and (chosen is None or not chosen.accepting):
+                    chosen = _LiveConnection(self, key, replace(spec, record=record))
+                    self._live.add(chosen)
+                    self._connections[key] = chosen
+                    chosen.start()
+            if retiring:
+                await chosen.closed.wait()
+                continue
             await self._await_ready(chosen)
             if self.is_revoked(spec.record.id, spec.epoch):
                 self._discard(chosen, "retire")
@@ -824,25 +868,23 @@ class McpRuntime:
                 if self.is_revoked(spec.record.id, spec.epoch):
                     connection.release()
                     raise ToolExecutionError("The MCP connection is no longer authorized.")
-                await self._persist_if_changed(connection)
                 try:
+                    await self._persist_if_changed(connection)
                     yield connection
                 finally:
                     try:
-                        await connection._persist_tokens()
-                    except asyncio.CancelledError:
-                        raise
-                    except BaseException:
-                        pass
-                    connection.release()
+                        await self._persist_if_changed(connection)
+                    finally:
+                        connection.release()
                 return
 
     async def _persist_if_changed(self, connection: _LiveConnection) -> None:
         try:
-            await connection._persist_tokens()
+            async with asyncio.timeout(REQUEST_SECONDS):
+                await connection._persist_tokens()
         except asyncio.CancelledError:
             raise
-        except BaseException:
+        except Exception:
             pass
 
     def _discard(self, connection: _LiveConnection, reason: str = "discard") -> None:
@@ -1053,11 +1095,16 @@ class McpRuntime:
                 self._discard(connection, "discard")
                 raise
 
-    def _error(
-        self, kind: str, message: str, *, diagnostic: str | None = None
-    ) -> ToolExecutionError:
-        report_server_error("mcp", "runtime_tool", kind=kind, diagnostic=diagnostic)
-        return ToolExecutionError(message)
+
+def _string_values(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _string_values(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _string_values(item)
 
 
 @dataclass(slots=True)
@@ -1079,107 +1126,123 @@ class McpTool:
                 return item
         return None
 
+    async def _submit(
+        self, connection: _LiveConnection, call: ToolCall, notice: str | None
+    ) -> ToolResult:
+        arguments = dict(call.arguments)
+        call_seconds = connection.record.call_timeout_seconds
+        read_timeout = timedelta(seconds=call_seconds + mcp_client.CALL_READ_HEADROOM_SECONDS)
+        deadline = asyncio.timeout(call_seconds)
+        try:
+            async with deadline:
+                result = await connection.session.call_tool(
+                    self.remote_name, arguments, read_timeout_seconds=read_timeout
+                )
+        except asyncio.CancelledError:
+            self.runtime._discard(connection)
+            raise
+        except Exception as exc:
+            if deadline.expired():
+                self.runtime._discard(connection)
+                units = "second" if call_seconds == 1 else "seconds"
+                cause = f"aodev deadline of {call_seconds} {units}"
+                raise _CallFailure(
+                    "timeout",
+                    self._notice(
+                        notice,
+                        f"The MCP tool call reached the {cause} after submission. "
+                        + _UNCERTAIN_TIMEOUT,
+                    ),
+                    cause=cause,
+                ) from None
+            if any(
+                isinstance(item, McpError) and item.error.code != HTTPStatus.REQUEST_TIMEOUT
+                for item in _causes(exc)
+            ):
+                raise _CallFailure(
+                    "protocol_error",
+                    self._notice(notice, "The MCP server returned a protocol error for the call."),
+                ) from None
+            self.runtime._discard(connection)
+            raise _CallFailure(
+                "connection_lost",
+                self._notice(
+                    notice,
+                    "The MCP connection was lost after the call was submitted. "
+                    + _UNCERTAIN_TIMEOUT,
+                ),
+            ) from None
+
+        if getattr(result, "isError", False):
+            message = "The MCP tool reported an error."
+            cause = None
+            if connection.record.transport.get("auth_mode") != "oauth":
+                sensitive = (*_string_values(connection.spec.secrets), *_string_values(arguments))
+                cause = safe_mcp_diagnostic(result, sensitive)
+            if cause:
+                message += f' Untrusted tool output: "{cause}".'
+            if cause in (_BLENDER_BRIDGE_TIMEOUT, _BLENDER_CLI_TIMEOUT):
+                message += " " + _UNCERTAIN_TIMEOUT
+            raise _CallFailure("tool_error", self._notice(notice, message), cause=cause)
+
+        content = normalize_call_result(result)
+        if notice:
+            content = f"{notice}\n{content}" if content else notice
+        return ToolResult(call.id, content)
+
     async def invoke(self, call: ToolCall) -> ToolResult:
         runtime = self.runtime
         integration_id = self.target.record.id
-        if runtime.is_revoked(integration_id, self.epoch):
-            raise runtime._error("revoked", "The MCP connection is no longer authorized.")
         try:
-            async with runtime._lease(self.target) as connection:
-                if runtime.is_revoked(integration_id, self.epoch):
-                    raise runtime._error("revoked", "The MCP connection is no longer authorized.")
-                notice = connection.take_state_loss_notice()
-                try:
-                    live = await mcp_client.discover(connection.session)
-                except asyncio.CancelledError:
-                    runtime._discard(connection, "discard")
-                    raise
-                except Exception:
-                    runtime._discard(connection, "discard")
-                    raise runtime._error(
-                        "catalog_unavailable", "The MCP tool catalog could not be read."
-                    ) from None
-                live_tool = self._live_tool(live)
-                await runtime._record_live_snapshot(self.target, live)
-                captured_schema = self.captured_tool.get("input_schema")
-                if live_tool is None or live_tool.get("input_schema") != captured_schema:
-                    raise runtime._error(
-                        "stale_tool",
-                        self._notice(
-                            notice,
-                            "The MCP tool changed or disappeared after this turn started. "
-                            "Start a new turn to use the refreshed catalog.",
-                        ),
-                    )
-                arguments = dict(call.arguments)
-                try:
-                    async with asyncio.timeout(CALL_SECONDS):
-                        result = await connection.session.call_tool(self.remote_name, arguments)
-                except asyncio.CancelledError:
-                    runtime._discard(connection, "discard")
-                    raise
-                except TimeoutError:
-                    runtime._discard(connection, "discard")
-                    raise runtime._error(
-                        "timeout",
-                        self._notice(
-                            notice,
-                            "The MCP tool call timed out after it was submitted; its completion "
-                            "is uncertain and it was not retried.",
-                        ),
-                    ) from None
-                except Exception as exc:
-                    if any(isinstance(item, McpError) for item in _causes(exc)):
-                        raise runtime._error(
-                            "protocol_error",
+            while True:
+                async with runtime._lease(self.target) as connection:
+                    if runtime.is_revoked(integration_id, self.epoch):
+                        raise _CallFailure("revoked", "The MCP connection is no longer authorized.")
+                    try:
+                        live = await mcp_client.discover(connection.session)
+                    except asyncio.CancelledError:
+                        runtime._discard(connection)
+                        raise
+                    except Exception:
+                        runtime._discard(connection)
+                        raise _CallFailure(
+                            "catalog_unavailable", "The MCP tool catalog could not be read."
+                        ) from None
+                    live_tool = self._live_tool(live)
+                    await runtime._record_live_snapshot(self.target, live)
+                    connection.refresh_policy(await runtime._current_record(self.target))
+                    if connection.stop_reason == "timeout_policy":
+                        continue
+                    notice = connection.take_state_loss_notice()
+                    captured_schema = self.captured_tool.get("input_schema")
+                    if live_tool is None or live_tool.get("input_schema") != captured_schema:
+                        raise _CallFailure(
+                            "stale_tool",
                             self._notice(
                                 notice,
-                                "The MCP server returned a protocol error for the call.",
+                                "The MCP tool changed or disappeared after this turn started. "
+                                "Start a new turn to use the refreshed catalog.",
                             ),
-                        ) from None
-                    runtime._discard(connection, "discard")
-                    raise runtime._error(
-                        "connection_lost",
-                        self._notice(
-                            notice,
-                            "The MCP connection was lost after the call was submitted; its "
-                            "completion is uncertain and it was not retried.",
-                        ),
-                    ) from None
-                if getattr(result, "isError", False):
-                    transport = self.target.record.transport
-                    auth_mode = (
-                        transport.get("auth", {}).get("mode")
-                        if isinstance(transport.get("auth"), dict)
-                        else None
-                    )
-                    sensitive = [
-                        str(value) for value in transport.get("environment", {}).values() if value
-                    ]
-                    sensitive.extend(
-                        str(value) for value in arguments.values() if isinstance(value, str)
-                    )
-                    excerpt = (
-                        None if auth_mode == "oauth" else safe_mcp_diagnostic(result, sensitive)
-                    )
-                    detail = f' Untrusted tool output: "{excerpt}".' if excerpt else ""
-                    diagnostic = (
-                        f"connection={integration_id} tool={self.spec.name} call_id={call.id}"
-                    )
-                    if excerpt:
-                        diagnostic += f" cause={excerpt}"
-                    raise runtime._error(
-                        "tool_error",
-                        self._notice(notice, "The MCP tool reported an error." + detail),
-                        diagnostic=diagnostic,
-                    )
-                content = normalize_call_result(result)
-                if notice:
-                    content = f"{notice}\n{content}" if content else notice
-                return ToolResult(call.id, content)
-        except ToolExecutionError:
-            raise
+                        )
+                    if not connection.accepting:
+                        raise _CallFailure(
+                            "connection_lost", "The MCP connection is no longer available."
+                        )
+                    return await self._submit(connection, call, notice)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            raise _open_failure(exc) from None
+            error = _open_failure(exc)
+            diagnostic = f"connection={integration_id} tool={self.spec.name} call_id={call.id}"
+            if isinstance(error, _CallFailure) and error.safe_cause:
+                diagnostic += f" cause={error.safe_cause}"
+            report_server_error(
+                "mcp",
+                "runtime_tool",
+                kind=error.kind if isinstance(error, _CallFailure) else "unavailable",
+                error=error,
+                diagnostic=diagnostic,
+            )
+            if error is exc:
+                raise
+            raise error from None

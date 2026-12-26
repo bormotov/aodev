@@ -17,6 +17,7 @@ class ProjectBoardTaskType(Enum):
     bug = "bug"
     feature = "feature"
     improvement = "improvement"
+    ideas = "ideas"
 
 
 class AgentParticipantCreate(BaseModel):
@@ -177,6 +178,8 @@ class ProjectBoardCardRunCreate1(BaseModel):
     agent_participants: list[AgentParticipantCreate] | None = Field(
         None, max_length=4, min_length=2
     )
+    max_proposals: int | None = Field(None, ge=1, le=10)
+    input_result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class ProjectBoardCardRunCreate2(BaseModel):
@@ -188,6 +191,8 @@ class ProjectBoardCardRunCreate2(BaseModel):
     agent_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
     session_role_ids: list[SessionRoleId] | None = None
     agent_participants: list[AgentParticipantCreate] = Field(..., max_length=4, min_length=2)
+    max_proposals: int | None = Field(None, ge=1, le=10)
+    input_result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class ProjectBoardCardRunCreate(RootModel[ProjectBoardCardRunCreate1 | ProjectBoardCardRunCreate2]):

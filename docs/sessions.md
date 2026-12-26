@@ -210,3 +210,24 @@ executor's tool result may all carry `turn_id: "turn-17"` while keeping their
 own authors and participant references. A branch keeps the original link on
 inherited messages and assigns its own turn ID to newly produced output.
 History with no recorded link omits the field.
+
+## Ideas runs
+
+When a card launches an Ideas run, the user message retains the card description.
+The session shows progress for proposal, grouping, scoring and publication.
+Proposals, grouping replies and ballots remain outside the chat transcript and
+turn event streams. Model calls receive a fresh context for each phase.
+Grouping sees anonymous proposal copies. Scoring sees the brief, any attached
+result and only the options the voter did not author. Text and writing style
+can still reveal who wrote a proposal.
+
+The session stays busy until publication or termination. Stop cancels work
+for the initiating message, including future phases. A restart interrupts
+unfinished runs and releases the session for ordinary input. If every
+proposal fails, the run ends without a result. Otherwise the final document
+can include warnings and unscored options.
+
+Completed documents remain on the project board after the source chat is
+deleted. An explicit attachment snapshots the selected result for a later
+run in the same project. Disabling the board suspends access to the documents.
+Deleting the project removes them.

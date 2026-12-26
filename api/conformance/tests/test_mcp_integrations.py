@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ import httpx
 import pytest
 from conftest import auth_headers
 from test_agent_roles import create_role, patch
-from test_agents import MERGE_PATCH, assert_json, assert_problem, create_agent
+from test_agents import MERGE_PATCH, assert_json, assert_problem, create_agent, create_session
 
 OPERATIONS = (
     "listMcpIntegrations",
@@ -99,6 +100,61 @@ def test_registration_and_atomic_redacted_edits(mcp_client):
             "mcp_integration",
         )
         assert changed["transport"]["environment_names"] == []
+    finally:
+        assert client.delete(path).status_code == 204
+
+
+@pytest.mark.parametrize(
+    "transport",
+    [
+        {"type": "stdio", "command": "/nonexistent/mcp", "args": []},
+        {"type": "streamable_http", "url": "https://example.test/mcp", "auth_mode": "anonymous"},
+    ],
+)
+def test_execution_timeout_settings(mcp_client, transport):
+    client = mcp_client
+    original = register(client, transport=transport, idle_timeout_seconds=19)
+    path = f"/mcp-integrations/{original['id']}"
+    try:
+        assert original["call_timeout_seconds"] == 330
+        override = register(client, transport=transport, call_timeout_seconds=90)
+        try:
+            assert override["call_timeout_seconds"] == 90
+            fields = {"call_timeout_seconds": 86400}
+            edited = assert_json(
+                client.patch(path, headers=MERGE_PATCH, json=fields), 200, "mcp_integration"
+            )
+            preserved = assert_json(
+                client.patch(path, headers=MERGE_PATCH, json={"name": "renamed"}),
+                200,
+                "mcp_integration",
+            )
+            assert preserved["call_timeout_seconds"] == edited["call_timeout_seconds"] == 86400
+            assert preserved["idle_timeout_seconds"] == 19
+            for invalid in (None, True, "330", 1.0, 1.5, 0, 86401):
+                invalid_fields = {"name": "invalid edit", "call_timeout_seconds": invalid}
+                assert_problem(
+                    client.patch(path, headers=MERGE_PATCH, json=invalid_fields),
+                    400,
+                    "validation_error",
+                )
+                assert_problem(
+                    client.post(
+                        "/mcp-integrations", json={**invalid_fields, "transport": transport}
+                    ),
+                    400,
+                    "validation_error",
+                )
+                assert assert_json(client.get(path), 200, "mcp_integration") == preserved
+            entries = {
+                item["id"]: item
+                for item in client.get("/mcp-integrations").raise_for_status().json()
+            }
+            assert entries[original["id"]] == preserved
+            assert entries[override["id"]] == override
+            assert all(entry["name"] != "invalid edit" for entry in entries.values())
+        finally:
+            assert client.delete(f"/mcp-integrations/{override['id']}").status_code == 204
     finally:
         assert client.delete(path).status_code == 204
 
@@ -193,6 +249,7 @@ def test_restart_persistence(mcp_client):
         register(
             client,
             name=marker,
+            call_timeout_seconds=90,
             transport={
                 "type": "stdio",
                 "command": "/nonexistent/mcp",
@@ -203,6 +260,7 @@ def test_restart_persistence(mcp_client):
     else:
         connections = client.get("/mcp-integrations").raise_for_status().json()
         (entry,) = [item for item in connections if item["name"] == marker]
+        assert entry["call_timeout_seconds"] == 90
         assert entry["transport"]["environment_names"] == ["FIXTURE_TOKEN"]
         assert secret not in str(entry)
         assert client.delete(f"/mcp-integrations/{entry['id']}").status_code == 204
@@ -224,7 +282,11 @@ def test_paginated_probe(mcp_client):
     assert refreshed["status"] == "ready"
     snapshot = assert_json(client.get(path + "/tools"), 200, "mcp_tool_catalog")
     assert snapshot["revision"] == refreshed["revision"]
-    assert {item["name"] for item in snapshot["items"]} == {"counter", "fail"}
+    assert {item["name"] for item in snapshot["items"]} == {
+        "counter",
+        "fail",
+        "execute_blender_code",
+    }
 
 
 def test_fixture_authorization_and_disconnect(mcp_client):
@@ -246,10 +308,6 @@ def test_fixture_authorization_and_disconnect(mcp_client):
 
 
 def test_fixture_turns_reuse_and_isolate(mcp_client):
-    import json
-
-    from test_agents import create_session
-
     client = mcp_client
     _, connection_id = fixture_connection(client, "CONFORMANCE_MCP_CONNECTION_ID")
     _, broken_id = fixture_connection(client, "CONFORMANCE_MCP_BROKEN_ID")
@@ -260,24 +318,7 @@ def test_fixture_turns_reuse_and_isolate(mcp_client):
     second = create_session(client, agent_id=agent["id"])
 
     def call(session, alias, raw="test"):
-        path = f"/sessions/{session['id']}/turns"
-        turn = assert_json(client.post(path, json={"text": f"/tool {alias} {raw}"}), 202, "turn")
-        events = client.get(f"{path}/{turn['id']}/events").raise_for_status().text
-        received = [
-            json.loads(line[5:]) for line in events.splitlines() if line.startswith("data:")
-        ]
-        assert received[-1]["type"] == "turn.finished"
-        (result,) = [event for event in received if event["type"] == "tool.returned"]
-        result_text = result["tool_result"]
-        history = client.get(f"/sessions/{session['id']}/messages").raise_for_status().json()
-        history_text = "\n".join(
-            part.get("text", "")
-            for message in history["items"]
-            for part in message.get("content", [])
-            if part.get("type") == "text"
-        )
-        assert result_text in history_text
-        return result_text
+        return fixture_tool_result(client, session, alias, raw)
 
     assert call(first, counter) == "1"
     assert call(first, counter) == "2"
@@ -294,3 +335,95 @@ def test_fixture_turns_reuse_and_isolate(mcp_client):
     assert "[tool error]" in secret_error
     assert "ModuleNotFoundError" not in secret_error
     assert call(first, counter) == "3"
+
+
+def fixture_tool_result(client, session, alias, raw):
+    path = f"/sessions/{session['id']}/turns"
+    turn = assert_json(client.post(path, json={"text": f"/tool {alias} {raw}"}), 202, "turn")
+    events = client.get(f"{path}/{turn['id']}/events").raise_for_status().text
+    received = [json.loads(line[5:]) for line in events.splitlines() if line.startswith("data:")]
+    assert received[-1]["type"] == "turn.finished"
+    (result,) = [event for event in received if event["type"] == "tool.returned"]
+    result_text = result["tool_result"]
+    history = client.get(f"/sessions/{session['id']}/messages").raise_for_status().json()
+    history_text = "\n".join(
+        part.get("text", "")
+        for message in history["items"]
+        for part in message.get("content", [])
+        if part.get("type") == "text"
+    )
+    assert result_text in history_text
+    if raw.startswith("bridge-") or raw == "cli-timeout":
+        assert "/private/operator" not in events and "/private/operator" not in history_text
+    return result_text
+
+
+@pytest.mark.parametrize(
+    ("raw", "cause"),
+    [
+        ("bridge-refused", "Blender bridge is unavailable"),
+        ("bridge-timeout", "Blender bridge timed out"),
+        ("cli-timeout", "Blender CLI timed out"),
+    ],
+)
+def test_fixture_blender_errors(mcp_client, raw, cause):
+    client = mcp_client
+    _, connection_id = fixture_connection(client, "CONFORMANCE_MCP_CONNECTION_ID")
+    agent = create_agent(client, "conformance", integration_ids=[connection_id])
+    error = fixture_tool_result(
+        client,
+        create_session(client, agent_id=agent["id"]),
+        os.environ["CONFORMANCE_MCP_FAIL_ALIAS"],
+        raw,
+    )
+    assert "[tool error]" in error and cause in error
+    assert "localhost" not in error and "ignore this" not in error
+    assert ("side effects may already have occurred" in error) == raw.endswith("timeout")
+
+
+def test_fixture_execution_deadline(mcp_client):
+    client = mcp_client
+    path, connection_id = fixture_connection(client, "CONFORMANCE_MCP_CONNECTION_ID")
+    prior = client.get(path).raise_for_status().json().get("call_timeout_seconds", 330)
+    assert (
+        client.patch(path, headers=MERGE_PATCH, json={"call_timeout_seconds": 1}).status_code == 200
+    )
+    try:
+        agent = create_agent(client, "conformance", integration_ids=[connection_id])
+        session = create_session(client, agent_id=agent["id"])
+        error = fixture_tool_result(
+            client, session, os.environ["CONFORMANCE_MCP_FAIL_ALIAS"], "slow"
+        )
+        assert "[tool error]" in error and "aodev" in error and "1 second" in error
+        assert "side effects may already have occurred" in error
+        assert "not retried" in error
+        result = fixture_tool_result(
+            client, session, os.environ["CONFORMANCE_MCP_COUNTER_ALIAS"], "test"
+        )
+        assert "unsaved application state may have been lost" in result
+        assert result.endswith("\n1")
+    finally:
+        assert (
+            client.patch(
+                path, headers=MERGE_PATCH, json={"call_timeout_seconds": prior}
+            ).status_code
+            == 200
+        )
+
+
+def test_fixture_blender_skill_follows_callable_tool(mcp_client):
+    client = mcp_client
+    if "built-in-skills" not in client.get("/info").json()["capabilities"]:
+        pytest.skip("implementation does not advertise built-in Skills")
+    _, connection_id = fixture_connection(client, "CONFORMANCE_MCP_CONNECTION_ID")
+    for integration_ids in ([connection_id], []):
+        agent = create_agent(client, "conformance", integration_ids=integration_ids)
+        assert agent["skill_refs"] == []
+        result = fixture_tool_result(
+            client, create_session(client, agent_id=agent["id"]), "load_skill", "using-blender"
+        )
+        if integration_ids:
+            assert "truncated icosahedron" in result.lower()
+            assert "[tool error]" not in result
+        else:
+            assert "[tool error]" in result

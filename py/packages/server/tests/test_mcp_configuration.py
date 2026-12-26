@@ -1,6 +1,7 @@
 import sqlite3
 from pathlib import Path
 
+import pytest
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_server.api.app import create_app
 from aodev_server.integrations import configured_integrations
@@ -309,3 +310,44 @@ def test_edit_retires_active_probe(tmp_path, monkeypatch):
             assert pending.result(5).status_code == 409
         assert api.get(path).json()["name"] == "Edited"
         assert api.get(path + "/tools").json()["items"] == []
+
+
+@pytest.mark.parametrize(
+    "transport",
+    [
+        {"type": "stdio", "command": "/fixture", "args": []},
+        {"type": "streamable_http", "url": "https://example.test/mcp", "auth_mode": "anonymous"},
+    ],
+)
+def test_mcp_call_timeout_validation_and_persistence(tmp_path, transport):
+    path = tmp_path / "sessions.db"
+    with TestClient(app_for(path), headers=HEADERS) as client:
+        collection = "/v1/mcp-integrations"
+        body = {"name": "Connection", "transport": transport, "idle_timeout_seconds": 11}
+        response = client.post(collection, json=body)
+        default = response.json()
+        url = response.headers["location"]
+        assert response.status_code == 201
+        assert default["call_timeout_seconds"] == 330
+        for invalid in (None, True, False, "330", 1.0, 1.5, -1, 0, 86401):
+            fields = {"call_timeout_seconds": invalid}
+            assert client.post(collection, json={**body, **fields}).status_code == 400
+            assert (
+                client.patch(url, json={**fields, "name": "Invalid"}, headers=PATCH).status_code
+                == 400
+            )
+            assert client.get(url).json() == default
+        other = client.post(collection, json={**body, "call_timeout_seconds": 1}).json()
+        assert other["call_timeout_seconds"] == 1
+        changed = client.patch(url, json={"call_timeout_seconds": 86400}, headers=PATCH).json()
+        assert changed["call_timeout_seconds"] == 86400
+        assert changed["idle_timeout_seconds"] == 11
+        assert changed["revision"] == default["revision"] + 1
+        renamed = client.patch(
+            url, json={"name": "Renamed", "idle_timeout_seconds": 60}, headers=PATCH
+        ).json()
+        assert renamed["call_timeout_seconds"] == 86400
+    with TestClient(app_for(path), headers=HEADERS) as client:
+        assert client.get(url).json() == renamed
+        listed = {row["id"]: row["call_timeout_seconds"] for row in client.get(collection).json()}
+        assert listed == {renamed["id"]: 86400, other["id"]: 1}

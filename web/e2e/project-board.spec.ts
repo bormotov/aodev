@@ -138,3 +138,101 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
     ).toHaveLength(1);
   }
 });
+
+test("launches Ideas, reloads the ranked result, reuses it, and stops a run on mobile", async ({
+  page,
+  request,
+}) => {
+  async function post(path: string, data: object) {
+    const response = await request.post(path, { headers: AUTH, data });
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return response.json();
+  }
+  const info = await (await request.get("/v1/info", { headers: AUTH })).json();
+  const project = await post(
+    `/v1/workspaces/${info.active_workspace_id}/projects`,
+    { name: `Ideas ${Date.now()}` },
+  );
+  const projectPath = `/v1/workspaces/${project.workspace_id}/projects/${project.id}`;
+  const enabled = await request.patch(projectPath, {
+    headers: { ...AUTH, "Content-Type": "application/merge-patch+json" },
+    data: { board_enabled: true },
+  });
+  expect(enabled.ok()).toBeTruthy();
+  const agent = await post("/v2/agents", {
+    name: `Ideas reviewer ${Date.now()}`,
+    backend_id: "conformance",
+  });
+  const source = await post("/v1/sessions", {
+    project_id: project.id,
+    agent_participants: [
+      { agent_id: agent.id, display_name: "First" },
+      { agent_id: agent.id, display_name: "Second" },
+    ],
+  });
+  const cards = `${projectPath}/board/cards`;
+  const makeCard = (title: string, description: string, task_type: string) =>
+    post(cards, {
+      creation_id: crypto.randomUUID(),
+      title,
+      description,
+      task_type,
+    });
+  const ideas = await makeCard("Compare options", "Propose a rollout", "ideas");
+  const task = await makeCard("Implement outcome", "Plan the rollout", "task");
+  const slow = await makeCard("Slow Ideas", "/slow", "ideas");
+
+  await page.goto("/#token=e2e-secret");
+  async function openRun(card: { id: string }) {
+    await page.goto(`/#/sessions/${source.id}/panel/board/cards/${card.id}`);
+    await page
+      .getByRole("tabpanel")
+      .getByRole("button", { name: "Run", exact: true })
+      .click();
+    return page.getByRole("region", { name: "Run" });
+  }
+
+  const first = await openRun(ideas);
+  await expect(
+    first.getByLabel("Proposals per participant (1–10)"),
+  ).toHaveValue("3");
+  await first.getByLabel("Proposals per participant (1–10)").fill("2");
+  await first.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "#1 · Start with a small pilot" }),
+  ).toHaveCount(2);
+  await expect(page.getByText("Needs a pilot", { exact: true })).toHaveCount(2);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "#1 · Start with a small pilot" }),
+  ).toHaveCount(2);
+
+  const reuse = await openRun(task);
+  const picker = reuse.getByLabel("Attach a project result");
+  await expect(picker.locator("option")).toHaveCount(2);
+  await picker.selectOption({ index: 1 });
+  const launch = page.waitForResponse(
+    (res) => res.request().method() === "POST" && res.url().endsWith("/runs"),
+  );
+  await reuse.getByRole("button", { name: "Run", exact: true }).click();
+  const launched = await launch;
+  expect(launched.ok()).toBeTruthy();
+  expect(launched.request().postDataJSON()).toMatchObject({
+    input_result_id: expect.any(String),
+  });
+  const attachedSession = await launched.json();
+  await expect(page).toHaveURL(
+    new RegExp(`/sessions/${attachedSession.session_id}$`),
+  );
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const narrow = await openRun(slow);
+  await narrow.getByRole("button", { name: "Run", exact: true }).click();
+  const progress = page.getByRole("region", { name: "Ideas result" });
+  await expect(progress.getByText(/Ideas · Proposal/)).toBeVisible();
+  await progress.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(progress.getByText("Ideas run stopped.")).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});

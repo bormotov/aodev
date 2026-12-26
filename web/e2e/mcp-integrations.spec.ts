@@ -24,6 +24,7 @@ interface McpConnection {
   id: string;
   name: string;
   idle_timeout_seconds: number;
+  call_timeout_seconds: number;
   skill_id: string | null;
   skill_body: string | null;
   transport: Transport;
@@ -73,6 +74,7 @@ function stdioConnection(
     id: "mcp-stdio",
     name: "CAD server",
     idle_timeout_seconds: 30,
+    call_timeout_seconds: 330,
     skill_id: null,
     skill_body: "Use CAD carefully.",
     transport: {
@@ -135,6 +137,7 @@ test("catalogs group Native and MCP, edit a connection and search tools", async 
           ...connections[0],
           name: body.name,
           idle_timeout_seconds: body.idle_timeout_seconds,
+          call_timeout_seconds: body.call_timeout_seconds ?? 330,
           transport:
             body.transport.type === "stdio"
               ? {
@@ -150,6 +153,8 @@ test("catalogs group Native and MCP, edit a connection and search tools", async 
               : connections[0].transport,
         },
       ];
+      await route.fulfill({ json: connections[0] });
+    } else if (path === "/v1/mcp-integrations/mcp-stdio") {
       await route.fulfill({ json: connections[0] });
     } else if (path === "/v1/mcp-integrations/mcp-stdio/tools") {
       await route.fulfill({ json: toolCatalog });
@@ -233,6 +238,15 @@ test("catalogs group Native and MCP, edit a connection and search tools", async 
   await page.getByRole("button", { name: "Refresh catalog" }).click();
   await expect(page.getByText("final_page_tool")).toBeVisible();
 
+  const timeout = page.getByLabel("Tool call timeout (seconds)");
+  await expect(timeout).toHaveValue("330");
+  await timeout.fill("0");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Enter a tool call timeout" }),
+  ).toBeVisible();
+  expect(patched).toHaveLength(0);
+  await timeout.fill("90");
   await page.getByLabel("Name").fill("Renamed CAD");
   await page.getByLabel("Instructions (Markdown)").fill("Updated instructions");
   await page.getByRole("button", { name: "Save settings" }).click();
@@ -241,6 +255,7 @@ test("catalogs group Native and MCP, edit a connection and search tools", async 
   expect(patched[0]).toMatchObject({
     name: "Renamed CAD",
     idle_timeout_seconds: 30,
+    call_timeout_seconds: 90,
     skill_body: "Updated instructions",
     transport: {
       type: "stdio",
@@ -248,6 +263,9 @@ test("catalogs group Native and MCP, edit a connection and search tools", async 
       args: ["--stdio", "two words"],
     },
   });
+  await page.reload();
+  await expect(timeout).toHaveValue("90");
+  await expect(page.getByLabel("Idle timeout (seconds)")).toHaveValue("30");
 });
 
 test("creates and removes an MCP connection in the browser", async ({
@@ -289,6 +307,7 @@ test("creates and removes an MCP connection in the browser", async ({
         id: "mcp-created",
         name: body.name,
         idle_timeout_seconds: body.idle_timeout_seconds,
+        call_timeout_seconds: body.call_timeout_seconds ?? 330,
         skill_body: body.skill_body ?? null,
         transport: {
           type: "stdio",
@@ -344,6 +363,7 @@ test("creates and removes an MCP connection in the browser", async ({
     {
       name: "New CAD",
       idle_timeout_seconds: 900,
+      call_timeout_seconds: 330,
       transport: {
         type: "stdio",
         command: "/opt/cad",
@@ -376,6 +396,7 @@ test("OAuth controls handle browser consent, denial, retry, disconnect and expir
     id: "mcp-oauth",
     name: "Hosted authorization",
     idle_timeout_seconds: 900,
+    call_timeout_seconds: 330,
     skill_id: null,
     skill_body: null,
     transport: {
@@ -391,8 +412,10 @@ test("OAuth controls handle browser consent, denial, retry, disconnect and expir
     diagnostic: null,
     discovered_at: null,
   };
+  let callTimeout = 330;
   const current = () => ({
     ...oauthBase,
+    call_timeout_seconds: callTimeout,
     transport: {
       ...oauthBase.transport,
       authorization_status: authorizationStatus,
@@ -455,6 +478,12 @@ test("OAuth controls handle browser consent, denial, retry, disconnect and expir
       request.method() === "GET"
     ) {
       await route.fulfill({ json: current() });
+    } else if (
+      path === "/v1/mcp-integrations/mcp-oauth" &&
+      request.method() === "PATCH"
+    ) {
+      callTimeout = request.postDataJSON().call_timeout_seconds;
+      await route.fulfill({ json: current() });
     } else if (path === "/v1/mcp-integrations/mcp-oauth/tools") {
       await route.fulfill({
         json: { revision: null, discovered_at: null, items: [] },
@@ -512,6 +541,20 @@ test("OAuth controls handle browser consent, denial, retry, disconnect and expir
   appOrigin = new URL(page.url()).origin;
   await page.goto("/#/system/integrations/mcp-oauth");
   await expect(page.getByText("Not authorized", { exact: true })).toBeVisible();
+
+  const timeout = page.getByLabel("Tool call timeout (seconds)");
+  await expect(timeout).toHaveValue("330");
+  await timeout.fill("86401");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Enter a tool call timeout" }),
+  ).toBeVisible();
+  expect(callTimeout).toBe(330);
+  await timeout.fill("240");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("MCP connection saved.")).toBeVisible();
+  await page.reload();
+  await expect(timeout).toHaveValue("240");
 
   // Consent opens the mock provider, returns through the matching callback,
   // and the status check reports the authorized grant.

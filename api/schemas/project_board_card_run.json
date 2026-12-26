@@ -7,7 +7,8 @@
     "launch_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
     "session_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
     "task_type": {"$ref": "https://aodev.dev/schemas/project_board_task_type.json"},
-    "turn_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+    "turn_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "scenario": {"$ref": "https://aodev.dev/schemas/scenario_progress.json"}
   },
   "required": ["launch_id", "session_id", "task_type", "turn_id"],
   "additionalProperties": false

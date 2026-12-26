@@ -12,6 +12,7 @@ import {
 } from "../projects/BoardCardContent";
 import { CreateCardForm, RenameColumnForm } from "../projects/BoardForms";
 import { BoardRunForm } from "../projects/BoardRunForm";
+import { IdeasResultDisclosure } from "../projects/IdeasResult";
 import {
   boardAccessError,
   boardKey,
@@ -87,6 +88,8 @@ export function BoardTab({
     projectId,
   );
   const runEnabled = connection.capabilities.includes("project-board-runs");
+  const ideasEnabled =
+    runEnabled && connection.capabilities.includes("scenario-runs-ideas");
   const runs = useBoardRuns(
     api,
     connection.baseUrl,
@@ -204,7 +207,20 @@ export function BoardTab({
                 move={move}
                 href={cardHref(card.id)}
                 runEnabled={runEnabled}
+                ideasEnabled={ideasEnabled}
                 runs={runs.data?.items}
+                renderResult={
+                  ideasEnabled
+                    ? (id) => (
+                        <IdeasResultDisclosure
+                          api={api}
+                          workspaceId={workspaceId}
+                          projectId={projectId}
+                          resultId={id}
+                        />
+                      )
+                    : undefined
+                }
                 sessionHref={sessionHref}
                 onTypeChange={(taskType) =>
                   mutation.mutate({
@@ -218,6 +234,9 @@ export function BoardTab({
                   runOpen && runEnabled ? (
                     <BoardRunForm
                       api={api}
+                      resultScope={
+                        ideasEnabled ? { workspaceId, projectId } : undefined
+                      }
                       session={session}
                       description={card.description}
                       taskType={card.task_type ?? "task"}
@@ -244,6 +263,15 @@ export function BoardTab({
                           .catch((error: unknown) => {
                             setRunPending(false);
                             setRunError(error);
+                            if (ideasEnabled) {
+                              void cache.invalidateQueries({
+                                queryKey: [
+                                  "board-results",
+                                  workspaceId,
+                                  projectId,
+                                ],
+                              });
+                            }
                             void runs.refetch();
                           });
                       }}
@@ -276,6 +304,7 @@ export function BoardTab({
           {editor?.kind === "create" && (
             <CreateCardForm
               taskTypes={runEnabled}
+              ideasEnabled={ideasEnabled}
               pending={mutation.isPending}
               cancel={closeEditor}
               save={(body) =>

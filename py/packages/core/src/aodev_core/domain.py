@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from aodev_core.agent_roles import AccessScope, AgentRole, AgentRoleSettings, AgentSettingValues
 from aodev_core.delegation import AssignmentDisposition, DelegatedAssignment, DelegationSettings
 from aodev_core.errors import ParticipantReferenceError, ProjectWorkspaceMismatch
+from aodev_core.scenario_runs import ScenarioProgress
 from aodev_core.session_panel import SessionPanel
 from aodev_core.skill_refs import SkillAttachment, legacy_attachments
 
@@ -1026,6 +1027,7 @@ class Session:
     pending_turns: tuple[Turn, ...] = ()
     cancelled_turns: tuple[Turn, ...] = ()
     turn_inputs: tuple[tuple[str, str], ...] = ()
+    scenario: ScenarioProgress | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.role_ids, tuple) or any(

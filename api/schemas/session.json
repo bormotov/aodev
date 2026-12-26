@@ -205,6 +205,10 @@
     },
     "assignment": {
       "$ref": "https://aodev.dev/schemas/delegated_assignment.json"
+    },
+    "scenario": {
+      "$ref": "https://aodev.dev/schemas/scenario_progress.json",
+      "description": "Current Ideas scenario progress. Present with scenario-runs-ideas."
     }
   },
   "additionalProperties": false,

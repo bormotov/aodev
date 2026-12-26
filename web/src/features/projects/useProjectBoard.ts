@@ -138,6 +138,55 @@ export function useBoardRuns(
   });
 }
 
+export function useBoardResults(
+  api: Api,
+  workspaceId: string,
+  projectId: string,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["board-results", workspaceId, projectId],
+    enabled,
+    refetchOnMount: "always",
+    queryFn: async () => {
+      const result = await api.GET(`${boardPath}/results`, {
+        params: { path: { workspace_id: workspaceId, project_id: projectId } },
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+  });
+}
+
+export function useBoardResult(
+  api: Api,
+  workspaceId: string | null,
+  projectId: string | null | undefined,
+  resultId?: string | null,
+) {
+  return useQuery({
+    queryKey: ["board-result", workspaceId, projectId, resultId],
+    queryFn:
+      workspaceId && projectId && resultId
+        ? async () => {
+            const result = await api.GET(`${boardPath}/results/{result_id}`, {
+              params: {
+                path: {
+                  workspace_id: workspaceId,
+                  project_id: projectId,
+                  result_id: resultId,
+                },
+              },
+            });
+            if (!result.data)
+              throw new ApiError(result.response.status, result.error);
+            return result.data;
+          }
+        : skipToken,
+  });
+}
+
 export async function startBoardRun(
   api: Api,
   workspaceId: string,

@@ -1,0 +1,53 @@
+{
+  "completed": {
+    "id": "result-complete",
+    "card_id": "card-ideas",
+    "launch_id": "launch-complete",
+    "created_at": "2026-12-26T12:00:00Z",
+    "title": "Ideas comparison",
+    "options": [
+      {
+        "id": "option-a",
+        "rank": 1,
+        "text": "Build a small pilot",
+        "originals": ["Start with a small pilot", "Run a limited trial"],
+        "authors": [
+          {"membership_id": "member-a", "agent_id": "agent-a", "name": "Planner"},
+          {"membership_id": "member-b", "agent_id": "agent-b", "name": "Reviewer"}
+        ],
+        "vote_count": 2,
+        "mean": 4.5,
+        "minimum": 4,
+        "maximum": 5,
+        "objections": []
+      }
+    ],
+    "failures": [],
+    "unscored_option_ids": []
+  },
+  "degraded": {
+    "id": "result-degraded",
+    "card_id": "card-degraded",
+    "launch_id": "launch-degraded",
+    "created_at": "2026-12-26T12:01:00Z",
+    "title": "Partial Ideas comparison",
+    "options": [
+      {
+        "id": "option-unscored",
+        "rank": null,
+        "text": "Document the current workflow",
+        "originals": ["Write down the existing process"],
+        "authors": [
+          {"membership_id": "member-c", "agent_id": "agent-c", "name": "Researcher"}
+        ],
+        "vote_count": 0,
+        "mean": null,
+        "minimum": null,
+        "maximum": null,
+        "objections": []
+      }
+    ],
+    "failures": ["One proposal response was unavailable", "Scoring was unavailable"],
+    "unscored_option_ids": ["option-unscored"]
+  }
+}

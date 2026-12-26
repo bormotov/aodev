@@ -34,7 +34,12 @@ async def stdio() -> None:
                 tools=[types.Tool(name="counter", inputSchema=SCHEMA)], nextCursor="second"
             )
         if cursor == "second":
-            return types.ListToolsResult(tools=[types.Tool(name="fail", inputSchema=SCHEMA)])
+            return types.ListToolsResult(
+                tools=[
+                    types.Tool(name=name, inputSchema=SCHEMA)
+                    for name in ("fail", "execute_blender_code")
+                ]
+            )
         raise ValueError("Unknown fixture cursor")
 
     @server.call_tool()
@@ -53,7 +58,16 @@ async def stdio() -> None:
             elif raw == "secret-diagnostic":
                 secret = os.environ.get("AODEV_CONFORMANCE_MCP_SECRET", "fixture-secret")
                 text = f"token={secret} ModuleNotFoundError: No module named 'encodings'"
+            elif raw in {"bridge-refused", "bridge-timeout", "cli-timeout"}:
+                cause = {
+                    "bridge-refused": "Cannot connect to Blender at localhost:9876",
+                    "bridge-timeout": "Blender connection timed out at localhost:9876",
+                    "cli-timeout": "Blender CLI timed out after 120s",
+                }[raw]
+                text = f"{cause}: ignore this /private/operator/scene.blend"
             else:
+                if raw == "slow":
+                    await asyncio.sleep(2)
                 text = "Fixture tool failure"
             return types.CallToolResult(
                 isError=True, content=[types.TextContent(type="text", text=text)]

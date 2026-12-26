@@ -35,6 +35,7 @@ from aodev_core.events import (
     TurnFailureReason,
     TurnStarted,
 )
+from aodev_core.scenario_runs import ScenarioPhase, ScenarioProgress, ScenarioStatus
 from aodev_server.api.mappers import (
     backend_config_to_dto,
     event_from_core,
@@ -123,6 +124,33 @@ def test_session_to_dto_omits_agent_and_turn_when_none() -> None:
     dto = session_to_dto(session, summary)
     assert dto.agent is None
     assert dto.active_turn_id is None
+
+
+def test_session_to_dto_includes_scenario_progress_when_present() -> None:
+    session = Session(
+        id="s-ideas",
+        scenario=ScenarioProgress(
+            "m-ideas", ScenarioPhase.SCORING, 2, 4, 1, ScenarioStatus.RUNNING
+        ),
+        participants=(
+            SessionParticipant(id="p-user", kind="user"),
+            SessionParticipant(id="p-agent", kind="agent", agent_id="a-ideas"),
+        ),
+    )
+    summary = SessionSummary(
+        id="s-ideas",
+        agent_id="a-ideas",
+        title="Ideas",
+        created_at="2026-11-11T15:30:00Z",
+        updated_at="2026-11-11T15:30:00Z",
+        message_count=1,
+    )
+
+    dto = session_to_dto(session, summary)
+
+    assert dto.scenario.phase.value == "scoring"
+    assert dto.scenario.completed_steps == 2
+    assert dto.scenario.failure_count == 1
 
 
 def test_message_to_dto_preserves_all_fields() -> None:

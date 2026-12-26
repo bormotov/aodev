@@ -445,6 +445,7 @@ const mcpIntegration = {
   id: "mcp-cad",
   name: "CAD server",
   idle_timeout_seconds: 900,
+  call_timeout_seconds: 330,
   skill_id: "skill-cad",
   skill_body:
     "# CAD instructions\n\nUse the CAD server carefully.\n\n- Save before leaving a connection idle.\n- Prefer measured geometry checks.\n",
@@ -919,12 +920,14 @@ const SUBJECTS = [
     name: "system-mcp-integration-detail",
     hash: "#/system/integrations/mcp-cad",
     waitSelector: ".mcp-integration-settings",
+    action: "show-mcp-timeouts",
     viewport: { width: 1280, height: 1100 },
   },
   {
     name: "system-mcp-integration-detail-narrow",
     hash: "#/system/integrations/mcp-cad",
     waitSelector: ".mcp-integration-settings",
+    action: "show-mcp-timeouts",
     viewport: { width: 600, height: 900 },
     fullPage: true,
   },
@@ -1111,7 +1114,11 @@ async function main() {
             }),
           );
           await page.goto(`${BASE}/${subject.hash}`, { waitUntil: "load" });
-          if (subject.action === "create-skill") {
+          if (subject.action === "show-mcp-timeouts") {
+            await page
+              .getByLabel("Tool call timeout (seconds)")
+              .scrollIntoViewIfNeeded();
+          } else if (subject.action === "create-skill") {
             await page.getByRole("button", { name: "Create Skill" }).click();
           } else if (subject.action === "create-agent") {
             await page.getByRole("button", { name: "Create agent" }).click();

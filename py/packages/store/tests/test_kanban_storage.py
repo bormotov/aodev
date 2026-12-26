@@ -1,7 +1,10 @@
 import asyncio
+import hashlib
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,6 +17,7 @@ from aodev_core.kanban import (
     BoardColumnNotFound,
     BoardCreationConflict,
     BoardMoveConflict,
+    BoardResultNotFound,
     BoardRunAdmission,
     BoardRunConflict,
     BoardRunLaunch,
@@ -22,6 +26,7 @@ from aodev_core.kanban import (
     BoardUnavailable,
     ProjectBoardStore,
 )
+from aodev_core.scenario_runs import ScenarioPhase, ScenarioStatus
 from aodev_store import SqliteSessionStore
 from aodev_store import sqlite as sqlite_store
 
@@ -127,7 +132,7 @@ async def test_v44_migrates_board_types_and_empty_run_history(
         await old.aclose()
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == sqlite_store.PROJECT_BOARD_RUNS_SCHEMA_VERSION
+    assert await upgraded.schema_version() == sqlite_store.SCHEMA_VERSION
     assert await upgraded.is_board_enabled("workspace", enabled.id)
     assert not await upgraded.is_board_enabled("workspace", disabled.id)
     assert (
@@ -166,6 +171,387 @@ async def test_v44_migrates_board_types_and_empty_run_history(
     with closing(sqlite3.connect(f"{path}.bak-43")) as backup:
         assert backup.execute("PRAGMA user_version").fetchone() == (43,)
         assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+async def test_v45_preserves_runs_and_adds_scenario_storage_constraints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "sessions.db"
+    project = Project("project", "workspace", "Project")
+    disabled = Project("disabled", "workspace", "Disabled")
+    with monkeypatch.context() as legacy:
+        legacy.setattr(
+            sqlite_store, "SCHEMA_VERSION", sqlite_store.PROJECT_BOARD_RUNS_SCHEMA_VERSION
+        )
+        legacy.setattr(
+            sqlite_store,
+            "MIGRATIONS",
+            tuple(
+                m
+                for m in sqlite_store.MIGRATIONS
+                if m[0] <= sqlite_store.PROJECT_BOARD_RUNS_SCHEMA_VERSION
+            ),
+        )
+        old = SqliteSessionStore(path)
+        await old.create_project(project)
+        await old.create_project(disabled)
+        await old.set_board_enabled("workspace", project.id, True)
+        await old.set_board_enabled("workspace", disabled.id, True)
+        disabled_card = await old.create_board_card(
+            "workspace", disabled.id, creation_id="disabled-card", title="Disabled card"
+        )
+        await old.set_board_enabled("workspace", disabled.id, False)
+        card = await old.create_board_card(
+            "workspace", project.id, creation_id="card", title="Card", description="Do work"
+        )
+        launch = BoardRunLaunch(
+            "legacy-launch",
+            BoardTaskType.TASK,
+            "Do work",
+            (SessionAgentMemberConfig("agent", "Writer"),),
+        )
+        request_digest = hashlib.sha256(
+            json.dumps(
+                {
+                    "task_type": launch.task_type.value,
+                    "description": launch.description,
+                    "participants": [
+                        {
+                            "agent_id": member.agent_id,
+                            "display_name": member.display_name,
+                            "role_ids": member.role_ids,
+                        }
+                        for member in launch.participants
+                    ],
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode()
+        ).hexdigest()
+        async with old._connect() as conn:
+            await conn.execute(
+                """INSERT INTO project_board_runs
+                   (project_id, card_id, launch_id, request_digest, task_type,
+                    session_id, turn_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    project.id,
+                    card.id,
+                    launch.launch_id,
+                    request_digest,
+                    launch.task_type.value,
+                    "legacy-session",
+                    "legacy-turn",
+                    "2026-12-26T12:00:00Z",
+                ),
+            )
+            await conn.commit()
+        await old.aclose()
+
+    upgraded = SqliteSessionStore(path)
+    assert await upgraded.schema_version() == sqlite_store.SCHEMA_VERSION
+    retry = await upgraded.create_board_run("workspace", project.id, card.id, launch)
+    assert retry.replayed
+    assert (retry.session_id, retry.turn_id) == ("legacy-session", "legacy-turn")
+    assert (
+        await upgraded.get_board_card("workspace", project.id, card.id)
+    ).task_type is BoardTaskType.TASK
+    with pytest.raises(BoardUnavailable):
+        await upgraded.get_board_card("workspace", disabled.id, disabled_card.id)
+    await upgraded.set_board_enabled("workspace", disabled.id, True)
+    assert (
+        await upgraded.get_board_card("workspace", disabled.id, disabled_card.id) == disabled_card
+    )
+    await upgraded.set_board_enabled("workspace", disabled.id, False)
+    await upgraded.update_board_card_task_type(
+        "workspace", project.id, card.id, BoardTaskType.IDEAS
+    )
+    async with upgraded._connect() as conn:
+        async with conn.execute("PRAGMA foreign_key_check") as cursor:
+            assert await cursor.fetchall() == []
+        async with conn.execute("PRAGMA index_list(project_board_cards)") as cursor:
+            assert "project_board_cards_column" in {row[1] for row in await cursor.fetchall()}
+        async with conn.execute("PRAGMA table_info(project_board_runs)") as cursor:
+            columns = {row[1] for row in await cursor.fetchall()}
+            assert {
+                "max_proposals",
+                "input_result_id",
+                "input_snapshot_json",
+                "scenario_phase",
+            } <= columns
+        with pytest.raises(sqlite3.IntegrityError):
+            await conn.execute(
+                "UPDATE project_board_cards SET task_type = 'unknown' WHERE id = ?", (card.id,)
+            )
+    history_after_chat_delete = await upgraded.list_board_card_runs(
+        "workspace", project.id, card.id
+    )
+    assert len(history_after_chat_delete) == 1
+    assert not history_after_chat_delete[0].available
+    await upgraded.delete_project("workspace", project.id)
+    async with upgraded._connect() as conn:
+        async with conn.execute(
+            "SELECT COUNT(*) FROM project_board_runs WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            assert (await cursor.fetchone())[0] == 0
+        async with conn.execute(
+            "SELECT COUNT(*) FROM project_board_results WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            assert (await cursor.fetchone())[0] == 0
+    await upgraded.aclose()
+
+    with closing(sqlite3.connect(f"{path}.bak-44")) as backup:
+        assert backup.execute("PRAGMA user_version").fetchone() == (44,)
+        assert backup.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert backup.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert backup.execute("SELECT launch_id, task_type FROM project_board_runs").fetchone() == (
+            launch.launch_id,
+            "task",
+        )
+
+
+async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path) -> None:
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    project = await store.create_project(Project("project", "workspace", "Project"))
+    foreign_project = await store.create_project(Project("foreign", "workspace", "Foreign"))
+    scope = ("workspace", project.id)
+    foreign_scope = ("workspace", foreign_project.id)
+    await store.set_board_enabled(*scope, True)
+    await store.set_board_enabled(*foreign_scope, True)
+    agent = await store.create_agent(Agent("agent", "Agent"))
+    source = await store.create_board_card(
+        *scope, creation_id="source", title="Source", description="Source brief"
+    )
+    target = await store.create_board_card(
+        *scope,
+        creation_id="target",
+        title="Target",
+        description="Keep the target brief literal.",
+        task_type=BoardTaskType.IDEAS,
+    )
+    foreign_card = await store.create_board_card(
+        *foreign_scope, creation_id="foreign-source", title="Foreign", description="Foreign brief"
+    )
+    source_launch = BoardRunLaunch(
+        "source-launch",
+        BoardTaskType.TASK,
+        "Source brief",
+        (SessionAgentMemberConfig(agent.id, "Writer"),),
+    )
+    foreign_launch = BoardRunLaunch(
+        "foreign-launch",
+        BoardTaskType.TASK,
+        "Foreign brief",
+        (SessionAgentMemberConfig(agent.id, "Writer"),),
+    )
+    source_run = await store.create_board_run(*scope, source.id, source_launch)
+    foreign_run = await store.create_board_run(*foreign_scope, foreign_card.id, foreign_launch)
+    async with store._connect() as conn:
+        await conn.execute(
+            """INSERT INTO project_board_results
+               (id, project_id, card_id, launch_id, session_id, created_at, document_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "result-local",
+                project.id,
+                source.id,
+                source_launch.launch_id,
+                source_run.session_id,
+                "2026-12-26T12:00:00Z",
+                '{"title":"Saved document"}',
+            ),
+        )
+        await conn.execute(
+            """INSERT INTO project_board_results
+               (id, project_id, card_id, launch_id, session_id, created_at, document_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "result-foreign",
+                foreign_project.id,
+                foreign_card.id,
+                foreign_launch.launch_id,
+                foreign_run.session_id,
+                "2026-12-26T12:00:00Z",
+                '{"title":"Foreign document"}',
+            ),
+        )
+        await conn.commit()
+
+    members = (
+        SessionAgentMemberConfig(agent.id, "First"),
+        SessionAgentMemberConfig(agent.id, "Second"),
+    )
+    launch = BoardRunLaunch(
+        "ideas-launch",
+        BoardTaskType.IDEAS,
+        "Keep the target brief literal.",
+        members,
+        input_result_id="result-local",
+    )
+    admission = await store.create_board_run(*scope, target.id, launch)
+    assert admission.input_result_id == "result-local"
+    assert admission.input_result_document == '{"title":"Saved document"}'
+    assert admission.session is not None
+    assert admission.session.messages[0].content[0].text == "Keep the target brief literal."
+    async with store._connect() as conn:
+        async with conn.execute(
+            "SELECT COUNT(*) FROM project_board_events WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            events_after_admission = (await cursor.fetchone())[0]
+        async with conn.execute(
+            "SELECT COUNT(*) FROM turns WHERE session_id = ?", (admission.session_id,)
+        ) as cursor:
+            turns_after_admission = (await cursor.fetchone())[0]
+    retry = await store.create_board_run(
+        *scope,
+        target.id,
+        replace(launch, max_proposals=3),
+    )
+    assert retry.replayed
+    assert (retry.session_id, retry.turn_id) == (admission.session_id, admission.turn_id)
+    async with store._connect() as conn:
+        async with conn.execute(
+            "SELECT COUNT(*) FROM project_board_events WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            assert (await cursor.fetchone())[0] == events_after_admission
+        async with conn.execute(
+            "SELECT COUNT(*) FROM turns WHERE session_id = ?", (admission.session_id,)
+        ) as cursor:
+            assert (await cursor.fetchone())[0] == turns_after_admission
+    with pytest.raises(BoardRunConflict):
+        await store.create_board_run(*scope, target.id, replace(launch, max_proposals=4))
+    with pytest.raises(BoardRunConflict):
+        await store.create_board_run(
+            *scope, target.id, replace(launch, input_result_id="result-foreign")
+        )
+
+    history_before = await store.list_board_card_runs(*scope, target.id)
+    async with store._connect() as conn:
+        async with conn.execute(
+            "SELECT COUNT(*) FROM sessions WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            sessions_before = (await cursor.fetchone())[0]
+        async with conn.execute(
+            "SELECT COUNT(*) FROM project_board_events WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            events_before = (await cursor.fetchone())[0]
+    for missing in ("missing-result", "result-foreign"):
+        invalid_launch = BoardRunLaunch(
+            f"invalid-{missing}",
+            BoardTaskType.IDEAS,
+            "Keep the target brief literal.",
+            members,
+            input_result_id=missing,
+        )
+        with pytest.raises(BoardResultNotFound):
+            await store.create_board_run(*scope, target.id, invalid_launch)
+    assert await store.list_board_card_runs(*scope, target.id) == history_before
+    async with store._connect() as conn:
+        async with conn.execute(
+            "SELECT COUNT(*) FROM sessions WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            assert (await cursor.fetchone())[0] == sessions_before
+        async with conn.execute(
+            "SELECT COUNT(*) FROM project_board_events WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            assert (await cursor.fetchone())[0] == events_before
+        async with conn.execute(
+            "SELECT max_proposals, input_result_id, input_snapshot_json FROM project_board_runs "
+            "WHERE launch_id = ?",
+            (launch.launch_id,),
+        ) as cursor:
+            assert tuple(await cursor.fetchone()) == (
+                3,
+                "result-local",
+                '{"title":"Saved document"}',
+            )
+    await store.aclose()
+
+
+async def test_scenario_publication_races_stop_and_cleans_private_work(tmp_path: Path) -> None:
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    project = await store.create_project(Project("project", "workspace", "Project"))
+    scope = ("workspace", project.id)
+    await store.set_board_enabled(*scope, True)
+    agent = await store.create_agent(Agent("agent", "Agent"))
+    card = await store.create_board_card(
+        *scope,
+        creation_id="ideas",
+        title="Ideas",
+        description="Brief stays in the message",
+        task_type=BoardTaskType.IDEAS,
+    )
+    launch = BoardRunLaunch(
+        "race",
+        BoardTaskType.IDEAS,
+        "Brief stays in the message",
+        (
+            SessionAgentMemberConfig(agent.id, "First"),
+            SessionAgentMemberConfig(agent.id, "Second"),
+        ),
+    )
+    admission = await store.create_board_run(*scope, card.id, launch)
+    assert admission.session is not None and admission.session.scenario is not None
+    assert admission.session.scenario.phase is ScenarioPhase.PROPOSAL
+    assert admission.session.scenario.total_steps == 2
+    assert (await store.get(admission.session_id)).scenario == admission.session.scenario
+    assert await store.save_board_run_private_response(
+        admission.session_id, ScenarioPhase.PROPOSAL, "membership-a", '{"ideas":["private"]}'
+    )
+    for current, following in (
+        (ScenarioPhase.PROPOSAL, ScenarioPhase.GROUPING),
+        (ScenarioPhase.GROUPING, ScenarioPhase.SCORING),
+        (ScenarioPhase.SCORING, ScenarioPhase.PUBLICATION),
+    ):
+        progress = await store.update_board_run_progress(
+            admission.session_id,
+            expected_phase=current,
+            phase=following,
+            completed_steps=0,
+            total_steps=1,
+            failure_count=0,
+        )
+        assert progress is not None and progress.phase is following
+
+    published, stopped = await asyncio.gather(
+        store.publish_board_run_result(
+            admission.session_id,
+            "result-race",
+            datetime.now(UTC).isoformat(),
+            '{"title":"Published once"}',
+        ),
+        store.terminate_board_run(admission.session_id, ScenarioStatus.CANCELLED),
+    )
+    assert published != stopped
+    final = await store.get(admission.session_id)
+    assert final.scenario is not None
+    assert final.scenario.status is (
+        ScenarioStatus.COMPLETED if published else ScenarioStatus.CANCELLED
+    )
+    assert (
+        await store.publish_board_run_result(
+            admission.session_id,
+            "result-late",
+            datetime.now(UTC).isoformat(),
+            '{"title":"Late result"}',
+        )
+        is False
+    )
+    assert await store.terminate_board_run(admission.session_id, ScenarioStatus.CANCELLED) is False
+    async with store._connect() as conn:
+        async with conn.execute(
+            "SELECT COUNT(*) FROM project_board_results WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            assert (await cursor.fetchone())[0] == int(published)
+        async with conn.execute(
+            "SELECT COUNT(*) FROM project_board_run_private WHERE project_id = ?", (project.id,)
+        ) as cursor:
+            assert (await cursor.fetchone())[0] == 0
+    history = await store.list_board_card_runs(*scope, card.id)
+    assert history[0].scenario_status == final.scenario.status.value
+    assert (history[0].result_id is not None) is published
+    await store.aclose()
 
 
 async def test_board_workflow_and_creation_retries(tmp_path: Path) -> None:

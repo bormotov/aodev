@@ -29,6 +29,7 @@ class Capability(Enum):
     projects = "projects"
     project_kanban_board = "project-kanban-board"
     project_board_runs = "project-board-runs"
+    scenario_runs_ideas = "scenario-runs-ideas"
     session_panel = "session-panel"
     openspec = "openspec"
     project_skill_catalog = "project-skill-catalog"

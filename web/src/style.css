@@ -3156,3 +3156,20 @@ details[open] > .transcript-disclosure .transcript-chevron {
     background: var(--panel);
   }
 }
+
+.ideas-progress {
+  margin-block: var(--space-3);
+}
+
+.ideas-progress > button {
+  justify-self: start;
+}
+
+.ideas-document {
+  overflow-wrap: anywhere;
+}
+
+.board-form select {
+  min-width: 0;
+  max-width: 100%;
+}

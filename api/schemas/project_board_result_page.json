@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_result_page.json",
+  "title": "ProjectBoardResultPage",
+  "type": "object",
+  "required": ["items"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "card_id", "launch_id", "created_at"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+          "card_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+          "launch_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+          "created_at": {"type": "string", "format": "date-time"},
+          "title": {"type": "string"}
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

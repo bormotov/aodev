@@ -11,3 +11,4 @@ class ProjectBoardTaskType(Enum):
     bug = "bug"
     feature = "feature"
     improvement = "improvement"
+    ideas = "ideas"

@@ -56,6 +56,7 @@ const stdio: McpIntegration = {
   id: "mcp-stdio",
   name: "CAD server",
   idle_timeout_seconds: 30,
+  call_timeout_seconds: 330,
   skill_id: "skill-cad",
   skill_body: "Use CAD carefully.",
   transport: {
@@ -74,6 +75,7 @@ const bearer: McpIntegration = {
   id: "mcp-http",
   name: "Hosted API",
   idle_timeout_seconds: 900,
+  call_timeout_seconds: 330,
   skill_id: null,
   skill_body: null,
   transport: {
@@ -94,6 +96,7 @@ const oauth: McpIntegration = {
   id: "mcp-oauth",
   name: "Authorized service",
   idle_timeout_seconds: 900,
+  call_timeout_seconds: 330,
   skill_id: null,
   skill_body: null,
   transport: {
@@ -339,6 +342,7 @@ it("creates stdio and HTTP MCP connections with transport-specific fields", asyn
         id: `created-${mcpEntries.length}`,
         name: body.name,
         idle_timeout_seconds: body.idle_timeout_seconds ?? 900,
+        call_timeout_seconds: body.call_timeout_seconds ?? 330,
         skill_id: body.skill_body ? "created-skill" : null,
         skill_body: body.skill_body ?? null,
         transport:
@@ -377,6 +381,9 @@ it("creates stdio and HTTP MCP connections with transport-specific fields", asyn
   expect(
     await screen.findByRole("heading", { name: "Create MCP connection" }),
   ).toBeTruthy();
+  const timeout = screen.getByLabelText("Tool call timeout (seconds)");
+  expect(timeout).toHaveProperty("value", "330");
+  fireEvent.change(timeout, { target: { value: "120" } });
   fireEvent.change(screen.getByLabelText("Name"), {
     target: { value: " Local CAD " },
   });
@@ -409,6 +416,7 @@ it("creates stdio and HTTP MCP connections with transport-specific fields", asyn
       body: {
         name: "Local CAD",
         idle_timeout_seconds: 45,
+        call_timeout_seconds: 120,
         transport: {
           type: "stdio",
           command: "/opt/cad-mcp",
@@ -440,6 +448,8 @@ it("creates stdio and HTTP MCP connections with transport-specific fields", asyn
   fireEvent.change(screen.getByLabelText("Authorization"), {
     target: { value: "oauth" },
   });
+  const httpTimeout = screen.getByLabelText("Tool call timeout (seconds)");
+  expect(httpTimeout).toHaveProperty("value", "330");
   mocks.post.mockClear();
   fireEvent.click(
     screen.getByRole("button", { name: "Create MCP connection" }),
@@ -449,6 +459,7 @@ it("creates stdio and HTTP MCP connections with transport-specific fields", asyn
       body: {
         name: "Hosted OAuth",
         idle_timeout_seconds: 900,
+        call_timeout_seconds: 330,
         transport: {
           type: "streamable_http",
           url: "https://mcp.example.test/oauth",
@@ -470,6 +481,8 @@ it("edits stdio environment bindings as write-only and clears removed names", as
         name: body.name ?? stdio.name,
         idle_timeout_seconds:
           body.idle_timeout_seconds ?? stdio.idle_timeout_seconds,
+        call_timeout_seconds:
+          body.call_timeout_seconds ?? stdio.call_timeout_seconds,
         transport:
           transport?.type === "stdio"
             ? {
@@ -506,6 +519,7 @@ it("edits stdio environment bindings as write-only and clears removed names", as
         body: {
           name: "CAD server",
           idle_timeout_seconds: 30,
+          call_timeout_seconds: 330,
           transport: {
             type: "stdio",
             command: "/usr/bin/cad",
@@ -562,6 +576,7 @@ it("edits HTTP secrets, header names and secret clearing", async () => {
         ...bearer,
         name: body.name ?? bearer.name,
         idle_timeout_seconds: body.idle_timeout_seconds ?? 900,
+        call_timeout_seconds: body.call_timeout_seconds ?? 330,
         transport:
           transport?.type === "streamable_http"
             ? {
@@ -691,6 +706,14 @@ it("validates drafts, retains unsaved edits on errors and recovers from conflict
   fireEvent.change(screen.getByLabelText("Idle timeout (seconds)"), {
     target: { value: "30" },
   });
+  const timeout = screen.getByLabelText("Tool call timeout (seconds)");
+  fireEvent.change(timeout, { target: { value: "1.5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Enter a tool call timeout from 1 to 86400 whole seconds.",
+  );
+  expect(mocks.patch).not.toHaveBeenCalled();
+  fireEvent.change(timeout, { target: { value: "330" } });
   fireEvent.change(screen.getByLabelText("Instructions (Markdown)"), {
     target: { value: "Changed instructions" },
   });

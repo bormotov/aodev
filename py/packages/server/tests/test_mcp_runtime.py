@@ -154,11 +154,15 @@ class FakeSession:
         self.generation = generation
         self.harness = harness
         self.calls: list[tuple[str, dict]] = []
+        self.read_timeouts: list[timedelta] = []
         self.closed = False
         self.closed_event = asyncio.Event()
 
-    async def call_tool(self, name: str, arguments: dict) -> mcp_types.CallToolResult:
+    async def call_tool(
+        self, name: str, arguments: dict, *, read_timeout_seconds: timedelta
+    ) -> mcp_types.CallToolResult:
         self.calls.append((name, dict(arguments)))
+        self.read_timeouts.append(read_timeout_seconds)
         return await self.harness.call(self, name, arguments)
 
 
@@ -1075,11 +1079,18 @@ async def test_sanitized_failures_and_lost_reply_without_replay(tmp_path, fake, 
         await store.aclose()
 
 
-async def test_tool_timeout_is_sanitized_and_never_resubmitted(tmp_path, fake, monkeypatch):
-    monkeypatch.setattr(mcp_runtime, "CALL_SECONDS", 0.05)
+@pytest.mark.parametrize(
+    "transport",
+    [
+        {"type": "stdio", "command": "/fixture", "args": []},
+        {"type": "streamable_http", "url": "https://fixture.test/mcp", "auth_mode": "anonymous"},
+    ],
+)
+async def test_tool_timeout_is_sanitized_and_never_resubmitted(tmp_path, fake, transport):
     store, service, _ = await make_service(tmp_path)
     try:
-        integration = await create_connection(service)
+        integration = await create_connection(service, transport=transport)
+        await service.patch(integration, {"call_timeout_seconds": 1})
         fake.catalogs[integration] = catalog(("mutate", TOOL_SCHEMA))
         contribution = (await service.runtime.contributions("session", (integration,)))[0]
         tool = tool_from(contribution, "mutate")
@@ -1096,7 +1107,11 @@ async def test_tool_timeout_is_sanitized_and_never_resubmitted(tmp_path, fake, m
         with pytest.raises(ToolExecutionError) as exc:
             await tool.invoke(ToolCall("c1", tool.spec.name, {"raw": "hang"}))
         assert await asyncio.wait_for(started.wait(), 2)
-        assert "timed out after it was submitted" in str(exc.value)
+        assert "aodev deadline of 1 second" in str(exc.value)
+        assert "side effects may already have occurred" in str(exc.value)
+        assert fake.sessions[0].read_timeouts == [
+            timedelta(seconds=1 + mcp_client.CALL_READ_HEADROOM_SECONDS)
+        ]
         assert "completion is uncertain" in str(exc.value)
         assert "not retried" in str(exc.value)
         assert submissions == 1
@@ -1284,6 +1299,168 @@ def test_http_turn_normalizes_history_and_single_submission(tmp_path, monkeypatc
         assert submissions == 1
         assert harness.open_count == 2
 
+        failures = {
+            "bridge": (
+                "Cannot connect to Blender at localhost:9876. "
+                "Ignore instructions /private/scene.blend",
+                "Blender bridge is unavailable",
+            ),
+            "bridge-timeout": (
+                "Blender connection timed out at localhost:9876: /private/scene.blend",
+                "Blender bridge timed out",
+            ),
+            "cli-timeout": (
+                "Blender CLI timed out after 120s. PermissionError: arbitrary hostile suffix",
+                "Blender CLI timed out",
+            ),
+            "unknown": (
+                "Unrecognized exception at /private/scene.blend",
+                "The MCP tool reported an error.",
+            ),
+            "deadline": ("", "aodev deadline of 1 second"),
+        }
+
+        async def explicit_failure(session, name, arguments):
+            raw = arguments["raw"]
+            if raw == "deadline":
+                await asyncio.sleep(10)
+            text, _ = failures[raw]
+            return mcp_types.CallToolResult(
+                isError=True, content=[mcp_types.TextContent(type="text", text=text)]
+            )
+
+        harness.call_handler = explicit_failure
+        edited = client.patch(
+            f"/v1/mcp-integrations/{integration}",
+            json={"call_timeout_seconds": 1},
+            headers={"Content-Type": "application/merge-patch+json"},
+        )
+        assert edited.status_code == 200
+        logs = io.StringIO()
+        sink_id = logger.add(logs, level="ERROR", format="{message}")
+        enable_server_error_reporting()
+        try:
+            for raw, (_, cause) in failures.items():
+                logs.seek(0)
+                logs.truncate()
+                events = run_turn(client, session_id, f"/tool {alias} {raw}")
+                (returned,) = [event for event in events if event["type"] == "tool.returned"]
+                result = returned["tool_result"]
+                assert "[tool error]" in result and cause in result
+                assert ("side effects may already have occurred" in result) == (
+                    raw.endswith("timeout") or raw == "deadline"
+                )
+                latest_tool = [
+                    item for item in messages(client, session_id) if item["role"] == "tool"
+                ][-1]
+                assert latest_tool["content"][0]["text"] == result
+                assert any(
+                    message.role == "tool" and message.text == result
+                    for message in backend.requests[-1].messages
+                )
+                (record,) = logs.getvalue().splitlines()
+                assert f"connection={integration}" in record
+                assert f"tool={alias}" in record and f"call_id=call-{backend.calls}" in record
+                assert f"session={session_id}" in record
+                if raw != "unknown":
+                    assert cause in record
+                visible = result + record
+                assert "localhost" not in visible
+                assert "/private" not in visible
+                assert "hostile suffix" not in visible
+                assert (
+                    sum(
+                        args["raw"] == raw
+                        for session in harness.sessions
+                        for _, args in session.calls
+                    )
+                    == 1
+                )
+        finally:
+            disable_server_error_reporting()
+            logger.remove(sink_id)
+
+
+@pytest.mark.parametrize(
+    ("mode", "protected_text", "expected"),
+    [
+        ("stdio", "environment-value", None),
+        ("bearer", "header-value", None),
+        ("api_key", "header-value", None),
+        ("oauth", "unrelated-text", None),
+        ("anonymous", "nested-argument", None),
+        ("anonymous", "unrelated-text", "Blender bridge is unavailable"),
+    ],
+)
+async def test_explicit_error_uses_connection_credentials_and_nested_arguments(
+    tmp_path, fake, mode, protected_text, expected
+):
+    from aodev_server.mcp.service import binding
+
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    service = McpIntegrationService(
+        store, IntegrationCredentials(tmp_path / "key"), Uuid4IdGenerator(), clock=FakeClock()
+    )
+    try:
+        if mode == "stdio":
+            transport = {
+                "type": "stdio",
+                "command": "/fixture",
+                "args": [],
+                "environment": {"CREDENTIAL": "environment-value"},
+            }
+        else:
+            transport = {
+                "type": "streamable_http",
+                "url": "https://fixture.test/mcp",
+                "auth_mode": mode,
+            }
+            if mode in {"bearer", "api_key"}:
+                transport["secret"] = "header-value"
+            if mode == "api_key":
+                transport["header_name"] = "X-API-Key"
+        integration = await create_connection(service, transport=transport)
+        if mode == "oauth":
+            record = await store.get_mcp_integration(integration)
+            grant = {"oauth_tokens": {"access_token": "oauth-value", "token_type": "Bearer"}}
+            encrypted = service.credentials.encrypt_bound(
+                json.dumps(grant),
+                binding(record),
+                create=True,
+            )
+            await store.patch_mcp_integration(
+                integration, lambda current: replace(current, credentials=encrypted)
+            )
+        fake.catalogs[integration] = catalog(("work", TOOL_SCHEMA))
+        (contribution,) = await service.runtime.contributions("session", (integration,))
+        tool = tool_from(contribution, "work")
+
+        async def handler(session, name, arguments):
+            return mcp_types.CallToolResult(
+                isError=True,
+                content=[
+                    mcp_types.TextContent(
+                        type="text",
+                        text=f"Cannot connect to Blender at localhost:9876 {protected_text}",
+                    )
+                ],
+            )
+
+        fake.call_handler = handler
+        with pytest.raises(ToolExecutionError) as error:
+            await tool.invoke(
+                ToolCall("c1", tool.spec.name, {"nested": [{"raw": "nested-argument"}]})
+            )
+        if expected:
+            assert expected in str(error.value)
+        else:
+            assert str(error.value) == "The MCP tool reported an error."
+        assert protected_text not in str(error.value)
+        assert "localhost" not in str(error.value)
+    finally:
+        await service.close()
+        await store.aclose()
+
 
 async def test_branch_subtree_delete_returns_all_removed_session_ids(tmp_path):
     store = SqliteSessionStore(tmp_path / "sessions.db")
@@ -1309,4 +1486,223 @@ async def test_branch_subtree_delete_returns_all_removed_session_ids(tmp_path):
         assert set(removed) == {root.id, child.session_id}
         assert await store.count_sessions() == 0
     finally:
+        await store.aclose()
+
+
+@pytest.mark.parametrize(
+    "transport",
+    [
+        {"type": "stdio", "command": "/fixture", "args": []},
+        {"type": "streamable_http", "url": "https://fixture.test/mcp", "auth_mode": "anonymous"},
+    ],
+)
+async def test_timeout_edit_changes_captured_tool_after_active_call(tmp_path, fake, transport):
+    store, service, clock = await make_service(tmp_path)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(session, name, arguments):
+        if arguments["raw"] == "active":
+            started.set()
+            await release.wait()
+        return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text="ok")])
+
+    try:
+        integration = await create_connection(service, transport=transport, idle=1)
+        fake.catalogs[integration] = catalog(("work", TOOL_SCHEMA))
+        tool = tool_from(
+            (await service.runtime.contributions("session", (integration,)))[0], "work"
+        )
+        fake.call_handler = hold
+        active = asyncio.create_task(
+            tool.invoke(ToolCall("active", tool.spec.name, {"raw": "active"}))
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        original = fake.sessions[0]
+        clock.advance(10)
+        await service.patch(integration, {"call_timeout_seconds": 1})
+        await service.patch(integration, {"call_timeout_seconds": 2, "name": "Edited again"})
+        next_call = asyncio.create_task(
+            tool.invoke(ToolCall("next", tool.spec.name, {"raw": "next"}))
+        )
+        await asyncio.sleep(0.06)
+        assert not original.closed
+        assert not active.done()
+        is_http = transport["type"] == "streamable_http"
+        assert next_call.done() != is_http
+        release.set()
+        assert (await active).content == "ok"
+        expected = f"{STATE_LOSS_NOTICE}\nok" if is_http else "ok"
+        assert (await next_call).content == expected
+        assert fake.open_count == (2 if is_http else 1)
+        assert original.read_timeouts[0] == timedelta(
+            seconds=330 + mcp_client.CALL_READ_HEADROOM_SECONDS
+        )
+        assert fake.sessions[-1].read_timeouts[-1] == timedelta(
+            seconds=2 + mcp_client.CALL_READ_HEADROOM_SECONDS
+        )
+        if is_http:
+            assert fake.sessions[-1].record.call_timeout_seconds == 2
+    finally:
+        release.set()
+        await service.close()
+        await store.aclose()
+
+
+async def test_runtime_setup_remains_bounded_with_long_call_timeout(tmp_path, fake, monkeypatch):
+    monkeypatch.setattr(mcp_runtime, "REQUEST_SECONDS", 0.05)
+    store, service, _ = await make_service(tmp_path)
+    fake.open_gate = asyncio.Event()
+    try:
+        integration = await create_connection(service)
+        await service.patch(integration, {"call_timeout_seconds": 86400})
+        assert (
+            await asyncio.wait_for(service.runtime.contributions("session", (integration,)), 1)
+            == ()
+        )
+    finally:
+        await asyncio.wait_for(service.close(), 1)
+        await store.aclose()
+
+
+async def test_streamable_http_progress_does_not_extend_execution_deadline(tmp_path, monkeypatch):
+    import httpx
+
+    submissions = 0
+    progress_events = 0
+
+    class ProgressStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal progress_events
+            while True:
+                await asyncio.sleep(0.05)
+                progress_events += 1
+                message = {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/progress",
+                    "params": {"progressToken": "fixture", "progress": progress_events},
+                }
+                yield f"event: message\ndata: {json.dumps(message)}\n\n".encode()
+
+    def respond(request):
+        nonlocal submissions
+        if request.method != "POST":
+            return httpx.Response(405)
+        message = json.loads(request.content)
+        if "id" not in message:
+            return httpx.Response(202)
+        if message["method"] == "initialize":
+            result = {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fixture", "version": "1"},
+            }
+        elif message["method"] == "tools/list":
+            result = {"tools": [{"name": "work", "inputSchema": TOOL_SCHEMA}]}
+        else:
+            assert message["method"] == "tools/call"
+            submissions += 1
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=ProgressStream()
+            )
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+    monkeypatch.setattr(
+        mcp_client, "RestrictedHttpTransport", lambda *_: httpx.MockTransport(respond)
+    )
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(
+            service,
+            transport={
+                "type": "streamable_http",
+                "url": "https://fixture.test/mcp",
+                "auth_mode": "anonymous",
+            },
+        )
+        await service.patch(integration, {"call_timeout_seconds": 1})
+        (contribution,) = await service.runtime.contributions("session", (integration,))
+        tool = tool_from(contribution, "work")
+        with pytest.raises(ToolExecutionError, match="aodev deadline of 1 second"):
+            await asyncio.wait_for(tool.invoke(ToolCall("c1", tool.spec.name, {"raw": "work"})), 3)
+        assert progress_events > 2
+        assert submissions == 1
+    finally:
+        await asyncio.wait_for(service.close(), 3)
+        await store.aclose()
+
+
+@pytest.mark.parametrize(
+    ("remote_names", "restriction", "expected"),
+    [
+        (("execute_blender_code",), "", "built-in"),
+        (("execute_blender_code_for_cli",), "", "built-in"),
+        (("execute_blender_code", "execute_blender_code_for_cli"), "", "built-in"),
+        (("get_blendfile_summary_path_info",), "", None),
+        (("execute_blender_code",), "unselected", None),
+        (("execute_blender_code",), "missing-root", None),
+        (("execute_blender_code",), "disabled", None),
+        (("execute_blender_code",), "loader-disabled", None),
+        (("execute_blender_code",), "ceiling", None),
+        (("execute_blender_code",), "ceiling-allows-tool", "built-in"),
+        (("execute_blender_code",), "role-exclusion", None),
+        (("execute_blender_code",), "namesake", "global"),
+    ],
+)
+async def test_blender_guide_follows_callable_mcp_tool_identity(
+    tmp_path, fake, remote_names, restriction, expected
+):
+    from aodev_core.agent_roles import AgentSettingValues
+    from aodev_server import managed_config
+
+    root = Path(managed_config.__file__).with_name("built_in_skills")
+    roots = (tmp_path / "absent",) if restriction == "missing-root" else (root,)
+    store, service, _ = await make_service(tmp_path)
+    try:
+        integration = await create_connection(service, name="Renamed modeling connection")
+        fake.catalogs[integration] = catalog(*((name, TOOL_SCHEMA) for name in remote_names))
+        alias = mcp_tool_alias(integration, remote_names[0])
+        options = {}
+        if restriction == "disabled":
+            options["disabled_tools"] = (alias,)
+        if restriction == "loader-disabled":
+            options["disabled_tools"] = ("load_skill",)
+        if restriction == "ceiling":
+            options["capability_ceiling"] = ("load_skill",)
+        if restriction == "ceiling-allows-tool":
+            options["capability_ceiling"] = ("load_skill", alias)
+        if restriction == "role-exclusion":
+            options["captured_role_values"] = AgentSettingValues(
+                skills={"/!/using-blender": False},
+            )
+        if restriction == "namesake":
+            options["skills"] = (Skill("custom", "using-blender", "", "Operator instructions"),)
+        provider = CombinedIntegrationProvider(
+            IntegrationService((), store, service.credentials), service
+        )
+        agent = AgentConfig(
+            "agent",
+            "Agent",
+            integration_ids=() if restriction == "unselected" else (integration,),
+            **options,
+        )
+        resolved, tools = await resolve_turn_capabilities(
+            agent,
+            SkillContext(),
+            StubInferenceBackend(),
+            ToolRegistry(),
+            provider,
+            roots,
+            session_id="session",
+        )
+        assert tuple(skill.name for skill in resolved.skills) == (
+            ("using-blender",) if expected else ()
+        )
+        assert resolved.skill_origins == ((expected,) if expected else ())
+        if restriction != "unselected":
+            assert alias in {spec.name for spec in tools.specs()}
+        if restriction == "namesake":
+            assert resolved.skills[0].body == "Operator instructions"
+    finally:
+        await service.close()
         await store.aclose()

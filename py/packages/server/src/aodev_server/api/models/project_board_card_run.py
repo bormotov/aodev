@@ -13,6 +13,34 @@ class ProjectBoardTaskType(Enum):
     bug = "bug"
     feature = "feature"
     improvement = "improvement"
+    ideas = "ideas"
+
+
+class Phase(Enum):
+    proposal = "proposal"
+    grouping = "grouping"
+    scoring = "scoring"
+    publication = "publication"
+
+
+class Status(Enum):
+    running = "running"
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
+class ScenarioProgress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    phase: Phase
+    completed_steps: int = Field(..., ge=0)
+    total_steps: int = Field(..., ge=1)
+    failure_count: int = Field(..., ge=0)
+    status: Status
+    result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class ProjectBoardCardRun(BaseModel):
@@ -23,3 +51,4 @@ class ProjectBoardCardRun(BaseModel):
     session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     task_type: ProjectBoardTaskType
     turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    scenario: ScenarioProgress | None = None

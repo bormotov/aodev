@@ -3311,7 +3311,7 @@ paths:
       tags: [projects]
       operationId: createProjectBoardCardRun
       summary: Start a session from a board card
-      description: Requires project-board-runs and an authorized human viewer. The card description is submitted unchanged as the first user message. Replays with the same launch_id and input return the original result without side effects; reuse with different input returns project_board_run_conflict. Stale task_type returns project_board_task_type_conflict. One participant creates a regular chat; two to four create a group chat.
+      description: Requires project-board-runs and an authorized human viewer. The card description is submitted unchanged as the first user message. Replays with the same launch_id and input return the original result without side effects; reuse with different input returns project_board_run_conflict. Stale task_type returns project_board_task_type_conflict. One participant creates a regular chat; two to four create a group chat. Ideas requires two to four memberships. max_proposals is Ideas-only, 1–10, default 3; input_result_id attaches a completed project result to any run. scenario-runs-ideas is advertised only with project-board-runs.
       security:
         - bearerAuth: []
       requestBody:
@@ -3342,6 +3342,56 @@ paths:
               schema: {$ref: '#/components/schemas/Problem'}
         '409':
           description: Launch input conflict, stale task type, or session busy
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+  /workspaces/{workspace_id}/projects/{project_id}/board/results:
+    parameters:
+      - {$ref: '#/components/parameters/workspaceIdPath'}
+      - {$ref: '#/components/parameters/projectIdPath'}
+    get:
+      tags: [projects]
+      operationId: listProjectBoardResults
+      summary: List completed scenario results for a project
+      description: Requires scenario-runs-ideas, an enabled board, and project access. Only completed immutable documents are listed.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Completed project results
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectBoardResultPage'}
+        '401': {$ref: '#/components/responses/UnauthorizedProjectRequest'}
+        '404':
+          description: Project unavailable or board disabled
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+  /workspaces/{workspace_id}/projects/{project_id}/board/results/{result_id}:
+    parameters:
+      - {$ref: '#/components/parameters/workspaceIdPath'}
+      - {$ref: '#/components/parameters/projectIdPath'}
+      - name: result_id
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+    get:
+      tags: [projects]
+      operationId: getProjectBoardResult
+      summary: Read a completed scenario result
+      description: Requires scenario-runs-ideas and project access. Missing, incomplete, foreign and inaccessible results have the same response.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Immutable published result document
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectBoardResult'}
+        '401': {$ref: '#/components/responses/UnauthorizedProjectRequest'}
+        '404':
+          description: Result missing, incomplete, inaccessible or owned by another project (project_board_result_not_found)
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -5737,6 +5787,12 @@ components:
           minimum: 1
           maximum: 86400
           default: 900
+        call_timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          default: 330
+          description: Tool execution deadline in seconds for either transport. Omission uses 330.
         skill_id:
           type:
           - string
@@ -5768,6 +5824,11 @@ components:
           minimum: 1
           maximum: 86400
           default: 900
+        call_timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          description: Tool execution deadline in seconds for either transport. Omission preserves the current value.
         skill_id:
           type:
           - string
@@ -5802,6 +5863,12 @@ components:
           minimum: 1
           maximum: 86400
           default: 900
+        call_timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          default: 330
+          description: Effective tool execution deadline in seconds, independent of idle cleanup.
         skill_id:
           type:
           - string
@@ -5841,6 +5908,7 @@ components:
       - id
       - name
       - idle_timeout_seconds
+      - call_timeout_seconds
       - skill_id
       - skill_body
       - transport
@@ -10220,7 +10288,7 @@ components:
           pattern: \S
         task_type:
           type: string
-          enum: [task, bug, feature, improvement]
+          enum: [task, bug, feature, improvement, ideas]
           description: Card classification used to resolve launch behavior.
         description:
           type:
@@ -10298,7 +10366,7 @@ components:
 
     ProjectBoardTaskType:
       type: string
-      enum: [task, bug, feature, improvement]
+      enum: [task, bug, feature, improvement, ideas]
       description: Card task type. The default on creation is task.
 
     ProjectBoardCardPatch:
@@ -10335,6 +10403,15 @@ components:
           description: Ordered group memberships. Repeated agent IDs are allowed.
           items:
             $ref: '#/components/schemas/AgentParticipantCreate'
+        max_proposals:
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: Ideas only; maximum proposal texts per participant, default 3.
+        input_result_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Optional completed project result to attach as separate input.
       oneOf:
         - required: [agent_id]
           not: {required: [agent_participants]}
@@ -10357,7 +10434,81 @@ components:
         turn_id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
+        scenario:
+          $ref: '#/components/schemas/ScenarioProgress'
       required: [launch_id, session_id, task_type, turn_id]
+      additionalProperties: false
+
+    ScenarioProgress:
+      type: object
+      required: [message_id, phase, completed_steps, total_steps, failure_count, status]
+      properties:
+        message_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        phase: {type: string, enum: [proposal, grouping, scoring, publication]}
+        completed_steps: {type: integer, minimum: 0}
+        total_steps: {type: integer, minimum: 1}
+        failure_count: {type: integer, minimum: 0}
+        status: {type: string, enum: [running, completed, failed, cancelled]}
+        result_id: {type: [string, 'null'], pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      additionalProperties: false
+
+    ProjectBoardResultSummary:
+      type: object
+      required: [id, card_id, launch_id, created_at]
+      properties:
+        id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        card_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        launch_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        created_at: {type: string, format: date-time}
+        title: {type: string}
+      additionalProperties: false
+
+    ProjectBoardResultPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/ProjectBoardResultSummary'}
+      additionalProperties: false
+
+    ProjectBoardResult:
+      type: object
+      required: [id, card_id, launch_id, created_at, options, failures, unscored_option_ids]
+      properties:
+        id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        card_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        launch_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        created_at: {type: string, format: date-time}
+        title: {type: string}
+        options:
+          type: array
+          items:
+            type: object
+            required: [id, rank, text, originals, authors, vote_count, mean, minimum, maximum, objections]
+            properties:
+              id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+              rank: {type: [integer, 'null'], minimum: 1}
+              text: {type: string}
+              originals: {type: array, items: {type: string}}
+              authors:
+                type: array
+                items:
+                  type: object
+                  required: [membership_id, agent_id, name]
+                  properties:
+                    membership_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+                    agent_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+                    name: {type: string}
+                  additionalProperties: false
+              vote_count: {type: integer, minimum: 0}
+              mean: {type: [number, 'null']}
+              minimum: {type: [integer, 'null'], minimum: 1, maximum: 5}
+              maximum: {type: [integer, 'null'], minimum: 1, maximum: 5}
+              objections: {type: array, items: {type: string}}
+            additionalProperties: false
+        failures: {type: array, items: {type: string}}
+        unscored_option_ids: {type: array, items: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}}
       additionalProperties: false
 
     ProjectBoardCardRunHistory:
@@ -10381,6 +10532,12 @@ components:
                 format: date-time
               available:
                 type: boolean
+              scenario_status:
+                type: string
+                enum: [running, completed, failed, cancelled]
+              result_id:
+                type: [string, 'null']
+                pattern: ^[A-Za-z0-9_-]{1,128}$
             required: [launch_id, session_id, task_type, created_at, available]
             additionalProperties: false
       required: [items]
@@ -10908,6 +11065,8 @@ components:
           $ref: '#/components/schemas/SessionLineage'
         assignment:
           $ref: '#/components/schemas/DelegatedAssignment'
+        scenario:
+          $ref: '#/components/schemas/ScenarioProgress'
       additionalProperties: false
 
     DelegatedAssignment:
@@ -11928,7 +12087,7 @@ components:
           description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, project-kanban-board, project-board-runs, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, project-kanban-board, project-board-runs, scenario-runs-ideas, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]

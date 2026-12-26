@@ -8,7 +8,7 @@ readable by the server and vice versa, and both resolve the same backends.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -19,7 +19,7 @@ from aodev_core.domain import (
     SkillContext,
     ToolMode,
 )
-from aodev_core.integrations import compose_integrations
+from aodev_core.integrations import IntegrationContribution, compose_integrations
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.memory_tools import MEMORY_SKILL_NAME, memory_tools_available
@@ -37,12 +37,14 @@ from aodev_core.protocols import (
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.skill_refs import SkillRef, built_in_skill_path
+from aodev_core.tools import LoadSkillTool
 from aodev_core.tools import ToolRegistry as CoreToolRegistry
 
 from aodev_server.config import LoadedBackends
 from aodev_server.integrations import IntegrationProvider
 from aodev_server.kanban_tools import BOARD_GUIDES
 from aodev_server.linear import LINEAR_TOOL_NAMES
+from aodev_server.mcp.runtime import McpTool
 from aodev_server.skill_discovery import discover_built_in_skills, resolve_effective_agent
 from aodev_server.tools import CombinedToolRegistry, EchoTool
 from aodev_server.workspace import (
@@ -64,6 +66,8 @@ DEFAULT_AGENT_ID = "agent-1"
 DEFAULT_AGENT_NAME = "aodev"
 ASKING_THE_USER_SKILL_NAME = "asking-the-user"
 LINEAR_GUIDE_SKILL_NAME = "using-linear"
+BLENDER_GUIDE_SKILL_NAME = "using-blender"
+BLENDER_EXECUTION_TOOLS = frozenset({"execute_blender_code", "execute_blender_code_for_cli"})
 DEFAULT_BACKEND_ID = "stub"
 DEFAULT_TOOL_NAME = "echo"
 
@@ -247,6 +251,23 @@ def _eligible_session_skill_grants(
     return tuple(eligible)
 
 
+def _blender_tools_available(
+    agent: AgentConfig, contributions: Sequence[IntegrationContribution]
+) -> bool:
+    ceiling = agent.capability_ceiling
+
+    def allowed(name: str) -> bool:
+        return name not in agent.disabled_tools and (ceiling is None or name in ceiling)
+
+    return allowed(LoadSkillTool.spec.name) and any(
+        isinstance(entry.tool, McpTool)
+        and entry.operation_key in BLENDER_EXECUTION_TOOLS
+        and allowed(entry.tool.spec.name)
+        for contribution in contributions
+        for entry in contribution.tools
+    )
+
+
 async def resolve_turn_capabilities(
     agent: AgentConfig,
     context: SkillContext,
@@ -272,6 +293,7 @@ async def resolve_turn_capabilities(
             agent.session_skill_grants, agent.skills, context
         ),
     )
+    contributions: Sequence[IntegrationContribution] = ()
     if integrations is not None and mode is not ToolMode.none:
         if getattr(integrations, "supports_sessions", False):
             contributions = await integrations.contributions(
@@ -283,6 +305,7 @@ async def resolve_turn_capabilities(
     automatic_guides = (
         (MEMORY_SKILL_NAME, memory_tools_available(agent.memory_tools, memory_tools_service, mode)),
         (ASKING_THE_USER_SKILL_NAME, ask_user_eligible),
+        (BLENDER_GUIDE_SKILL_NAME, _blender_tools_available(agent, contributions)),
     )
     if mode is not ToolMode.none and not LINEAR_TOOL_NAMES.isdisjoint(
         spec.name for spec in tools.specs()

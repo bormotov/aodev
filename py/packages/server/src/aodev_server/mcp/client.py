@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
 import os
 import socket
@@ -24,6 +25,7 @@ from mcp.client.streamable_http import streamable_http_client
 from aodev_server.mcp.service import origin
 
 REQUEST_SECONDS = 30
+CALL_READ_HEADROOM_SECONDS = 5
 MAX_CATALOG_BYTES = 8 * 1024 * 1024
 
 # SDK diagnostic messages can contain remote data, OAuth responses and invalid
@@ -144,10 +146,40 @@ class RestrictedHttpTransport(httpx.AsyncBaseTransport):
         await self.pool.aclose()
 
 
-def http_client(*, headers=None, auth=None, trusted_hosts=frozenset()) -> httpx.AsyncClient:
+def http_client(
+    *,
+    headers=None,
+    auth=None,
+    trusted_hosts=frozenset(),
+    endpoint: str | None = None,
+    call_seconds: float | None = None,
+) -> httpx.AsyncClient:
     async def reject_redirect(response: httpx.Response):
         if 300 <= response.status_code < 400:
             raise DestinationRejected("MCP redirects are not permitted")
+
+    event_hooks = {"response": [reject_redirect]}
+    if endpoint is not None and call_seconds is not None:
+        mcp_url = httpx.URL(endpoint)
+        call_read = max(REQUEST_SECONDS, call_seconds + CALL_READ_HEADROOM_SECONDS)
+
+        async def set_call_read_timeout(request: httpx.Request) -> None:
+            if request.url != mcp_url:
+                return
+            if request.method == "POST":
+                try:
+                    body = json.loads(request.content)
+                except (ValueError, httpx.RequestNotRead):
+                    return
+                if not isinstance(body, dict) or body.get("method") != "tools/call":
+                    return
+            elif request.method != "GET" or "text/event-stream" not in request.headers.get(
+                "accept", ""
+            ):
+                return
+            request.extensions["timeout"]["read"] = call_read
+
+        event_hooks["request"] = [set_call_read_timeout]
 
     return httpx.AsyncClient(
         transport=RestrictedHttpTransport(trusted_hosts),
@@ -156,7 +188,7 @@ def http_client(*, headers=None, auth=None, trusted_hosts=frozenset()) -> httpx.
         follow_redirects=False,
         trust_env=False,
         timeout=httpx.Timeout(REQUEST_SECONDS),
-        event_hooks={"response": [reject_redirect]},
+        event_hooks=event_hooks,
     )
 
 
@@ -168,6 +200,7 @@ async def connection(
     auth=None,
     trusted_hosts=frozenset(),
     request_seconds=REQUEST_SECONDS,
+    call_seconds: float | None = None,
 ) -> AsyncIterator[ClientSession]:
     transport = record.transport
     timeout = timedelta(seconds=request_seconds)
@@ -196,7 +229,13 @@ async def connection(
             headers[transport["header_name"]] = token
     if mode == "oauth" and auth is None:
         raise AuthorizationRequired()
-    async with http_client(headers=headers, auth=auth, trusted_hosts=trusted_hosts) as client:
+    async with http_client(
+        headers=headers,
+        auth=auth,
+        trusted_hosts=trusted_hosts,
+        endpoint=transport["url"],
+        call_seconds=call_seconds,
+    ) as client:
         async with streamable_http_client(transport["url"], http_client=client) as (read, write, _):
             async with ClientSession(read, write, read_timeout_seconds=timeout) as session:
                 await session.initialize()

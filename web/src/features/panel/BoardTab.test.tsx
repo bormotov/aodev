@@ -90,7 +90,13 @@ function setup(
     cached = false,
     cardId,
     runs = false,
-  }: { cached?: boolean; cardId?: string; runs?: boolean } = {},
+    ideas = false,
+  }: {
+    cached?: boolean;
+    cardId?: string;
+    runs?: boolean;
+    ideas?: boolean;
+  } = {},
 ) {
   const fetch = vi.fn(async (request: Request) =>
     new URL(request.url).pathname === detail
@@ -121,6 +127,7 @@ function setup(
                 capabilities: [
                   ...connection.capabilities,
                   "project-board-runs",
+                  ...(ideas ? ["scenario-runs-ideas"] : []),
                 ],
               }
             : connection
@@ -409,6 +416,8 @@ it("edits the task type and initializes Run from current session memberships", a
   await waitFor(() => expect(board.cards[0].task_type).toBe("bug"));
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   expect(await screen.findByLabelText("Agent")).toHaveValue("helper");
+  expect(screen.queryByLabelText("Attach a project result")).toBeNull();
+  expect(screen.queryByRole("option", { name: "Ideas" })).toBeNull();
   const name = screen.getByLabelText("Name");
   expect(name).toHaveValue("Blender");
   name.focus();
@@ -418,4 +427,96 @@ it("edits the task type and initializes Run from current session memberships", a
   }
   expect(screen.getAllByRole("button", { name: "Run" }).at(-1)).toBeEnabled();
   expect(runHistoryReads).toBeGreaterThan(0);
+});
+
+it("renders a future card type and disables launching it on a legacy server", async () => {
+  const card = { ...initial.cards[0], task_type: "future-type" };
+  const { fetch } = setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/runs")) return Response.json({ items: [] });
+      if (url.pathname.endsWith("/cards/notes")) return Response.json(card);
+      return Response.json(initial);
+    },
+    { cardId: "notes", runs: true },
+  );
+  await screen.findByRole("heading", { name: "Write notes" });
+  expect(screen.getByRole("combobox", { name: "Type" })).toHaveValue(
+    "future-type",
+  );
+  expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
+  expect(
+    fetch.mock.calls.some(([request]) => request.url.includes("/results")),
+  ).toBe(false);
+});
+
+it("validates Ideas inputs and preserves the launch ID across a retry", async () => {
+  const board = structuredClone(initial);
+  board.cards[0].task_type = "ideas";
+  const launches: components["schemas"]["ProjectBoardCardRunCreate"][] = [];
+  setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/results")) {
+        return Response.json({
+          items:
+            launches.length >= 2
+              ? []
+              : [
+                  {
+                    id: "result-1",
+                    launch_id: "launch-source",
+                    card_id: "other",
+                    created_at: "2026-01-01T00:00:00Z",
+                  },
+                ],
+        });
+      }
+      if (url.pathname === "/v1/agents") {
+        return Response.json({ items: [{ id: "helper", name: "Blender" }] });
+      }
+      if (url.pathname.endsWith("/runs")) {
+        if (request.method === "POST") {
+          launches.push(await request.json());
+          return Response.json({ title: "Temporary error" }, { status: 503 });
+        }
+        return Response.json({ items: [] });
+      }
+      if (url.pathname.endsWith("/cards/notes"))
+        return Response.json(board.cards[0]);
+      return Response.json(board);
+    },
+    { cardId: "notes", runs: true, ideas: true },
+  );
+  await screen.findByRole("heading", { name: "Write notes" });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  const form = within(screen.getByRole("region", { name: "Run" }));
+  const run = await form.findByRole("button", { name: "Run" });
+  const add = await form.findByRole("button", { name: "Add agent" });
+  expect(run).toBeDisabled();
+  fireEvent.click(add);
+  fireEvent.change(form.getAllByLabelText("Name")[1], {
+    target: { value: "Second" },
+  });
+  const limit = form.getByLabelText("Proposals per participant (1–10)");
+  fireEvent.change(limit, { target: { value: "11" } });
+  expect(run).toBeDisabled();
+  fireEvent.change(limit, { target: { value: "2" } });
+  await form.findByRole("option", { name: /launch-source/ });
+  fireEvent.change(form.getByLabelText("Attach a project result"), {
+    target: { value: "result-1" },
+  });
+  fireEvent.click(run);
+  await waitFor(() => expect(launches).toHaveLength(1));
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
+  await waitFor(() => expect(launches).toHaveLength(2));
+  expect(launches[0]).toEqual(launches[1]);
+  await form.findByRole("option", { name: "Result unavailable" });
+  expect(run).toBeDisabled();
+  expect(launches[0]).toMatchObject({
+    task_type: "ideas",
+    max_proposals: 2,
+    input_result_id: "result-1",
+  });
 });

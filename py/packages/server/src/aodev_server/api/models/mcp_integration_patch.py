@@ -71,6 +71,16 @@ class McpIntegrationPatch(BaseModel):
     )
     name: str | None = Field(None, max_length=256, min_length=1)
     idle_timeout_seconds: int | None = Field(900, ge=1, le=86400)
+    call_timeout_seconds: int | None = Field(
+        None,
+        description=(
+            "Tool execution deadline in secon"
+            "ds for either transport. Omissio"
+            "n preserves the current value."
+        ),
+        ge=1,
+        le=86400,
+    )
     skill_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
     skill_body: str | None = Field(
         None,

@@ -212,3 +212,37 @@ while True:
             pid = int(pid_file.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+@pytest.mark.asyncio
+async def test_http_read_headroom_is_limited_to_tool_calls_and_mcp_event_stream(monkeypatch):
+    import httpx
+    from aodev_server.mcp import client
+
+    endpoint = "https://fixture.test/mcp"
+    observed = []
+
+    def mock(request):
+        observed.append(request.extensions["timeout"].copy())
+        return httpx.Response(200)
+
+    monkeypatch.setattr(client, "RestrictedHttpTransport", lambda *_: httpx.MockTransport(mock))
+    async with client.http_client(endpoint=endpoint, call_seconds=330) as http:
+        await http.post(endpoint, json={"method": "initialize"})
+        await http.post(endpoint, json={"method": "tools/list"})
+        await http.post(endpoint, json={"method": "tools/call"})
+        await http.get(endpoint, headers={"accept": "text/event-stream"})
+        await http.delete(endpoint)
+        await http.post("https://fixture.test/token", data={"grant_type": "refresh_token"})
+    assert [item["read"] for item in observed] == [
+        30,
+        30,
+        335,
+        335,
+        30,
+        30,
+    ]
+    assert all(
+        item["connect"] == item["write"] == item["pool"] == client.REQUEST_SECONDS
+        for item in observed
+    )

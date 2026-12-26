@@ -94,3 +94,13 @@ to the source session to send another reply or answer the original question.
 When you delete a session with branches, the confirmation shows how many
 sessions will be removed. If the subtree changes before deletion, open the
 confirmation again to review the current count.
+
+## Ideas runs
+
+Keep the proposal limit beside the participant picker and show an unavailable
+attachment beside its selector. While Ideas is running, put progress and Stop
+together in the conversation. Keep the draft available and disable submission
+until the run settles. Display ranked options in the order supplied by the
+server. Show authors beside each option and preserve the distinction between
+an unscored option and a score. Place original proposals in a disclosure when
+options were grouped.

@@ -8,11 +8,19 @@ from enum import Enum
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
+class ScenarioStatus(Enum):
+    running = "running"
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
 class ProjectBoardTaskType(Enum):
     task = "task"
     bug = "bug"
     feature = "feature"
     improvement = "improvement"
+    ideas = "ideas"
 
 
 class ProjectBoardCardRunHistoryItem(BaseModel):
@@ -24,6 +32,8 @@ class ProjectBoardCardRunHistoryItem(BaseModel):
     task_type: ProjectBoardTaskType
     created_at: AwareDatetime
     available: bool
+    scenario_status: ScenarioStatus | None = None
+    result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class ProjectBoardCardRunHistory(BaseModel):

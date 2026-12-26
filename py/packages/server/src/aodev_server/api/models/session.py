@@ -85,6 +85,33 @@ class DelegatedAssignment(BaseModel):
     )
 
 
+class Phase(Enum):
+    proposal = "proposal"
+    grouping = "grouping"
+    scoring = "scoring"
+    publication = "publication"
+
+
+class Status1(Enum):
+    running = "running"
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
+class ScenarioProgress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    phase: Phase
+    completed_steps: int = Field(..., ge=0)
+    total_steps: int = Field(..., ge=1)
+    failure_count: int = Field(..., ge=0)
+    status: Status1
+    result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class Participant(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -337,3 +364,6 @@ class Session(BaseModel):
     )
     lineage: SessionLineage | None = None
     assignment: DelegatedAssignment | None = None
+    scenario: ScenarioProgress | None = Field(
+        None, description=("Current Ideas scenario progress. Present with scenario-runs-ideas.")
+    )

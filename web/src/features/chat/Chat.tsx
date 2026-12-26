@@ -51,7 +51,8 @@ import type { ConnectionInfo } from "../connection/Connection";
 import { SessionPanel } from "../panel/SessionPanel";
 import { availablePanelTabs, panelTabAvailable } from "../panel/tabs";
 import { useSessionPanelEvents } from "../panel/useSessionPanelEvents";
-import { useProject } from "../projects/useProjects";
+import { IdeasResult } from "../projects/IdeasResult";
+import { projectWorkspaceId, useProject } from "../projects/useProjects";
 import {
   formatLastActivity,
   formatMessageCount,
@@ -1246,9 +1247,14 @@ export function Chat({
     confirmation: string;
   }>();
   const titleEditor = useRef<{ startEditing: () => void } | null>(null);
+  const ideasSupported = connection.capabilities.includes(
+    "scenario-runs-ideas",
+  );
   const session = useQuery({
     queryKey: ["session", sessionId],
     refetchInterval: (query) => {
+      if (ideasSupported && query.state.data?.scenario?.status === "running")
+        return 500;
       const participants = query.state.data?.session_participants ?? [];
       const isGroup =
         groupChat &&
@@ -1263,6 +1269,8 @@ export function Chat({
       return r.data;
     },
   });
+  const scenario = ideasSupported ? session.data?.scenario : undefined;
+  const ideasRunning = scenario?.status === "running";
   const assignment = session.data?.assignment;
   const agentMemberships = (session.data?.session_participants ?? []).filter(
     (participant) => participant.kind === "agent",
@@ -1293,7 +1301,7 @@ export function Chat({
       )
     : [];
   const composerEnabled =
-    (!turnId || groupSession) && (!sending || groupSession);
+    !ideasRunning && (!turnId || groupSession) && (!sending || groupSession);
   const membershipIdsKey = JSON.stringify(
     agentMemberships.map((participant) => participant.id),
   );
@@ -1306,7 +1314,8 @@ export function Chat({
   }, [groupSession, membershipIdsKey, session.data?.recipient_ids]);
   const activeTurn = useQuery({
     queryKey: ["turn", sessionId, session.data?.active_turn_id],
-    enabled: groupSession && Boolean(session.data?.active_turn_id),
+    enabled:
+      !ideasRunning && groupSession && Boolean(session.data?.active_turn_id),
     queryFn: async () => {
       const turnId = session.data?.active_turn_id;
       if (!turnId) return undefined;
@@ -1480,9 +1489,9 @@ export function Chat({
     else if (session.data) onMissing?.("");
   }, [session.error, session.data, sessionId, onMissing]);
   useEffect(() => {
-    if (session.data?.active_turn_id && !turnId)
+    if (!ideasRunning && session.data?.active_turn_id && !turnId)
       setTurnId(session.data.active_turn_id);
-  }, [session.data?.active_turn_id, turnId]);
+  }, [session.data?.active_turn_id, turnId, ideasRunning]);
   useEffect(() => {
     if (
       !groupSession ||
@@ -1713,6 +1722,7 @@ export function Chat({
     }
   }
   async function submitBranch(input: BranchDraft) {
+    if (ideasRunning) return;
     if (sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
@@ -1769,6 +1779,7 @@ export function Chat({
     const text = textOverride ?? input;
     if (
       !text.trim() ||
+      ideasRunning ||
       turnId ||
       sendingRef.current ||
       (groupSession && selectedRecipients.length === 0)
@@ -1870,7 +1881,9 @@ export function Chat({
     }
   }
   async function stopAll() {
-    const messageId = activeTurn.data?.user_message_id ?? pending?.id;
+    const messageId = ideasRunning
+      ? scenario?.message_id
+      : (activeTurn.data?.user_message_id ?? pending?.id);
     if (!messageId) return;
     try {
       const result = await api.POST(
@@ -2721,6 +2734,7 @@ export function Chat({
                         className="composer-action composer-action-icon"
                         onClick={() => void send()}
                         disabled={
+                          ideasRunning ||
                           !input.trim() ||
                           sending ||
                           (groupSession && !selectedRecipients.length)
@@ -2925,6 +2939,46 @@ export function Chat({
         </p>
       )}
       <div className="transcript" ref={transcriptRef}>
+        {scenario && (
+          <section
+            className="board-form ideas-progress"
+            aria-label={ui.ideasResult}
+          >
+            {scenario.status === "running" && (
+              <>
+                <output>
+                  {ui.ideasRunning(
+                    ui.boardTaskType(scenario.phase),
+                    scenario.completed_steps,
+                    scenario.total_steps,
+                    scenario.failure_count,
+                  )}
+                </output>
+                <Button onClick={() => void stopAll()}>{ui.stop}</Button>
+              </>
+            )}
+            {scenario.status === "failed" && (
+              <output>
+                {scenario.phase === "proposal" &&
+                scenario.completed_steps === scenario.total_steps
+                  ? ui.ideasNoProposals
+                  : ui.ideasFailed}
+              </output>
+            )}
+            {scenario.status === "cancelled" && (
+              <output>{ui.ideasCancelled}</output>
+            )}
+            {scenario.status === "completed" && scenario.result_id && (
+              <IdeasResult
+                api={api}
+                workspaceId={projectWorkspaceId(connection)}
+                projectId={session.data?.project_id}
+                resultId={scenario.result_id}
+              />
+            )}
+          </section>
+        )}
+
         {sessionCommands.historyError && (
           <p role="alert">
             {ui.loadCommandHistoryError}

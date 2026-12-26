@@ -93,6 +93,7 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `project_board_unavailable` | 404 | The selected project's board is disabled |
 | `project_board_column_not_found` | 404 | The column is absent from the selected board |
 | `project_board_card_not_found` | 404 | The card is absent from the selected board |
+| `project_board_result_not_found` | 404 | The result is missing, incomplete, inaccessible or owned by another project |
 | `project_board_creation_conflict` | 409 | The creation identifier was used with different input |
 | `project_board_run_conflict` | 409 | A launch identifier was reused with different input |
 | `project_board_task_type_conflict` | 409 | The card task type changed after launch review |
@@ -695,6 +696,23 @@ sessions. Failed refreshes preserve the last complete catalog. The catalog
 revision identifies the configuration for which discovery succeeded.
 Status and discovery timestamps describe probe results, independently of
 whether an agent currently has a connection open.
+
+For stdio and Streamable HTTP, `call_timeout_seconds` is a JSON integer from
+1 through 86400. Creation without it uses 330 seconds. An edit that omits
+the field preserves the current value. Null, booleans, strings, fractional
+values and out-of-range numbers fail validation. List and detail return the
+effective value. This deadline covers a submitted tool call, including time
+spent receiving progress, and is independent of idle cleanup and setup.
+Changes apply to subsequent calls.
+
+A submitted call that exceeds the deadline returns a tool error through the
+normal event and history surfaces. The sanitized error identifies the aodev
+deadline and configured duration and warns that side effects may already
+have occurred. The affected connection is discarded and the call is never
+replayed automatically. Recognized upstream Blender bridge and CLI timeouts
+also warn of uncertain completion and identify the upstream cause. Bridge
+unavailability is reported separately. These messages omit private upstream
+details and credentials.
 
 Registration stores settings without launching commands. An edit is atomic.
 The transport object is replaced as a typed variant when supplied. Secret

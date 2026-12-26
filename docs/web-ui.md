@@ -120,3 +120,15 @@ The Skills list groups managed, project and disk catalogs in that order. Each su
 keeps its own pagination and retry state; filtering applies across loaded rows. Project Skill
 addresses use the catalog entry ID, while managed and disk addresses use their catalog IDs. The
 Projects list shows projects from the active workspace and their workspace-relative directories.
+
+## Ideas runs
+
+Servers that advertise `scenario-runs-ideas` add Ideas to the board's card types.
+The Run picker requires two to four participants for Ideas and lets the user
+set a proposal limit from 1 to 10 per participant. The default is 3. Any card
+run can attach a completed result from the project.
+
+The new chat shows the current phase, completed steps and failures. Stop ends
+the scenario. The result displays tied ranks, unscored options, authors,
+vote counts, score ranges and objections. Open a result from card history
+even if its original chat has been deleted.

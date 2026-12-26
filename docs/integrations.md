@@ -22,7 +22,17 @@ For a local stdio setup on macOS, see [Connect Blender through MCP (in Russian)]
 
 MCP connections are enabled by default on authenticated servers. Operators can disable them with `[server] mcp_enabled = false` in **System → Server** (changes apply after restart) or `AODEV_MCP_ENABLED=0`. On MCP-capable servers, **System → Integrations** also lists operator-managed MCP connections alongside the native integrations, grouped under **Native** and **MCP** headings with a searchable, resizable list. An MCP connection is either a **hosted service** reached over Streamable HTTP (for example a vendor-hosted remote MCP endpoint) or a **local MCP server** launched on the aodev server host through stdio. Both expose their advertised tools to selected agents and can optionally carry managed Markdown instructions as a Skill. Authorization modes include anonymous access, Bearer tokens, API key headers and OAuth 2.1 browser consent.
 
-Select **Add MCP connection**, choose the transport, enter the command and one argument per line or the HTTPS URL and authorization mode, set the idle timeout, write the Markdown instructions, and save. Saved secrets and environment values are write-only: the form reports that they are stored and leaves fields empty on reopen. Use **Test connection** or **Refresh catalog** to probe independently and read the sanitized status or diagnostic. **Delete connection** asks for confirmation and explains when a role or agent still references it.
+Select **Add MCP connection**, choose the transport, enter the command and one argument per line or the HTTPS URL and authorization mode, set the idle and tool call timeouts, write the Markdown instructions, and save. Saved secrets and environment values are write-only: the form reports that they are stored and leaves fields empty on reopen. Use **Test connection** or **Refresh catalog** to probe independently and read the sanitized status or diagnostic. **Delete connection** asks for confirmation and explains when a role or agent still references it.
+
+**Idle timeout** controls how long an unused session connection stays open
+(900 seconds by default). The idle clock starts after active work completes.
+**Tool call timeout** limits a submitted operation on either transport
+(330 seconds by default, configurable from 1 through 86400). Set it to 30
+to restore the previous execution limit for a connection. An edit applies
+to subsequent calls. Setup, tool discovery and authorization use independent
+limits. Upstream applications may time out sooner. If a call times out,
+its side effects may already have occurred. Inspect the upstream state before
+deciding whether to submit another call.
 
 For OAuth, select **Authorize** and complete consent in the browser page that opens. Returning to the
 settings tab checks the status automatically, or use **Check authorization status**. If consent is

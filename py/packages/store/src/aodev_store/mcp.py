@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+DEFAULT_CALL_TIMEOUT_SECONDS = 330
+
 
 class McpRecordNotFound(LookupError):
     pass
@@ -30,3 +32,4 @@ class McpRecord:
     discovered_at: str | None = None
     snapshot_revision: int | None = None
     snapshot: tuple[dict[str, Any], ...] = ()
+    call_timeout_seconds: int = DEFAULT_CALL_TIMEOUT_SECONDS

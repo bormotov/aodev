@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_result.json",
+  "title": "ProjectBoardResult",
+  "type": "object",
+  "required": ["id", "card_id", "launch_id", "created_at", "options", "failures", "unscored_option_ids"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "card_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "launch_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "created_at": {"type": "string", "format": "date-time"},
+    "title": {"type": "string"},
+    "options": {"type": "array", "items": {"$ref": "#/$defs/Option"}},
+    "failures": {"type": "array", "items": {"type": "string"}},
+    "unscored_option_ids": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Option": {
+      "type": "object",
+      "required": ["id", "rank", "text", "originals", "authors", "vote_count", "mean", "minimum", "maximum", "objections"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "rank": {"type": ["integer", "null"], "minimum": 1},
+        "text": {"type": "string"},
+        "originals": {"type": "array", "items": {"type": "string"}},
+        "authors": {"type": "array", "items": {"type": "object", "required": ["membership_id", "agent_id", "name"], "properties": {"membership_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "agent_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "name": {"type": "string"}}, "additionalProperties": false}},
+        "vote_count": {"type": "integer", "minimum": 0},
+        "mean": {"type": ["number", "null"]},
+        "minimum": {"type": ["integer", "null"], "minimum": 1, "maximum": 5},
+        "maximum": {"type": ["integer", "null"], "minimum": 1, "maximum": 5},
+        "objections": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    }
+  }
+}

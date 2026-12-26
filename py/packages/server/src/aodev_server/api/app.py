@@ -102,6 +102,7 @@ from aodev_core.kanban import (
     BoardColumnNotFound,
     BoardCreationConflict,
     BoardMoveConflict,
+    BoardResultNotFound,
     BoardRunConflict,
     BoardRunLaunch,
     BoardTaskType,
@@ -978,6 +979,9 @@ def create_app(
     board_runs_supported = (
         board_store is not None and agents_supported and isinstance(store, TurnAdmissionStore)
     )
+    scenario_runs_supported = (
+        board_runs_supported and isinstance(store, SqliteSessionStore) and store is turn_store
+    )
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     user_input_supported = isinstance(store, UserInputStore)
     tool_approval_supported = isinstance(store, ToolApprovalStore)
@@ -1126,6 +1130,8 @@ def create_app(
             capabilities.append("project-kanban-board")
         if board_runs_supported:
             capabilities.append("project-board-runs")
+        if scenario_runs_supported:
+            capabilities.append("scenario-runs-ideas")
         if openspec_store is not None:
             capabilities.append("openspec")
         if session_panel_supported:
@@ -3606,6 +3612,7 @@ def create_app(
         BoardCreationConflict: (409, "project_board_creation_conflict", "Card creation conflict"),
         BoardMoveConflict: (409, "project_board_move_conflict", "Card action is unavailable"),
         BoardRunConflict: (409, "project_board_run_conflict", "Card launch conflict"),
+        BoardResultNotFound: (404, "project_board_result_not_found", "Result unavailable"),
         BoardTaskTypeConflict: (409, "project_board_task_type_conflict", "Card type changed"),
         AgentNotFound: (404, "agent_not_found", "Agent not found"),
         AgentArchived: (409, "agent_archived", "Agent is archived"),
@@ -3665,9 +3672,16 @@ def create_app(
             return _agent_validation_problem(
                 request, "task_type requires project-board-runs", ["task_type"]
             )
-        if payload.task_type is None:
+        if payload.task_type is None and "task_type" in payload.model_fields_set:
             return _agent_validation_problem(
                 request, "task_type must be a supported type", ["task_type"]
+            )
+        task_type = (
+            BoardTaskType(payload.task_type.value) if payload.task_type else BoardTaskType.TASK
+        )
+        if task_type is BoardTaskType.IDEAS and not scenario_runs_supported:
+            return _agent_validation_problem(
+                request, "ideas task type requires scenario-runs-ideas", ["task_type"]
             )
         card = await boards.create_board_card(
             ws,
@@ -3675,7 +3689,7 @@ def create_app(
             creation_id=payload.creation_id,
             title=payload.title,
             description=payload.description,
-            task_type=BoardTaskType(getattr(payload.task_type, "value", payload.task_type)),
+            task_type=task_type,
         )
         return _json_response(
             request,
@@ -3700,6 +3714,10 @@ def create_app(
         payload = await _parse_board_body(request, ProjectBoardCardPatch)
         if isinstance(payload, JSONResponse):
             return payload
+        if payload.task_type.value == BoardTaskType.IDEAS.value and not scenario_runs_supported:
+            return _agent_validation_problem(
+                request, "ideas task type requires scenario-runs-ideas", ["task_type"]
+            )
         card = await boards.update_board_card_task_type(
             ws,
             project,
@@ -3722,6 +3740,12 @@ def create_app(
                         "task_type": item.task_type.value,
                         "created_at": item.created_at,
                         "available": item.available,
+                        **(
+                            {"scenario_status": item.scenario_status}
+                            if item.scenario_status is not None
+                            else {}
+                        ),
+                        **({"result_id": item.result_id} if item.result_id is not None else {}),
                     }
                     for item in history
                 ]
@@ -3739,6 +3763,16 @@ def create_app(
         if isinstance(payload, JSONResponse):
             return payload
         body = payload.root
+        if (
+            body.task_type.value == BoardTaskType.IDEAS.value
+            or body.max_proposals is not None
+            or body.input_result_id is not None
+        ) and not scenario_runs_supported:
+            return _agent_validation_problem(
+                request,
+                "scenario launch fields require scenario-runs-ideas",
+                ["task_type", "input_result_id"],
+            )
         if isinstance(body, ProjectBoardCardRunCreate1):
             role_ids = tuple(item.root for item in (body.session_role_ids or ()))
             if role_ids and (role_api is None or not role_api.ready):
@@ -3785,6 +3819,8 @@ def create_app(
                 BoardTaskType(body.task_type.value),
                 card.description or "",
                 members,
+                body.max_proposals,
+                body.input_result_id,
             )
             admission = await boards.create_board_run(
                 ws, project, request.path_params["card_id"], launch
@@ -3792,7 +3828,11 @@ def create_app(
         except ValueError as exc:
             return _agent_validation_problem(request, str(exc), ["agent_participants"])
         if not admission.replayed and admission.turn is not None:
-            await runner.activate_board_run(admission.turn)
+            await runner.activate_board_run(
+                admission.turn,
+                max_proposals=launch.max_proposals,
+                attachment=admission.input_result_document,
+            )
         return _json_response(
             request,
             {
@@ -3803,6 +3843,20 @@ def create_app(
             },
             status=201,
             headers={"Location": f"/v1/sessions/{admission.session_id}"},
+        )
+
+    async def list_board_results(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        assert isinstance(boards, SqliteSessionStore)
+        return _json_response(request, {"items": await boards.list_board_results(ws, project)})
+
+    async def get_board_result(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        assert isinstance(boards, SqliteSessionStore)
+        return _json_response(
+            request, await boards.get_board_result(ws, project, request.path_params["result_id"])
         )
 
     async def take_board_card(
@@ -5876,6 +5930,19 @@ def create_app(
                     Route(card + "/finish", _board_route(finish_board_card), methods=["POST"]),
                 ]
             )
+            if scenario_runs_supported:
+                routes.extend(
+                    [
+                        Route(
+                            board + "/results", _board_route(list_board_results), methods=["GET"]
+                        ),
+                        Route(
+                            board + "/results/{result_id}",
+                            _board_route(get_board_result),
+                            methods=["GET"],
+                        ),
+                    ]
+                )
             if board_runs_supported:
                 routes.extend(
                     [

@@ -128,7 +128,7 @@
         },
         "task_type": {
           "type": "string",
-          "enum": ["task", "bug", "feature", "improvement"]
+        "enum": ["task", "bug", "feature", "improvement", "ideas"]
         },
         "description": {
           "type": [

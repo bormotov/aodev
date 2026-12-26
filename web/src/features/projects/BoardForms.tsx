@@ -6,10 +6,12 @@ import { text as ui } from "../../strings";
 export function CreateCardForm({
   pending,
   taskTypes = false,
+  ideasEnabled = false,
   cancel,
   save,
 }: {
   pending: boolean;
+  ideasEnabled?: boolean;
   taskTypes?: boolean;
   cancel: () => void;
   save: (body: components["schemas"]["ProjectBoardCardCreate"]) => void;
@@ -85,13 +87,17 @@ export function CreateCardForm({
             }
             disabled={pending}
           >
-            {(["task", "bug", "feature", "improvement"] as const).map(
-              (type) => (
-                <option key={type} value={type}>
-                  {ui.boardTaskType(type)}
-                </option>
-              ),
-            )}
+            {[
+              "task",
+              "bug",
+              "feature",
+              "improvement",
+              ...(ideasEnabled ? ["ideas"] : []),
+            ].map((type) => (
+              <option key={type} value={type}>
+                {ui.boardTaskType(type)}
+              </option>
+            ))}
           </select>
         </label>
       )}

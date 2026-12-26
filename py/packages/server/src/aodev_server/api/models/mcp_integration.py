@@ -80,6 +80,12 @@ class McpIntegration(BaseModel):
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     name: str = Field(..., max_length=256, min_length=1)
     idle_timeout_seconds: int = Field(..., ge=1, le=86400)
+    call_timeout_seconds: int = Field(
+        ...,
+        description=("Effective tool execution deadline in seconds, independent of idle cleanup."),
+        ge=1,
+        le=86400,
+    )
     skill_id: str | None = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     skill_body: str | None = Field(
         ...,

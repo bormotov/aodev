@@ -19,7 +19,9 @@
         "session_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
         "task_type": {"$ref": "https://aodev.dev/schemas/project_board_task_type.json"},
         "created_at": {"type": "string", "format": "date-time"},
-        "available": {"type": "boolean"}
+        "available": {"type": "boolean"},
+        "scenario_status": {"type": "string", "enum": ["running", "completed", "failed", "cancelled"]},
+        "result_id": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,128}$"}
       },
       "required": ["launch_id", "session_id", "task_type", "created_at", "available"],
       "additionalProperties": false

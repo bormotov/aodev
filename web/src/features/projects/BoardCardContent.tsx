@@ -20,16 +20,19 @@ export function BoardCardContent({
   pending,
   move,
   runEnabled = false,
+  ideasEnabled = false,
   runs = [],
   onTypeChange,
   onRun,
   sessionHref,
   runForm,
+  renderResult,
 }: {
   href: string;
   card: Card;
   board: Board;
   pending: boolean;
+  ideasEnabled?: boolean;
   move: (cardId: string, action: CardAction) => void;
   runEnabled?: boolean;
   runs?: History;
@@ -39,8 +42,12 @@ export function BoardCardContent({
   onRun?: () => void;
   sessionHref?: (id: string) => string;
   runForm?: ReactNode;
+  renderResult?: (id: string) => ReactNode;
 }) {
   const taskType: TaskType = card.task_type ?? "task";
+  const knownType =
+    ["task", "bug", "feature", "improvement"].includes(taskType) ||
+    (ideasEnabled && taskType === "ideas");
   const actions = board.transitions.filter(
     ({ source_column_id, action }) =>
       source_column_id === card.column_id &&
@@ -65,13 +72,22 @@ export function BoardCardContent({
             disabled={pending}
             onChange={(event) => onTypeChange?.(event.target.value as TaskType)}
           >
-            {(["task", "bug", "feature", "improvement"] as const).map(
-              (type) => (
-                <option key={type} value={type}>
-                  {ui.boardTaskType(type)}
-                </option>
-              ),
+            {!knownType && (
+              <option value={taskType} disabled>
+                {ui.boardTaskType(taskType)}
+              </option>
             )}
+            {[
+              "task",
+              "bug",
+              "feature",
+              "improvement",
+              ...(ideasEnabled ? ["ideas"] : []),
+            ].map((type) => (
+              <option key={type} value={type}>
+                {ui.boardTaskType(type)}
+              </option>
+            ))}
           </select>
         </label>
       )}
@@ -91,7 +107,7 @@ export function BoardCardContent({
           <Button
             size="sm"
             variant="primary"
-            disabled={pending || !card.description?.trim()}
+            disabled={pending || !knownType || !card.description?.trim()}
             onClick={onRun}
           >
             {ui.boardRun}
@@ -114,6 +130,10 @@ export function BoardCardContent({
                     {ui.boardTaskType(run.task_type)} · {ui.boardRunUnavailable}
                   </span>
                 )}
+                {run.scenario_status && (
+                  <> · {ui.boardTaskType(run.scenario_status)}</>
+                )}
+                {run.result_id && renderResult?.(run.result_id)}
               </li>
             ))}
           </ul>

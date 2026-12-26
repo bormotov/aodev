@@ -24,7 +24,7 @@ Each ordinary user message SHALL address a nonempty set of agent membership IDs.
 - **THEN** only B answers and B becomes the default
 
 ### Requirement: Serial answers
-A group chat with multiple agent participants SHALL remain busy while processing one message, admitting each selected participant once in creation order unless stopped or interrupted. An individual turn failure or Stop current SHALL allow the next participant to start. Agent output MUST NOT schedule answers.
+A group chat with multiple agent participants SHALL remain busy while processing one message, admitting each selected participant once in creation order unless stopped or interrupted. An individual turn failure or Stop current SHALL allow the next participant to start. Ideas SHALL run serial turns by phase with distinct IDs per participation. Busy and deferred delivery rules SHALL span phase transitions. Agent output MUST NOT schedule answers.
 
 #### Scenario: Skip and continue
 - **WHEN** D, C and A are selected from A through D, A fails and the user cancels C
@@ -33,6 +33,14 @@ A group chat with multiple agent participants SHALL remain busy while processing
 #### Scenario: Competing submission
 - **WHEN** a second user message arrives while group answers remain
 - **THEN** it is rejected with 409 answers_pending without modifying the transcript or queue
+
+#### Scenario: Phase handoff
+- **WHEN** a participant finishes proposing and later scores other options
+- **THEN** both turns reference the same input and competing user submissions between phases return 409 answers_pending
+
+#### Scenario: Ordinary follow-up
+- **WHEN** the user sends a new message after the scenario ends
+- **THEN** ordinary selection applies once per selected membership without another scoring phase
 
 ### Requirement: Wait and stop
 An approval or structured input wait SHALL hold the current place until resolved or terminated. Stop all SHALL close its pending approvals, cancel the current execution, retain its partial visible answer marked cancelled and mark all waiting turns for that message cancelled without starting them.

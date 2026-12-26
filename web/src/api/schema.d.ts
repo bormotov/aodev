@@ -1356,9 +1356,60 @@ export interface paths {
         put?: never;
         /**
          * Start a session from a board card
-         * @description Requires project-board-runs and an authorized human viewer. The card description is submitted unchanged as the first user message. Replays with the same launch_id and input return the original result without side effects; reuse with different input returns project_board_run_conflict. Stale task_type returns project_board_task_type_conflict. One participant creates a regular chat; two to four create a group chat.
+         * @description Requires project-board-runs and an authorized human viewer. The card description is submitted unchanged as the first user message. Replays with the same launch_id and input return the original result without side effects; reuse with different input returns project_board_run_conflict. Stale task_type returns project_board_task_type_conflict. One participant creates a regular chat; two to four create a group chat. Ideas requires two to four memberships. max_proposals is Ideas-only, 1–10, default 3; input_result_id attaches a completed project result to any run. scenario-runs-ideas is advertised only with project-board-runs.
          */
         post: operations["createProjectBoardCardRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List completed scenario results for a project
+         * @description Requires scenario-runs-ideas, an enabled board, and project access. Only completed immutable documents are listed.
+         */
+        get: operations["listProjectBoardResults"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/results/{result_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                result_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read a completed scenario result
+         * @description Requires scenario-runs-ideas and project access. Missing, incomplete, foreign and inaccessible results have the same response.
+         */
+        get: operations["getProjectBoardResult"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2490,6 +2541,11 @@ export interface components {
             name: string;
             /** @default 900 */
             idle_timeout_seconds: number;
+            /**
+             * @description Tool execution deadline in seconds for either transport. Omission uses 330.
+             * @default 330
+             */
+            call_timeout_seconds: number;
             skill_id?: string | null;
             /** @description Omit to preserve, null or blank detaches. Mutually exclusive with skill_id. */
             skill_body?: string | null;
@@ -2500,6 +2556,8 @@ export interface components {
             name?: string;
             /** @default 900 */
             idle_timeout_seconds: number;
+            /** @description Tool execution deadline in seconds for either transport. Omission preserves the current value. */
+            call_timeout_seconds?: number;
             skill_id?: string | null;
             /** @description Omit to preserve, null or blank detaches. Mutually exclusive with skill_id. */
             skill_body?: string | null;
@@ -2510,6 +2568,11 @@ export interface components {
             name: string;
             /** @default 900 */
             idle_timeout_seconds: number;
+            /**
+             * @description Effective tool execution deadline in seconds, independent of idle cleanup.
+             * @default 330
+             */
+            call_timeout_seconds: number;
             skill_id: string | null;
             /** @description Omit to preserve, null or blank detaches. Mutually exclusive with skill_id. */
             skill_body: string | null;
@@ -4026,7 +4089,7 @@ export interface components {
              * @description Card classification used to resolve launch behavior.
              * @enum {string}
              */
-            task_type?: "task" | "bug" | "feature" | "improvement";
+            task_type?: "task" | "bug" | "feature" | "improvement" | "ideas";
             description: string | null;
             taker: components["schemas"]["Author"] | null;
         };
@@ -4053,7 +4116,7 @@ export interface components {
          * @description Card task type. The default on creation is task.
          * @enum {string}
          */
-        ProjectBoardTaskType: "task" | "bug" | "feature" | "improvement";
+        ProjectBoardTaskType: "task" | "bug" | "feature" | "improvement" | "ideas";
         ProjectBoardCardPatch: {
             task_type: components["schemas"]["ProjectBoardTaskType"];
         };
@@ -4067,12 +4130,65 @@ export interface components {
             session_role_ids?: string[];
             /** @description Ordered group memberships. Repeated agent IDs are allowed. */
             agent_participants?: components["schemas"]["AgentParticipantCreate"][];
+            /** @description Ideas only; maximum proposal texts per participant, default 3. */
+            max_proposals?: number;
+            /** @description Optional completed project result to attach as separate input. */
+            input_result_id?: string;
         } & (unknown | unknown);
         ProjectBoardCardRun: {
             launch_id: string;
             session_id: string;
             task_type: components["schemas"]["ProjectBoardTaskType"];
             turn_id: string;
+            scenario?: components["schemas"]["ScenarioProgress"];
+        };
+        ScenarioProgress: {
+            message_id: string;
+            /** @enum {string} */
+            phase: "proposal" | "grouping" | "scoring" | "publication";
+            completed_steps: number;
+            total_steps: number;
+            failure_count: number;
+            /** @enum {string} */
+            status: "running" | "completed" | "failed" | "cancelled";
+            result_id?: string | null;
+        };
+        ProjectBoardResultSummary: {
+            id: string;
+            card_id: string;
+            launch_id: string;
+            /** Format: date-time */
+            created_at: string;
+            title?: string;
+        };
+        ProjectBoardResultPage: {
+            items: components["schemas"]["ProjectBoardResultSummary"][];
+        };
+        ProjectBoardResult: {
+            id: string;
+            card_id: string;
+            launch_id: string;
+            /** Format: date-time */
+            created_at: string;
+            title?: string;
+            options: {
+                id: string;
+                rank: number | null;
+                text: string;
+                originals: string[];
+                authors: {
+                    membership_id: string;
+                    agent_id: string;
+                    name: string;
+                }[];
+                vote_count: number;
+                mean: number | null;
+                minimum: number | null;
+                maximum: number | null;
+                objections: string[];
+            }[];
+            failures: string[];
+            unscored_option_ids: string[];
         };
         ProjectBoardCardRunHistory: {
             items: {
@@ -4082,6 +4198,9 @@ export interface components {
                 /** Format: date-time */
                 created_at: string;
                 available: boolean;
+                /** @enum {string} */
+                scenario_status?: "running" | "completed" | "failed" | "cancelled";
+                result_id?: string | null;
             }[];
         };
         Project: {
@@ -4324,6 +4443,7 @@ export interface components {
             branch_boundary?: components["schemas"]["SessionBranchBoundary"];
             lineage?: components["schemas"]["SessionLineage"];
             assignment?: components["schemas"]["DelegatedAssignment"];
+            scenario?: components["schemas"]["ScenarioProgress"];
         };
         DelegatedAssignment: {
             id: string;
@@ -4812,7 +4932,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "project-board-runs" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "project-board-runs" | "scenario-runs-ideas" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & unknown;
@@ -9244,6 +9364,77 @@ export interface operations {
             };
             /** @description Launch input conflict, stale task type, or session busy */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listProjectBoardResults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Completed project results */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectBoardResultPage"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Project unavailable or board disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getProjectBoardResult: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                result_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Immutable published result document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectBoardResult"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Result missing, incomplete, inaccessible or owned by another project (project_board_result_not_found) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

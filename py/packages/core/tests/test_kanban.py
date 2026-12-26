@@ -94,6 +94,42 @@ def test_board_run_launch_rejects_membership_counts_outside_bounds(count: int) -
         BoardRunLaunch("launch", BoardTaskType.TASK, "Do work", members)
 
 
+def test_ideas_run_requires_two_to_four_memberships() -> None:
+    for count in (1, 5):
+        members = tuple(
+            SessionAgentMemberConfig("same-agent", f"Member {index}") for index in range(count)
+        )
+        with pytest.raises(ValueError, match="Ideas launch"):
+            BoardRunLaunch("launch", BoardTaskType.IDEAS, "Compare ideas", members)
+
+    repeated_agent_memberships = (
+        SessionAgentMemberConfig("same-agent", "First"),
+        SessionAgentMemberConfig("same-agent", "Second"),
+    )
+    launch = BoardRunLaunch(
+        "launch", BoardTaskType.IDEAS, "Compare ideas", repeated_agent_memberships
+    )
+    assert len(launch.participants) == 2
+    assert launch.max_proposals == 3
+    assert (
+        BoardRunLaunch(
+            "bounded", BoardTaskType.IDEAS, "Compare ideas", repeated_agent_memberships, 10
+        ).max_proposals
+        == 10
+    )
+    for invalid_limit in (0, 11, True):
+        with pytest.raises(ValueError, match="proposal limit"):
+            BoardRunLaunch(
+                "invalid",
+                BoardTaskType.IDEAS,
+                "Compare ideas",
+                repeated_agent_memberships,
+                invalid_limit,
+            )
+    with pytest.raises(ValueError, match="only valid for Ideas"):
+        BoardRunLaunch("ordinary", BoardTaskType.TASK, "Do work", repeated_agent_memberships, 3)
+
+
 def test_board_run_launch_rejects_blank_description_and_history_is_typed() -> None:
     member = SessionAgentMemberConfig("agent", "Member")
     with pytest.raises(ValueError, match="description"):

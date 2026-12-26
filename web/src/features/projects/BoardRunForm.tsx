@@ -5,6 +5,8 @@ import type { components } from "../../api/schema";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
 
+import { useBoardResults } from "./useProjectBoard";
+
 type Api = ReturnType<typeof createApi>;
 type Session = components["schemas"]["Session"];
 type Member = {
@@ -34,6 +36,7 @@ export function BoardRunForm({
   description,
   taskType,
   pending,
+  resultScope,
   onCancel,
   onRun,
 }: {
@@ -42,6 +45,7 @@ export function BoardRunForm({
   description: string | null;
   taskType: components["schemas"]["ProjectBoardTaskType"];
   pending: boolean;
+  resultScope?: { workspaceId: string; projectId: string };
   onCancel: () => void;
   onRun: (body: components["schemas"]["ProjectBoardCardRunCreate"]) => void;
 }) {
@@ -81,13 +85,34 @@ export function BoardRunForm({
         : [],
     ),
   );
+  const ideas = taskType === "ideas";
+  const [limit, setLimit] = useState("3");
+  const [inputResultId, setInputResultId] = useState("");
+  const results = useBoardResults(
+    api,
+    resultScope?.workspaceId ?? "",
+    resultScope?.projectId ?? "",
+    !!resultScope,
+  );
+  const limitNumber = Number(limit);
+  const inputAvailable =
+    !inputResultId ||
+    Boolean(results.data?.items.some((item) => item.id === inputResultId));
   const attempt = useRef<{ key: string; id: string } | null>(null);
   const valid =
-    members.length >= 1 &&
+    members.length >= (ideas ? 2 : 1) &&
+    (!ideas ||
+      (Number.isInteger(limitNumber) &&
+        limitNumber >= 1 &&
+        limitNumber <= 10)) &&
+    inputAvailable &&
     members.length <= 4 &&
     members.every((member) => {
       const agent = active.find((item) => item.id === member.agent_id);
-      return agent && validName(member.display_name ?? agent.name);
+      return (
+        agent &&
+        (members.length === 1 || validName(member.display_name ?? agent.name))
+      );
     }) &&
     new Set(
       members.map((member) => {
@@ -100,7 +125,12 @@ export function BoardRunForm({
     ).size === members.length;
   const launch = () => {
     if (!valid || pending || !description?.trim()) return;
-    const key = JSON.stringify([taskType, members]);
+    const key = JSON.stringify([
+      taskType,
+      members,
+      ideas ? limitNumber : null,
+      inputResultId,
+    ]);
     if (attempt.current?.key !== key) {
       attempt.current = {
         key,
@@ -110,11 +140,15 @@ export function BoardRunForm({
       };
     }
     const id = attempt.current.id;
+    const attachment =
+      resultScope && inputResultId ? { input_result_id: inputResultId } : {};
+
     onRun(
       members.length === 1
         ? {
             launch_id: id,
             task_type: taskType,
+            ...attachment,
             agent_id: members[0].agent_id,
             ...(members[0].session_role_ids?.length
               ? { session_role_ids: members[0].session_role_ids }
@@ -123,6 +157,8 @@ export function BoardRunForm({
         : {
             launch_id: id,
             task_type: taskType,
+            ...attachment,
+            ...(ideas ? { max_proposals: limitNumber } : {}),
             agent_participants: members.map((member) => ({
               agent_id: member.agent_id,
               display_name:
@@ -208,6 +244,44 @@ export function BoardRunForm({
               </Button>
             </div>
           ))}
+          {ideas && (
+            <label>
+              {ui.ideasProposalLimit}
+              <input
+                type="number"
+                min={1}
+                max={10}
+                step={1}
+                value={limit}
+                disabled={pending}
+                onChange={(event) => setLimit(event.target.value)}
+              />
+            </label>
+          )}
+          {resultScope && (
+            <label>
+              {ui.ideasAttachment}
+              <select
+                value={inputResultId}
+                disabled={pending}
+                onChange={(event) => setInputResultId(event.target.value)}
+              >
+                <option value="">{ui.ideasNoAttachment}</option>
+                {!inputAvailable && (
+                  <option value={inputResultId}>
+                    {ui.ideasResultUnavailable}
+                  </option>
+                )}
+                {results.data?.items.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.title ?? item.launch_id} ·{" "}
+                    {new Date(item.created_at).toLocaleString()}
+                  </option>
+                ))}
+              </select>
+              {results.isError && <output>{ui.ideasResultUnavailable}</output>}
+            </label>
+          )}
           <div className="form-actions">
             <Button
               size="sm"

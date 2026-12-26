@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from pathlib import Path
 
 import pytest
-from aodev_core.domain import Agent, AgentConfig, Project, SkillContext
+from aodev_core.domain import Agent, AgentConfig, Done, Project, SkillContext, TextDelta
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from starlette.testclient import TestClient
 from test_api import FakeBackend, _build_app, _settings
@@ -475,3 +477,316 @@ def test_board_run_routes_are_capability_gated_and_start_regular_and_group_chats
             checked(client.get(f"{card_path}/runs"), 404, "problem")["code"]
             == "project_board_unavailable"
         )
+
+
+@pytest.mark.parametrize(
+    "outcome", ["completed", "degraded", "empty", "stopped", "deferred", "coauthors", "timeout"]
+)
+def test_ideas_phases_publish_and_release_session(
+    tmp_path: Path, outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("aodev_server.runtime.ideas.IDEAS_RESPONSE_TIMEOUT_SECONDS", 0.2)
+
+    class IdeasBackend(FakeBackend):
+        def __init__(self):
+            super().__init__()
+            self.requests = []
+            self.unblock = None
+
+        async def stream(self, request):
+            self.requests.append(request)
+            if request.conversation_id is not None:
+                yield TextDelta("ordinary answer")
+                yield Done()
+                return
+            instruction = request.messages[0].text
+            data = json.loads(request.messages[1].text)
+            if "proposal strings" in instruction:
+                if len(self.requests) == 1 and outcome in {"stopped", "deferred"}:
+                    self.unblock = asyncio.Event()
+                    await self.unblock.wait()
+                if outcome == "timeout" and len(self.requests) == 2:
+                    await asyncio.Event().wait()
+                answer = ["@First: use a cache"] if len(self.requests) == 1 else ["add a queue"]
+                if outcome == "empty" or (outcome == "degraded" and len(self.requests) == 2):
+                    answer = []
+                assert data == {"brief": "Improve the service"}
+            elif "Group equivalent" in instruction:
+                assert set(data) == {"proposals"}
+                assert "First" not in json.dumps(data)
+                answer = [[proposal["id"]] for proposal in data["proposals"]]
+                if outcome == "degraded":
+                    answer = [["unknown"]]
+                if outcome == "coauthors":
+                    answer = [[proposal["id"] for proposal in data["proposals"]]]
+            else:
+                assert len(data["options"]) == 1
+                expected = (
+                    "add a queue"
+                    if len(self.requests) == 4 and outcome not in {"degraded", "timeout"}
+                    else "use a cache"
+                )
+                assert data["options"][0]["variants"] == [expected]
+                answer = [{"option_id": data["options"][0]["id"], "score": 4}]
+            yield TextDelta(json.dumps(answer))
+            yield Done()
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    backend = IdeasBackend()
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    app = _build_app(workspace_root=workspace, store=store, backends={"stub": backend})
+    with TestClient(app) as client:
+        info = checked(client.get("/v1/info"), 200, "info")
+        assert "scenario-runs-ideas" in info["capabilities"]
+        collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
+        project = checked(client.post(collection, json={"name": "Ideas"}), 201, "project")
+        detail = f"{collection}/{project['id']}"
+        checked(client.patch(detail, json={"board_enabled": True}, headers=MERGE), 200, "project")
+        agent = checked(
+            client.post("/v2/agents", json={"name": "Writer", "backend_id": "stub"}), 201, "agent"
+        )
+        board = f"{detail}/board"
+        card = checked(
+            client.post(
+                f"{board}/cards",
+                json={
+                    "creation_id": "ideas-card",
+                    "title": "Improve",
+                    "task_type": "ideas",
+                    "description": "Improve the service",
+                },
+            ),
+            201,
+            "project_board_card",
+        )
+        run = checked(
+            client.post(
+                f"{board}/cards/{card['id']}/runs",
+                json={
+                    "launch_id": "ideas-launch",
+                    "task_type": "ideas",
+                    "agent_participants": [
+                        {"agent_id": agent["id"], "display_name": "First"},
+                        {"agent_id": agent["id"], "display_name": "Second"},
+                    ],
+                },
+            ),
+            201,
+            "project_board_card_run",
+        )
+        session = f"/v1/sessions/{run['session_id']}"
+        if outcome in {"stopped", "deferred"}:
+            deadline = time.monotonic() + 3
+            while backend.unblock is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert backend.unblock is not None
+            busy = client.post(f"{session}/turns", json={"text": "Busy"})
+            assert busy.status_code == 409 and busy.json()["code"] == "answers_pending"
+            if outcome == "stopped":
+                active = checked(client.get(session), 200, "session")["scenario"]
+                stop_path = f"{session}/messages/{active['message_id']}/cancel"
+                assert (
+                    checked(client.post(stop_path), 200, "session")["scenario"]["status"]
+                    == "cancelled"
+                )
+                assert (
+                    checked(client.post(stop_path), 200, "session")["scenario"]["status"]
+                    == "cancelled"
+                )
+            else:
+                from aodev_core.authors import runtime_author
+
+                assert client.portal is not None
+                assert client.portal.call(
+                    app.state.runner.deliver_system_input,
+                    run["session_id"],
+                    "deferred-input",
+                    "Scheduled follow up",
+                    runtime_author("test"),
+                )
+                assert len(client.get(f"{session}/messages").json()["items"]) == 1
+                client.portal.call(backend.unblock.set)
+        deadline = time.monotonic() + 3
+        while True:
+            scenario = checked(client.get(session), 200, "session")["scenario"]
+            if scenario["status"] != "running" or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        if outcome in {"empty", "stopped"}:
+            assert scenario["status"] == ("failed" if outcome == "empty" else "cancelled")
+            assert not scenario.get("result_id")
+            assert checked(client.get(f"{board}/results"), 200, "project_board_result_page") == {
+                "items": []
+            }
+            assert client.post(f"{session}/turns", json={"text": "Follow up"}).status_code == 202
+            return
+        assert scenario["status"] == "completed", scenario
+        result = checked(
+            client.get(f"{board}/results/{scenario['result_id']}"), 200, "project_board_result"
+        )
+        if outcome == "degraded":
+            assert len(result["failures"]) == 2
+            assert [item["rank"] for item in result["options"]] == [1]
+            expected_calls = 4
+        elif outcome == "timeout":
+            assert len(result["failures"]) == 1
+            assert [item["rank"] for item in result["options"]] == [1]
+            expected_calls = 4
+        elif outcome == "coauthors":
+            assert [item["rank"] for item in result["options"]] == [None]
+            assert len(result["options"][0]["authors"]) == 2
+            assert result["unscored_option_ids"] == [result["options"][0]["id"]]
+            expected_calls = 3
+        else:
+            assert not result["failures"]
+            assert [item["rank"] for item in result["options"]] == [1, 1]
+            expected_calls = 5
+        assert len(backend.requests) >= expected_calls
+        assert all(
+            request.conversation_id is None and not request.tools
+            for request in backend.requests[:expected_calls]
+        )
+        if outcome == "deferred":
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if "Scheduled follow up" in client.get(f"{session}/messages").text:
+                    break
+                time.sleep(0.01)
+            else:
+                pytest.fail("Deferred input did not reach the transcript")
+            return
+        messages = client.get(f"{session}/messages").json()["items"]
+        assert len(messages) == 1
+        assert "Improve the service" in json.dumps(messages)
+        inputs = asyncio.run(store.get(run["session_id"])).turn_inputs
+        assert len({turn_id for turn_id, _ in inputs}) == expected_calls
+        assert {message_id for _, message_id in inputs} == {scenario["message_id"]}
+        assert not any(app.state.runner.has_event_stream(turn_id) for turn_id, _ in inputs)
+        response = client.post(f"{session}/turns", json={"text": "Follow up"})
+        assert response.status_code == 202, response.text
+        if outcome != "completed":
+            return
+        stopped = checked(
+            client.post(f"{session}/messages/{scenario['message_id']}/cancel"), 200, "session"
+        )
+        assert stopped["scenario"] == scenario
+        follow_up = checked(client.get(f"{session}/turns/{response.json()['id']}"), 200, "turn")
+        assert follow_up["status"] in {"finished", "running"}
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if not checked(client.get(session), 200, "session").get("active_turn_id"):
+                break
+            time.sleep(0.01)
+        assert client.delete(session).status_code == 204
+        assert (
+            checked(
+                client.get(f"{board}/results/{scenario['result_id']}"), 200, "project_board_result"
+            )
+            == result
+        )
+        run_history = checked(
+            client.get(f"{board}/cards/{card['id']}/runs"), 200, "project_board_card_run_history"
+        )
+        assert run_history["items"][0]["available"] is False
+        assert run_history["items"][0]["result_id"] == result["id"]
+        task = checked(
+            client.post(
+                f"{board}/cards",
+                json={
+                    "creation_id": "reuse-card",
+                    "title": "Reuse",
+                    "description": "Use previous ideas",
+                },
+            ),
+            201,
+            "project_board_card",
+        )
+        reused = checked(
+            client.post(
+                f"{board}/cards/{task['id']}/runs",
+                json={
+                    "launch_id": "reuse",
+                    "task_type": "task",
+                    "agent_id": agent["id"],
+                    "input_result_id": result["id"],
+                },
+            ),
+            201,
+            "project_board_card_run",
+        )
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if any(
+                request.conversation_id == reused["session_id"]
+                and "Attached project result" in request.messages[-1].text
+                and result["id"] in request.messages[-1].text
+                for request in backend.requests
+            ):
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("Stored result did not reach the ordinary run")
+        assert result["id"] not in client.get(f"/v1/sessions/{reused['session_id']}/messages").text
+
+
+def test_restarted_ideas_run_is_interrupted_without_redispatch(tmp_path: Path) -> None:
+    from aodev_core.domain import SessionAgentMemberConfig
+    from aodev_core.kanban import BoardRunLaunch, BoardTaskType
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    with TestClient(
+        _build_app(workspace_root=workspace, store=store, backends={"stub": FakeBackend()})
+    ) as client:
+        info = checked(client.get("/v1/info"), 200, "info")
+        workspace_id = info["active_workspace_id"]
+        collection = f"/v1/workspaces/{workspace_id}/projects"
+        project = checked(client.post(collection, json={"name": "Interrupted"}), 201, "project")
+        path = f"{collection}/{project['id']}"
+        checked(client.patch(path, json={"board_enabled": True}, headers=MERGE), 200, "project")
+        agent = checked(
+            client.post("/v2/agents", json={"name": "Reviewer", "backend_id": "stub"}),
+            201,
+            "agent",
+        )
+        card = checked(
+            client.post(
+                f"{path}/board/cards",
+                json={
+                    "creation_id": "interrupted-card",
+                    "title": "Ideas",
+                    "task_type": "ideas",
+                    "description": "Brainstorm",
+                },
+            ),
+            201,
+            "project_board_card",
+        )
+        assert client.portal is not None
+        admission = client.portal.call(
+            store.create_board_run,
+            workspace_id,
+            project["id"],
+            card["id"],
+            BoardRunLaunch(
+                "interrupted-launch",
+                BoardTaskType.IDEAS,
+                "Brainstorm",
+                tuple(SessionAgentMemberConfig(agent["id"], name) for name in ("First", "Second")),
+            ),
+        )
+        session = f"/v1/sessions/{admission.session_id}"
+        assert checked(client.get(session), 200, "session")["scenario"]["status"] == "running"
+    backend = FakeBackend()
+    with TestClient(
+        _build_app(workspace_root=workspace, store=store, backends={"stub": backend})
+    ) as client:
+        reopened = checked(client.get(session), 200, "session")
+        assert reopened["scenario"]["status"] == "failed"
+        assert not reopened["scenario"].get("result_id")
+        assert not reopened.get("active_turn_id")
+        assert not reopened.get("pending_turns")
+        assert backend.calls == 0
+        assert client.post(f"{session}/turns", json={"text": "Follow up"}).status_code == 202

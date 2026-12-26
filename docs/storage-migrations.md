@@ -317,3 +317,36 @@ through its cards and run history. Disabled boards and their records are
 preserved. To roll back from version 44, stop the server and restore the
 verified `<session-db>.bak-43` with matching version 43 code; this discards
 board type changes and launches written after the backup.
+
+## Session database version 45
+
+Version 45 rebuilds the board card and run tables to admit the `ideas` task
+type while preserving every existing card, run, creation type, history digest,
+index and foreign key. Existing runs keep a null scenario limit and no
+scenario status. It adds normalized proposal-limit and project-result input
+snapshot fields, durable Ideas phase and progress fields, a private phase
+response table, and immutable project result documents. Session IDs on result
+documents are attribution only and have no foreign key, so source chat deletion
+does not remove a published result. Project deletion cascades through run
+inputs, private work and results; disabling a board preserves all of them.
+Terminal cleanup removes private phase responses, while result documents remain.
+
+To roll back from version 45, stop the server and restore the verified
+`<session-db>.bak-44` with matching version 44 code. Restoring discards Ideas
+runs, attached result snapshots and published documents created after that
+backup. Reconcile those later writes before reverting.
+
+
+## Session database version 46
+
+Version 46 adds `mcp_integrations.call_timeout_seconds`, a required integer from
+1 through 86400. Existing connections receive 330 seconds. Their revision,
+idle interval, credentials, cached tools and attached Skill are preserved.
+The migration uses the ordered session database upgrade and its verified
+backup of the original version.
+
+To roll back, stop the server and restore the verified `<database>.bak-45`
+alongside the matching version-45 code, or use the corresponding original
+version backup and code if the upgrade began earlier. Keep the credential
+key for that database. Settings edits after the backup, including execution
+timeout overrides, are absent from the restored database.

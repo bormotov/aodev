@@ -16,7 +16,12 @@ import httpx
 from aodev_core.error_reporting import report_server_error
 from aodev_core.protocols import IdGenerator
 from aodev_core.runtime import SystemClock
-from aodev_store.mcp import McpRecord, McpRecordNotFound, McpRevisionConflict
+from aodev_store.mcp import (
+    DEFAULT_CALL_TIMEOUT_SECONDS,
+    McpRecord,
+    McpRecordNotFound,
+    McpRevisionConflict,
+)
 from aodev_store.sqlite import SqliteSessionStore
 
 from aodev_server.integrations import CredentialUnavailable, IntegrationCredentials
@@ -181,6 +186,12 @@ class McpIntegrationService:
             raise Invalid("name")
         if type(idle) is not int or not 1 <= idle <= 86400:
             raise Invalid("idle_timeout_seconds")
+        call_timeout = changes.get(
+            "call_timeout_seconds",
+            current.call_timeout_seconds if current else DEFAULT_CALL_TIMEOUT_SECONDS,
+        )
+        if type(call_timeout) is not int or not 1 <= call_timeout <= 86400:
+            raise Invalid("call_timeout_seconds")
         if "skill_body" in changes and "skill_id" in changes:
             raise Invalid("skill_body")
         if "transport" in changes:
@@ -228,7 +239,13 @@ class McpIntegrationService:
                 )
         if current is None:
             return McpRecord(
-                identifier, name.strip(), transport, idle, changes.get("skill_id"), encrypted
+                identifier,
+                name.strip(),
+                transport,
+                idle_timeout_seconds=idle,
+                skill_id=changes.get("skill_id"),
+                credentials=encrypted,
+                call_timeout_seconds=call_timeout,
             )
         changed = transport != current.transport or encrypted != current.credentials
         return replace(
@@ -236,6 +253,7 @@ class McpIntegrationService:
             name=name.strip(),
             transport=transport,
             idle_timeout_seconds=idle,
+            call_timeout_seconds=call_timeout,
             skill_id=changes.get("skill_id", current.skill_id),
             credentials=encrypted,
             revision=current.revision + 1,
@@ -317,6 +335,7 @@ class McpIntegrationService:
             "name": record.name,
             "transport": transport,
             "idle_timeout_seconds": record.idle_timeout_seconds,
+            "call_timeout_seconds": record.call_timeout_seconds,
             "skill_id": record.skill_id,
             "skill_body": skill.body if skill else None,
             "revision": record.revision,

@@ -19,6 +19,13 @@
       "maximum": 86400,
       "default": 900
     },
+    "call_timeout_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "default": 330,
+      "description": "Effective tool execution deadline in seconds, independent of idle cleanup."
+    },
     "skill_id": {
       "type": [
         "string",
@@ -76,6 +83,7 @@
     "id",
     "name",
     "idle_timeout_seconds",
+    "call_timeout_seconds",
     "skill_id",
     "skill_body",
     "transport",

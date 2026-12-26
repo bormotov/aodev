@@ -15,6 +15,13 @@
       "maximum": 86400,
       "default": 900
     },
+    "call_timeout_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "default": 330,
+      "description": "Tool execution deadline in seconds for either transport. Omission uses 330."
+    },
     "skill_id": {
       "type": [
         "string",

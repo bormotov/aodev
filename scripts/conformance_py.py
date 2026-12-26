@@ -707,6 +707,7 @@ def _serve_authenticated() -> None:
     )
     from aodev_server.integrations import IntegrationCredentials
     from aodev_server.openspec import ConformanceOpenSpecProbe
+    from aodev_server.skill_discovery import build_disk_skill_catalog
     from aodev_store import SqliteMemoryStore, SqliteSessionStore
 
     port = int(sys.argv[2])
@@ -843,8 +844,17 @@ def _serve_authenticated() -> None:
         managed_config_store = ManagedConfigurationStore(
             resolved, read_only=False, auth_enabled=settings.auth_enabled
         )
+    built_in_roots = ()
+    if os.environ.get("AODEV_CONFORMANCE_BUILT_IN_SKILLS") == "1":
+        built_in_roots = (Path(ROOT) / "py/packages/server/src/aodev_server/built_in_skills",)
     app = create_app(
         settings=settings,
+        built_in_skill_roots=built_in_roots,
+        disk_skills_snapshot=(
+            build_disk_skill_catalog(None, built_in_roots=built_in_roots)
+            if built_in_roots
+            else None
+        ),
         mcp_enabled=os.environ.get("AODEV_CONFORMANCE_MCP") == "1",
         backends=backends,
         backend_configs=backend_configs,
@@ -871,7 +881,8 @@ def _serve_authenticated() -> None:
         ids=Uuid4IdGenerator(),
     )
     uvicorn.run(app, host=settings.host, port=port, log_level="warning")
-    temporary_data.cleanup()
+    if temporary_data is not None:
+        temporary_data.cleanup()
 
 
 def main() -> int:

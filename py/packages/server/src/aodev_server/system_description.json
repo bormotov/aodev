@@ -332,6 +332,14 @@
           "description": "",
           "inspection": "Only the allowlisted scoped projection for this resource.",
           "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "scenario",
+          "type": "scenario_progress.json",
+          "required": false,
+          "description": "Current Ideas scenario progress. Present with scenario-runs-ideas.",
+          "inspection": "Only the allowlisted scoped projection for this resource.",
+          "proposal": "Excluded from configuration proposals."
         }
       ],
       "relationships": [
@@ -722,6 +730,7 @@
         "projects",
         "project-kanban-board",
         "project-board-runs",
+        "scenario-runs-ideas",
         "session-panel",
         "openspec",
         "project-skill-catalog",

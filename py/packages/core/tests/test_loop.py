@@ -141,6 +141,27 @@ class ChunkBackend:
             yield chunk
 
 
+async def test_isolated_completion_uses_only_explicit_context() -> None:
+    backend = ChunkBackend(TextDelta("private answer"), Done())
+    loop = build_loop(backend)
+    context = (UserMessage("private-input", (TextPart("private prompt"),)),)
+
+    completion = await loop.complete_isolated(
+        AgentConfig(id="agent-private", name="Private agent"),
+        context,
+        participant_id="membership-private",
+    )
+
+    assert "".join(part.text for part in completion.content if isinstance(part, TextPart)) == (
+        "private answer"
+    )
+    request = backend.requests[0]
+    assert request.messages == context
+    assert request.tools == ()
+    assert request.conversation_id is None
+    assert request.participant_id == "membership-private"
+
+
 class SlowBackend:
     """Emits one delta, then blocks until its stream is closed."""
 
