@@ -318,6 +318,20 @@ async def test_change_events_reach_sessions_and_replay(tmp_path) -> None:
             assert (
                 await store.list_session_feed_events(other_session["id"], "viewer", after=0)
             ) == ()
+            moved = await client.patch(
+                f"/v1/sessions/{session['id']}",
+                json={"project_id": other["id"]},
+                headers={"Content-Type": MERGE},
+            )
+            assert moved.status_code == 200 and moved.json()["project_id"] == other["id"]
+            await client.patch(
+                path, json={"openspec_enabled": False}, headers={"Content-Type": MERGE}
+            )
+            assert (
+                await store.list_session_feed_events(
+                    session["id"], "viewer", after=int(event_id, 16)
+                )
+            ) == ()
             await client.patch(
                 other_path, json={"openspec_enabled": True}, headers={"Content-Type": MERGE}
             )
@@ -326,15 +340,26 @@ async def test_change_events_reach_sessions_and_replay(tmp_path) -> None:
             )
             assert other_events is not None
             assert [event.project_id for event in other_events] == [other["id"]]
+            moved_events = await store.list_session_feed_events(
+                session["id"], "viewer", after=int(event_id, 16)
+            )
+            assert moved_events is not None
+            assert [event.project_id for event in moved_events] == [other["id"]]
 
             async with open_sse(
                 app,
                 f"/v1/sessions/{session['id']}/events",
                 token=token,
-                last_event_id=event_id,
+                last_event_id=format(moved_events[0].sequence, "x"),
             ) as replay:
+                await client.patch(
+                    other_path,
+                    json={"openspec_enabled": False},
+                    headers={"Content-Type": MERGE},
+                )
                 _, replayed = await read_sse_event(replay)
                 assert replayed["type"] == "openspec.updated"
+                assert replayed["project_id"] == other["id"]
 
 
 async def test_observer_records_one_event_per_change(tmp_path) -> None:

@@ -27,6 +27,7 @@ class Capability(Enum):
     catalog_name_sort = "catalog-name-sort"
     skill_installation = "skill-installation"
     projects = "projects"
+    session_project_move = "session-project-move"
     project_kanban_board = "project-kanban-board"
     project_board_runs = "project-board-runs"
     scenario_runs_ideas = "scenario-runs-ideas"

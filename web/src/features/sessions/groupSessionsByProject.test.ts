@@ -68,3 +68,15 @@ it("keeps the projectless section when filtering matches it", () => {
   );
   expect(groups.map((group) => group.key)).toEqual([PROJECTLESS_GROUP_KEY]);
 });
+
+it("keeps an empty No project group last when unfiltered", () => {
+  const groups = groupSessionsByProject(
+    [{ id: "project-chat", project_id: "p1" }],
+    projects,
+  );
+  expect(groups.at(-1)).toMatchObject({
+    key: PROJECTLESS_GROUP_KEY,
+    project: null,
+    items: [],
+  });
+});

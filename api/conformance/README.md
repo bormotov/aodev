@@ -52,8 +52,16 @@ CONFORMANCE_PROJECT_DIRECTORY=repo \
   uv run --package aodev-conformance pytest api/conformance/tests/test_projects.py
 ```
 
-The default `just conformance-py` profile is disk-free. It skips the Projects
-lifecycle checks because it has no active workspace.
+`tests/test_projects.py` branches on `session-project-move`. A server
+advertising only `projects` still runs the project lifecycle checks and verifies
+that `updateSession` rejects both a valid `project_id` and explicit `null`. A
+server advertising `session-project-move` also runs assignment, switching,
+repeat, omission, detach, filtered listing, deletion eligibility, malformed and
+missing destinations, unknown fields, mixed patch rollback, and busy-session
+checks. Run `just conformance-py` for the local Python fixture; inspect the
+pytest summary and confirm the membership test did not skip. For another
+implementation, use the configured server above and check `GET /v1/info` for
+`session-project-move` before expecting the move cases to execute.
 
 ## Contextual Skill catalog fixture
 

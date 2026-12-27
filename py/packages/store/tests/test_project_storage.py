@@ -23,7 +23,9 @@ from aodev_core.errors import (
     ProjectInUse,
     ProjectNameConflict,
     ProjectNotFound,
+    SessionBusy,
 )
+from aodev_core.session_panel import SessionPanel
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from aodev_store import sqlite as sqlite_store
 
@@ -339,6 +341,230 @@ async def test_session_membership_survives_updates(
         saved = await store.get(session.id)
         assert (saved.project_id, saved.agent_id, saved.title) == (project.id, config.id, "Renamed")
         assert saved.messages[0].text == "Continued"
+    await store.aclose()
+
+
+async def test_session_membership_update_is_atomic_and_preserves_history(
+    store: InMemorySessionStore | SqliteSessionStore, tmp_path: Path
+) -> None:
+    first = await store.create_project(Project("first", "workspace", "First"))
+    second = await store.create_project(Project("second", "workspace", "Second"))
+    remote = await store.create_project(Project("remote", "other-workspace", "Remote"))
+    agent = await store.create_agent(Agent("update-agent", "Update agent"))
+    session = await store.create_for_agent(
+        agent.id, workspace_id=first.workspace_id, project_id=first.id
+    )
+    remote_session = await store.create_for_agent(
+        agent.id, workspace_id=remote.workspace_id, project_id=remote.id
+    )
+    with pytest.raises(ProjectNotFound):
+        await store.update_session(
+            remote_session.id,
+            project_id=first.id,
+            update_project=True,
+            workspace_id=first.workspace_id,
+        )
+    assert (await store.get(remote_session.id)).project_id == remote.id
+    message = UserMessage(id="preserved-message", content=(TextPart("Keep this history"),))
+    stored_message = (await store.append(session.id, [message]))[0]
+
+    await store.update_session(
+        session.id,
+        title="Moved atomically",
+        project_id=second.id,
+        update_project=True,
+        workspace_id=first.workspace_id,
+        panel=SessionPanel(open=True, tab="board"),
+    )
+    moved = await store.get(session.id)
+    assert (moved.id, moved.project_id, moved.title, moved.panel) == (
+        session.id,
+        second.id,
+        "Moved atomically",
+        SessionPanel(open=True, tab="board"),
+    )
+    assert moved.messages == (stored_message,)
+
+    await store.update_session(session.id, title="Still in second")
+    omitted = await store.get(session.id)
+    assert (omitted.project_id, omitted.title) == (second.id, "Still in second")
+    with pytest.raises(ProjectNotFound):
+        await store.update_session(
+            session.id,
+            title="Must roll back",
+            project_id=remote.id,
+            update_project=True,
+            workspace_id=first.workspace_id,
+        )
+    unchanged = await store.get(session.id)
+    assert (unchanged.project_id, unchanged.title, unchanged.messages) == (
+        second.id,
+        "Still in second",
+        (stored_message,),
+    )
+
+    await store.update_session(
+        session.id,
+        project_id=None,
+        update_project=True,
+        workspace_id=first.workspace_id,
+    )
+    assert (await store.get(session.id)).project_id is None
+    if isinstance(store, SqliteSessionStore):
+        path = store.db_path
+        await store.aclose()
+        reopened = SqliteSessionStore(path)
+        restored = await reopened.get(session.id)
+        assert (restored.project_id, restored.messages, restored.panel) == (
+            None,
+            (stored_message,),
+            SessionPanel(open=True, tab="board"),
+        )
+        await reopened.aclose()
+
+
+async def test_project_delete_races_with_session_assignment(
+    store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    project = await store.create_project(Project("racing", "workspace", "Racing"))
+    agent = await store.create_agent(Agent("race-agent", "Race agent"))
+    session = await store.create_for_agent(agent.id, workspace_id=project.workspace_id)
+
+    async def move() -> str:
+        try:
+            await store.update_session(
+                session.id,
+                project_id=project.id,
+                update_project=True,
+                workspace_id=project.workspace_id,
+            )
+        except ProjectNotFound:
+            return "destination-deleted"
+        return "moved"
+
+    async def delete() -> str:
+        try:
+            await store.delete_project(project.workspace_id, project.id)
+        except ProjectInUse:
+            return "membership-won"
+        return "deleted"
+
+    move_result, delete_result = await asyncio.gather(move(), delete())
+    assert (move_result, delete_result) in {
+        ("moved", "membership-won"),
+        ("destination-deleted", "deleted"),
+    }
+    if move_result == "moved":
+        assert (await store.get(session.id)).project_id == project.id
+    else:
+        assert (await store.get(session.id)).project_id is None
+    await store.aclose()
+
+
+async def test_membership_change_respects_running_turn(
+    store: InMemorySessionStore | SqliteSessionStore,
+) -> None:
+    first = await store.create_project(Project("busy-first", "workspace", "First"))
+    second = await store.create_project(Project("busy-second", "workspace", "Second"))
+    agent = await store.create_agent(Agent("busy-agent", "Busy agent"))
+    session = await store.create_for_agent(
+        agent.id, workspace_id=first.workspace_id, project_id=first.id
+    )
+    turn = Turn(
+        id="busy-turn",
+        session_id=session.id,
+        input_message_id="busy-input",
+        status="running",
+    )
+    await store.admit_turn(
+        turn,
+        UserMessage(id="busy-input", content=(TextPart("Hold this session"),)),
+        expected_count=0,
+    )
+    with pytest.raises(SessionBusy):
+        await store.update_session(
+            session.id,
+            title="Must not apply",
+            project_id=second.id,
+            update_project=True,
+            workspace_id=first.workspace_id,
+        )
+    unchanged = await store.get(session.id)
+    assert (unchanged.title, unchanged.project_id) == ("", first.id)
+    await store.update_session(
+        session.id,
+        title="Same destination is okay",
+        project_id=first.id,
+        update_project=True,
+        workspace_id=first.workspace_id,
+    )
+    assert (await store.get(session.id)).title == "Same destination is okay"
+    await store.aclose()
+
+
+async def test_moving_branch_preserves_siblings_and_delegation_links(tmp_path: Path) -> None:
+    store = SqliteSessionStore(tmp_path / "branch-membership.db")
+    first = await store.create_project(Project("branch-first", "workspace", "First"))
+    second = await store.create_project(Project("branch-second", "workspace", "Second"))
+    agent = await store.create_agent(Agent("branch-agent", "Branch agent"))
+    parent = await store.create_for_agent(
+        agent.id, workspace_id=first.workspace_id, project_id=first.id
+    )
+    await store.append(
+        parent.id,
+        [UserMessage(id="branch-source-message", content=(TextPart("Source history"),))],
+    )
+
+    async def create_branch(operation_id: str) -> str:
+        boundary = await store.branch_boundary(parent.id)
+        turn = await store.admit_branch(
+            parent.id,
+            Author(kind="human", id="local-human"),
+            {
+                "kind": "text",
+                "operation_id": operation_id,
+                "expected_boundary": boundary,
+                "text": f"Branch {operation_id}",
+            },
+            workspace_id=first.workspace_id,
+            backend_ids=frozenset({agent.backend_id}),
+        )
+        assert await store.finish_turn(turn.id, status="finished")
+        return turn.session_id
+
+    moved_branch_id = await create_branch("move-branch")
+    sibling_id = await create_branch("stay-branch")
+    child = await store.create_for_agent(
+        agent.id, workspace_id=first.workspace_id, project_id=first.id
+    )
+    async with store._connect() as conn:
+        await conn.execute(
+            """INSERT INTO delegated_assignments
+               (id, child_session_id, parent_session_id, executor_id, depth,
+                depth_ceiling, status)
+               VALUES (?, ?, ?, ?, 1, 4, 'active')""",
+            ("assignment", child.id, moved_branch_id, agent.id),
+        )
+        await conn.commit()
+    assignment_before = await store.assignment_for_session(child.id)
+    lineage_before = (await store.get(moved_branch_id)).lineage
+    assert assignment_before is not None
+    assert assignment_before.parent_session_id == moved_branch_id
+
+    await store.update_session(
+        moved_branch_id,
+        project_id=second.id,
+        update_project=True,
+        workspace_id=first.workspace_id,
+    )
+    moved_branch = await store.get(moved_branch_id)
+    sibling = await store.get(sibling_id)
+    child_after = await store.get(child.id)
+    assert moved_branch.project_id == second.id
+    assert moved_branch.lineage == lineage_before
+    assert sibling.project_id == parent.project_id == first.id
+    assert child_after.project_id == first.id
+    assert await store.assignment_for_session(child.id) == assignment_before
     await store.aclose()
 
 

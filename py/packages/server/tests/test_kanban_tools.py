@@ -135,6 +135,55 @@ def test_project_board_agent_tools_do_not_start_runs(tmp_path: Path) -> None:
     assert "project_board_start_run" not in names
 
 
+def test_project_board_tools_follow_session_membership(tmp_path: Path) -> None:
+    class ScopeBackend(FakeBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.offered: list[set[str]] = []
+
+        async def stream(self, request):
+            self.offered.append({tool.name for tool in request.tools} & BOARD_TOOLS)
+            yield TextDelta("Done")
+            yield Done()
+
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    backend = ScopeBackend()
+    with TestClient(
+        _build_app(store=store, backends={"stub": backend}, workspace_root=tmp_path)
+    ) as client:
+        first = new_project(client, "First")
+        second = new_project(client, "Second")
+        created = client.post(
+            "/v1/sessions",
+            json={"backend_id": "stub", "project_id": first.rsplit("/", 1)[-1]},
+        )
+        assert created.status_code == 201, created.text
+        session_id = created.json()["id"]
+
+        def run_turn() -> None:
+            started = client.post(f"/v1/sessions/{session_id}/turns", json={"text": "Check"})
+            assert started.status_code == 202, started.text
+            events = client.get(f"/v1/sessions/{session_id}/turns/{started.json()['id']}/events")
+            assert "event: turn.finished" in events.text
+
+        run_turn()
+        assert backend.offered[-1] == BOARD_TOOLS
+        moved = client.patch(
+            f"/v1/sessions/{session_id}",
+            headers=MERGE,
+            json={"project_id": second.rsplit("/", 1)[-1]},
+        )
+        assert moved.status_code == 200, moved.text
+        run_turn()
+        assert backend.offered[-1] == BOARD_TOOLS
+        detached = client.patch(
+            f"/v1/sessions/{session_id}", headers=MERGE, json={"project_id": None}
+        )
+        assert detached.status_code == 200 and detached.json()["project_id"] is None
+        run_turn()
+        assert backend.offered[-1] == set()
+
+
 @pytest.mark.parametrize("scenario", ["projectless", "tool-disabled", "board-disabled", "raced"])
 def test_project_board_tool_eligibility_and_live_disable(tmp_path: Path, scenario: str) -> None:
     store = SqliteSessionStore(tmp_path / "sessions.db")

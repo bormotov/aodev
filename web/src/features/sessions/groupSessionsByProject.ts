@@ -9,6 +9,7 @@
 export interface ProjectSummary {
   id: string;
   name: string;
+  board_enabled?: boolean;
 }
 
 export interface ProjectGroup<T> {
@@ -60,7 +61,7 @@ export function groupSessionsByProject<
     groups.push({ key: projectId, project: null, items: projectItems });
   }
 
-  if (projectless.length > 0) {
+  if (projectless.length > 0 || !options.filtering) {
     groups.push({
       key: PROJECTLESS_GROUP_KEY,
       project: null,

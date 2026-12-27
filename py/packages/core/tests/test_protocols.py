@@ -106,6 +106,18 @@ class FakeStore:
     async def set_title(self, session_id: str, title: str) -> None:
         return None
 
+    async def update_session(
+        self,
+        session_id: str,
+        *,
+        title: str | None = None,
+        project_id: str | None = None,
+        update_project: bool = False,
+        workspace_id: str | None = None,
+        panel=None,
+    ) -> None:
+        return None
+
     async def delete(self, session_id: str) -> None:
         return None
 

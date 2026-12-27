@@ -726,6 +726,7 @@
         "session-branching",
         "session-commands",
         "session-panel",
+        "session-project-move",
         "session-roles",
         "sessions",
         "skill-installation",

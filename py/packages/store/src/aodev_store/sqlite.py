@@ -10183,17 +10183,77 @@ class SqliteSessionStore:
             )
 
     async def set_title(self, session_id: str, title: str) -> None:
-        async with self._connect() as conn:
-            cursor = await conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,))
-            if await cursor.fetchone() is None:
-                raise SessionNotFound(session_id)
-            now = self._clock.now().isoformat()
-            await conn.execute(
-                "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
-                (title, now, session_id),
+        await self.update_session(session_id, title=title)
+
+    async def update_session(
+        self,
+        session_id: str,
+        *,
+        title: str | None = None,
+        project_id: str | None = None,
+        update_project: bool = False,
+        workspace_id: str | None = None,
+        panel: SessionPanel | None = None,
+    ) -> None:
+        async with self._agent_transaction() as conn:
+            cursor = await conn.execute(
+                "SELECT project_id FROM sessions WHERE id = ?", (session_id,)
             )
-            if self._active_configuration_connection() is None:
-                await conn.commit()
+            session_row = await cursor.fetchone()
+            if session_row is None:
+                raise SessionNotFound(session_id)
+            current_project_id = session_row["project_id"]
+            project_changed = update_project and project_id != current_project_id
+            if project_changed and current_project_id is not None:
+                current_project_cursor = await conn.execute(
+                    "SELECT workspace_id FROM projects WHERE id = ?", (current_project_id,)
+                )
+                current_project_row = await current_project_cursor.fetchone()
+                if (
+                    current_project_row is None
+                    or current_project_row["workspace_id"] != workspace_id
+                ):
+                    raise ProjectNotFound(current_project_id)
+            if project_changed and project_id is not None:
+                project_cursor = await conn.execute(
+                    "SELECT workspace_id FROM projects WHERE id = ?", (project_id,)
+                )
+                project_row = await project_cursor.fetchone()
+                if project_row is None or project_row["workspace_id"] != workspace_id:
+                    raise ProjectNotFound(project_id)
+            if project_changed:
+                active_cursor = await conn.execute(
+                    """SELECT id FROM turns WHERE session_id = ? AND status = 'running'
+                       UNION ALL
+                       SELECT turn_id FROM user_input_checkpoints WHERE session_id = ?
+                       LIMIT 1""",
+                    (session_id, session_id),
+                )
+                active_row = await active_cursor.fetchone()
+                if active_row is not None:
+                    raise SessionBusy(session_id, active_row[0])
+                if await self._compaction_reserved(conn, session_id):
+                    raise SessionBusy(session_id)
+
+            assignments: list[str] = []
+            values: list[object] = []
+            if title is not None:
+                assignments.append("title = ?")
+                values.append(title)
+            if project_changed:
+                assignments.append("project_id = ?")
+                values.append(project_id)
+            if panel is not None:
+                assignments.extend(("panel_open = ?", "panel_tab = ?"))
+                values.extend((int(panel.open), panel.tab))
+            if title is not None or project_changed:
+                assignments.append("updated_at = ?")
+                values.append(self._clock.now().isoformat())
+            if assignments:
+                values.append(session_id)
+                await conn.execute(
+                    f"UPDATE sessions SET {', '.join(assignments)} WHERE id = ?", values
+                )
 
     async def get_session_panel(self, session_id: str) -> SessionPanel:
         async with self._connect() as conn:
@@ -10206,15 +10266,7 @@ class SqliteSessionStore:
             return SessionPanel(bool(row["panel_open"]), row["panel_tab"])
 
     async def set_session_panel(self, session_id: str, panel: SessionPanel) -> None:
-        async with self._connect() as conn:
-            cursor = await conn.execute(
-                "UPDATE sessions SET panel_open = ?, panel_tab = ? WHERE id = ?",
-                (int(panel.open), panel.tab, session_id),
-            )
-            if cursor.rowcount == 0:
-                raise SessionNotFound(session_id)
-            if self._active_configuration_connection() is None:
-                await conn.commit()
+        await self.update_session(session_id, panel=panel)
 
     async def _deletion_members(self, conn: aiosqlite.Connection, session_id: str):
         assignment = (

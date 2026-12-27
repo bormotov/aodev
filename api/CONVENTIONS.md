@@ -284,8 +284,14 @@ tools, prompts or Skills.
   `streamTurnEvents`. Closing or losing that connection does NOT cancel the
   turn; a client may reconnect any number of times.
 - Cancellation is explicit via `cancelTurn` (idempotent; returns the turn).
-- `updateSession` applies a JSON merge patch; only `title` is mutable. A
-  `title` of `null` clears the title.
+- `updateSession` applies a JSON merge patch. `title` is mutable, and a
+  `title` of `null` clears it. Implementations advertising
+  `session-project-move` (which requires `projects`) also accept `project_id`:
+  an opaque ID assigns or moves the session, `null` removes membership, and
+  omission preserves it. The server validates the whole patch and applies its
+  fields atomically. An inaccessible destination returns `404 project_not_found`;
+  a membership change during active work returns `409 session_busy`. Without
+  the capability, supplying `project_id` returns `400 validation_error`.
 - At most one turn is active per session; `createTurn` on a busy session fails
   with `409 session_busy`.
 - A turn ends in exactly one terminal status: `finished`, `failed` or

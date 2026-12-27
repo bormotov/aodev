@@ -48,6 +48,7 @@ from aodev_core.domain import (
     TurnExecution,
     UserMessage,
 )
+from aodev_core.session_panel import SessionPanel
 from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
 
 if TYPE_CHECKING:
@@ -540,6 +541,24 @@ class SessionStore(Protocol):
     ) -> Page[SessionSummary]: ...
 
     async def set_title(self, session_id: str, title: str) -> None: ...
+
+    async def update_session(
+        self,
+        session_id: str,
+        *,
+        title: str | None = None,
+        project_id: str | None = None,
+        update_project: bool = False,
+        workspace_id: str | None = None,
+        panel: SessionPanel | None = None,
+    ) -> None:
+        """Apply supplied session fields atomically.
+
+        ``update_project`` distinguishes an omitted membership field from an
+        explicit ``project_id=None``. A destination is checked against the
+        supplied workspace in the same write operation.
+        """
+        ...
 
     async def delete(self, session_id: str) -> None: ...
 

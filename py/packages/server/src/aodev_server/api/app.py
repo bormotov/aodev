@@ -971,6 +971,9 @@ def create_app(
     projects_supported = project_workspace_root is not None and isinstance(
         store, ProjectManagementStore
     )
+    session_project_move_supported = projects_supported and callable(
+        getattr(store, "update_session", None)
+    )
     board_store = store if projects_supported and isinstance(store, ProjectBoardStore) else None
     openspec_store = (
         store
@@ -1137,6 +1140,8 @@ def create_app(
             capabilities.append("mcp-integrations")
         if projects_supported:
             capabilities.append("projects")
+        if session_project_move_supported:
+            capabilities.append("session-project-move")
         if board_store is not None:
             capabilities.append("project-kanban-board")
         if board_runs_supported:
@@ -4444,16 +4449,22 @@ def create_app(
             )
         if not isinstance(body, dict):
             return _agent_validation_problem(request, "invalid session update", ["body"])
-        if "project_id" in body:
+        if "project_id" in body and not session_project_move_supported:
             return _agent_validation_problem(
                 request, "project membership is immutable", ["project_id"]
             )
-        allowed = {"title", "panel"}
+        allowed = {"title", "panel", "project_id"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             return _agent_validation_problem(request, "unknown session update fields", unknown)
         if "title" in body and body["title"] is not None and not isinstance(body["title"], str):
             return _agent_validation_problem(request, "title must be a string or null", ["title"])
+        if "project_id" in body:
+            project_id = body["project_id"]
+            if project_id is not None and (
+                not isinstance(project_id, str) or _OPAQUE_ID.fullmatch(project_id) is None
+            ):
+                return _agent_validation_problem(request, "invalid project_id", ["project_id"])
         panel = None
         if "panel" in body:
             if not session_panel_supported:
@@ -4467,20 +4478,63 @@ def create_app(
             except ValidationError:
                 return _agent_validation_problem(request, "invalid session panel", ["panel"])
         try:
-            if "title" in body:
-                await store.set_title(session_id, body["title"] or "")
-            if panel is not None:
-                assert panel_store is not None
-                await panel_store.set_session_panel(session_id, SessionPanel(panel.open, panel.tab))
+            session = await store.get(session_id)
         except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        if not await _can_access_session(_viewer_author(), session):
+            return _session_not_found_problem(request, session_id)
+        if session_project_move_supported and session.project_id is not None:
+            try:
+                await store.get_project(session.project_id, workspace_id=active_workspace_id)
+            except ProjectNotFound:
+                return _session_not_found_problem(request, session_id)
+
+        project_id = body.get("project_id")
+        project_changed = "project_id" in body and project_id != session.project_id
+        if project_changed and project_id is not None:
+            try:
+                await store.get_project(project_id, workspace_id=active_workspace_id)
+            except ProjectNotFound:
+                return _project_problem(request, 404, "project_not_found", "Project not found")
+        if project_changed:
+            active = await runner.active_turn_for_session(session_id)
+            if active is not None:
+                return _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/session-busy",
+                    title="Session busy",
+                    status=409,
+                    code="session_busy",
+                    detail=f"A turn ({active.id}) is already running on this session.",
+                    errors=["project_id"],
+                )
+        try:
+            await store.update_session(
+                session_id,
+                title=(body["title"] or "") if "title" in body else None,
+                project_id=project_id,
+                update_project="project_id" in body,
+                workspace_id=active_workspace_id,
+                panel=(SessionPanel(panel.open, panel.tab) if panel is not None else None),
+            )
+        except SessionBusy as exc:
             return _problem_response(
                 request,
-                typ="https://aodev.dev/problems/session-not-found",
-                title="Session not found",
-                status=404,
-                code="session_not_found",
-                detail=f"No session exists with id {session_id!r}.",
+                typ="https://aodev.dev/problems/session-busy",
+                title="Session busy",
+                status=409,
+                code="session_busy",
+                detail=(
+                    f"A turn ({exc.active_turn_id}) is already running on this session."
+                    if exc.active_turn_id is not None
+                    else "The session is busy with another operation."
+                ),
+                errors=["project_id"],
             )
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
         session = await store.get(session_id)
         return _json_response(request, await _session_detail(session))
 

@@ -1818,8 +1818,11 @@ export interface paths {
         /**
          * Update a session
          * @description JSON merge patch. Only title is mutable, plus panel on implementations advertising
-         *     session-panel. A project_id field returns validation_error, as do session_role_ids
-         *     with session-roles. A `title` of `null` clears the title.
+         *     session-panel and project_id on implementations advertising session-project-move.
+         *     The move capability requires projects. A project_id field returns validation_error
+         *     without that capability, as do session_role_ids with session-roles. A `title` of
+         *     `null` clears the title. Omitted project_id preserves membership; null removes it.
+         *     Supplied fields are applied atomically. A busy session rejects membership changes.
          */
         patch: operations["updateSession"];
         trace?: never;
@@ -5134,10 +5137,10 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "project-kanban-board" | "project-board-runs" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "project-board-runs" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
-        } & unknown;
+        } & (unknown & unknown);
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
             /** @description The running storage implementation. */
@@ -10581,6 +10584,8 @@ export interface operations {
                     /** @description User-facing session title. Set to `null` to clear the title. */
                     title?: string | null;
                     panel?: components["schemas"]["SessionPanel"];
+                    /** @description Requires session-project-move and projects. Set an opaque project ID to assign or move the session; set null to remove membership. Omission preserves membership. */
+                    project_id?: string | null;
                 };
             };
         };
@@ -10594,7 +10599,7 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
-            /** @description Invalid request, including attempted project or session role reassignment (validation_error) */
+            /** @description Invalid or unsupported fields (validation_error) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10603,7 +10608,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Session not found */
+            /** @description Session or destination project not found (session_not_found or project_not_found) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -10612,7 +10617,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Delegated sessions are read-only (delegated_session_read_only). */
+            /** @description Session is busy (session_busy) or delegated and read-only (delegated_session_read_only). */
             409: {
                 headers: {
                     [name: string]: unknown;

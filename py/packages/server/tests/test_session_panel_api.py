@@ -120,13 +120,31 @@ async def test_board_events_are_framed_replayed_and_scoped(tmp_path) -> None:
                     "session_id": session["id"],
                     "project_id": first["id"],
                 }
+                moved = await client.patch(
+                    f"/v1/sessions/{session['id']}",
+                    json={"project_id": second["id"]},
+                    headers={"Content-Type": MERGE},
+                )
+                assert moved.status_code == 200 and moved.json()["project_id"] == second["id"]
+                await client.post(f"{board}/cards/{card['id']}/take")
+                second_board = f"{collection}/{second['id']}/board"
+                second_card = await client.post(
+                    f"{second_board}/cards", json={"creation_id": "second", "title": "Card"}
+                )
+                assert second_card.status_code == 201, second_card.text
+                rebound_id, rebound = await read_sse_event(live)
+                assert rebound == {
+                    "type": "board.updated",
+                    "session_id": session["id"],
+                    "project_id": second["id"],
+                }
 
             sibling_events = await store.list_session_feed_events(
                 sibling["id"], "local-human", after=anchor
             )
             assert sibling_events is not None and sibling_events
             assert all(isinstance(item, BoardSessionEvent) for item in sibling_events)
-            assert [item.session_id for item in sibling_events] == [sibling["id"]]
+            assert all(item.session_id == sibling["id"] for item in sibling_events)
             other_anchor = await store.latest_session_feed_event(other["id"], "local-human")
             await client.post(f"{board}/cards/{card['id']}/take")
             assert (
@@ -136,8 +154,10 @@ async def test_board_events_are_framed_replayed_and_scoped(tmp_path) -> None:
                 await store.list_session_feed_events(projectless["id"], "local-human", after=0)
             ) == ()
 
-            async with open_sse(app, path, token="", last_event_id=first_id) as replay:
-                await client.post(f"{board}/cards/{card['id']}/finish")
+            await client.post(f"{second_board}/cards/{second_card.json()['id']}/take")
+            async with open_sse(app, path, token="", last_event_id=rebound_id) as replay:
                 _, replayed = await read_sse_event(replay)
                 assert replayed["type"] == "board.updated"
-                assert replayed["project_id"] == first["id"]
+                assert replayed["project_id"] == second["id"]
+            finished = await client.post(f"{second_board}/cards/{second_card.json()['id']}/finish")
+            assert finished.status_code == 200, finished.text

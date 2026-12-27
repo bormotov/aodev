@@ -563,7 +563,7 @@ const project = {
 const emptyProject = {
   id: "design-system",
   workspace_id: "workspace-main",
-  name: "Design system",
+  name: "Design system modernization and accessibility",
   directory: null,
   board_enabled: false,
   openspec_enabled: false,
@@ -874,6 +874,21 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 800 },
   },
   {
+    name: "sidebar-navigation",
+    hash: "#/sessions/sess-conv",
+    projectNavigation: true,
+    viewport: { width: 1280, height: 800 },
+    waitSelector: ".project-group",
+  },
+  {
+    name: "sidebar-navigation-drawer",
+    hash: "#/sessions/sess-conv",
+    projectNavigation: true,
+    action: "open-sidebar",
+    viewport: { width: 390, height: 844 },
+    waitSelector: ".project-group",
+  },
+  {
     name: "composer-branch",
     hash: "#/sessions/sess-conv",
     action: "branch-draft",
@@ -1116,6 +1131,12 @@ async function main() {
           "openspec",
         );
       else if (subject.projectSettings) info.capabilities.push("projects");
+      if (subject.projectNavigation)
+        info.capabilities.push(
+          "projects",
+          "session-project-move",
+          "project-kanban-board",
+        );
       info.active_workspace_id =
         subject.workspaceId === undefined
           ? "workspace-main"
@@ -1230,6 +1251,9 @@ async function main() {
               if (disclosure instanceof HTMLDetailsElement)
                 disclosure.open = true;
             });
+          } else if (subject.action === "open-sidebar") {
+            await page.getByRole("button", { name: "Sessions" }).click();
+            await page.getByRole("navigation", { name: "Sessions" }).waitFor();
           }
           // Wait for the app shell to render, then let layout settle (fonts).
           await page.waitForSelector("main", { timeout: 10_000 });

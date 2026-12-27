@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { ChevronDown, ChevronRight, Columns3, Settings2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import { routeHref } from "../../app/routes";
 import { ConfirmDialog, Menu } from "../../components/overlays";
@@ -96,9 +97,15 @@ export function Sessions({
     confirmation: string;
   }>();
   const [deletingId, setDeletingId] = useState("");
+  const [movingId, setMovingId] = useState("");
+  const movingSession = useRef("");
+  const sessionMenuTriggers = useRef(new Map<string, HTMLButtonElement>());
   const [revealedProjects, setRevealedProjects] = useState<Set<string>>(
     () => new Set(),
   );
+  const [collapsedByScope, setCollapsedByScope] = useState<
+    Record<string, Set<string>>
+  >(() => ({}));
   const [clock, setClock] = useState(() => Date.now());
   useEffect(() => {
     const refresh = () => setClock(Date.now());
@@ -110,6 +117,9 @@ export function Sessions({
     };
   }, []);
   const workspaceId = projectWorkspaceId(connection);
+  const disclosureScope = `${connection.baseUrl}\u0000${workspaceId ?? ""}`;
+  const collapsedGroups =
+    collapsedByScope[disclosureScope] ?? new Set<string>();
   const projectChoices = useProjects(api, connection, false);
   useEffect(() => {
     const query = projectChoices.query;
@@ -175,6 +185,51 @@ export function Sessions({
       setError(ui.deleteError);
     }
   }
+  async function moveSession(id: string, destination: string | null) {
+    if (
+      !connection.capabilities.includes("session-project-move") ||
+      movingSession.current
+    )
+      return;
+    movingSession.current = id;
+    setMovingId(id);
+    setError("");
+    setProblem(undefined);
+    try {
+      const result = await api.PATCH("/sessions/{session_id}", {
+        params: { path: { session_id: id } },
+        headers: { "Content-Type": "application/merge-patch+json" },
+        body: { project_id: destination },
+      });
+      if (!result.response.ok) {
+        if (result.error) setProblem(result.error);
+        else setError(ui.sessionMoveError);
+        void client.invalidateQueries({ queryKey: ["session", id] });
+        void client.invalidateQueries({ queryKey: ["sessions"] });
+        return;
+      }
+      if (result.data) client.setQueryData(["session", id], result.data);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["session", id] }),
+        client.invalidateQueries({ queryKey: ["sessions"] }),
+      ]);
+      window.setTimeout(() => sessionMenuTriggers.current.get(id)?.focus(), 0);
+      if (destination) {
+        setCollapsedByScope((current) => {
+          const next = new Set(current[disclosureScope] ?? []);
+          next.delete(destination);
+          return { ...current, [disclosureScope]: next };
+        });
+      }
+    } catch {
+      setError(ui.sessionMoveError);
+      void client.invalidateQueries({ queryKey: ["session", id] });
+      void client.invalidateQueries({ queryKey: ["sessions"] });
+    } finally {
+      movingSession.current = "";
+      setMovingId("");
+    }
+  }
   async function requestDelete(id: string) {
     setError("");
     setProblem(undefined);
@@ -228,6 +283,14 @@ export function Sessions({
   const groups = groupSessionsByProject(filtered, projectChoices.projects, {
     filtering,
   });
+  function toggleGroup(key: string) {
+    setCollapsedByScope((current) => {
+      const next = new Set(current[disclosureScope] ?? []);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return { ...current, [disclosureScope]: next };
+    });
+  }
   const renderSessionRow = (
     item: (typeof loaded)[number],
     children: SessionTree<(typeof loaded)[number]>[] = [],
@@ -290,6 +353,10 @@ export function Sessions({
           <Menu.Root>
             <Menu.Trigger asChild>
               <button
+                ref={(node) => {
+                  if (node) sessionMenuTriggers.current.set(item.id, node);
+                  else sessionMenuTriggers.current.delete(item.id);
+                }}
                 title={`${ui.moreActions} ${item.title || item.id}`}
                 type="button"
                 className="icon-btn"
@@ -303,6 +370,55 @@ export function Sessions({
                 <Menu.Item onSelect={() => rename(item.id, item.title)}>
                   {ui.rename}
                 </Menu.Item>
+              )}
+              {connection.capabilities.includes("session-project-move") && (
+                <Menu.Sub>
+                  <Menu.SubTrigger disabled={Boolean(movingId)}>
+                    {ui.moveTo}
+                  </Menu.SubTrigger>
+                  <Menu.SubContent>
+                    {projectChoices.query.isPending && (
+                      <Menu.Item disabled>{ui.loadingProjects}</Menu.Item>
+                    )}
+                    {(projectChoices.query.isFetchingNextPage ||
+                      projectChoices.query.hasNextPage) && (
+                      <Menu.Item disabled>{ui.loadingProjects}</Menu.Item>
+                    )}
+                    {projectChoices.query.isError && (
+                      <Menu.Item
+                        onSelect={() => void projectChoices.query.refetch()}
+                      >
+                        {ui.projectsLoadError} {ui.retry}
+                      </Menu.Item>
+                    )}
+                    {!projectChoices.query.isPending &&
+                      !projectChoices.query.isFetchingNextPage &&
+                      !projectChoices.query.hasNextPage &&
+                      !projectChoices.query.isError &&
+                      projectChoices.projects.map((project) => {
+                        const current = item.project_id === project.id;
+                        return (
+                          <Menu.Item
+                            key={project.id}
+                            disabled={current || Boolean(movingId)}
+                            onSelect={() =>
+                              void moveSession(item.id, project.id)
+                            }
+                          >
+                            {current ? "✓ " : ""}
+                            {project.name}
+                          </Menu.Item>
+                        );
+                      })}
+                    <Menu.Item
+                      disabled={!item.project_id || Boolean(movingId)}
+                      onSelect={() => void moveSession(item.id, null)}
+                    >
+                      {!item.project_id ? "✓ " : ""}
+                      {ui.noProjectDestination}
+                    </Menu.Item>
+                  </Menu.SubContent>
+                </Menu.Sub>
               )}
               <Menu.Item onSelect={() => requestDelete(item.id)}>
                 {ui.delete}
@@ -396,7 +512,32 @@ export function Sessions({
                 aria-labelledby={`project-group-${group.key}`}
               >
                 <div className="project-group-heading">
-                  <h3 id={`project-group-${group.key}`}>{projectName}</h3>
+                  <h3
+                    id={`project-group-${group.key}`}
+                    className="project-disclosure-heading"
+                  >
+                    <button
+                      type="button"
+                      className="project-disclosure"
+                      aria-expanded={
+                        filtering || !collapsedGroups.has(group.key)
+                      }
+                      aria-controls={`project-content-${group.key}`}
+                      aria-label={
+                        collapsedGroups.has(group.key) && !filtering
+                          ? ui.expandProject(projectName)
+                          : ui.collapseProject(projectName)
+                      }
+                      onClick={() => toggleGroup(group.key)}
+                    >
+                      {collapsedGroups.has(group.key) && !filtering ? (
+                        <ChevronRight size={15} aria-hidden="true" />
+                      ) : (
+                        <ChevronDown size={15} aria-hidden="true" />
+                      )}
+                      <span>{projectName}</span>
+                    </button>
+                  </h3>
                   {!projectless && group.project && agentsAvailable && (
                     <a
                       className="icon-btn project-new-chat"
@@ -410,73 +551,125 @@ export function Sessions({
                       </span>
                     </a>
                   )}
-                </div>
-                {group.items.length > 0 &&
-                  (() => {
-                    const forest = buildSessionTree(group.items);
-                    if (projectless || filtering)
-                      return (
-                        <ul>
-                          {forest.map((node) =>
-                            renderSessionRow(node.item, node.children),
-                          )}
-                        </ul>
-                      );
-                    const visibility = visibleSessionTree(
-                      forest,
-                      clock,
-                      revealedProjects.has(group.key),
-                      selected,
-                    );
-                    return (
-                      <>
-                        {visibility.hasHidden && !filtering && (
-                          <button
-                            title={ui.olderSessions(projectName)}
-                            type="button"
-                            className="older-sessions"
-                            onClick={(event) => {
-                              const section = event.currentTarget.parentElement;
-                              setRevealedProjects((current) =>
-                                new Set(current).add(group.key),
-                              );
-                              requestAnimationFrame(() =>
-                                (
-                                  section?.querySelector(
-                                    ".session-tree-node a",
-                                  ) as HTMLElement | null
-                                )?.focus(),
-                              );
-                            }}
+                  {!projectless &&
+                    group.project &&
+                    connection.capabilities.includes("project-kanban-board") &&
+                    group.project.board_enabled && (
+                      <button
+                        type="button"
+                        className="icon-btn project-board-disabled"
+                        disabled
+                        aria-label={ui.projectBoardShortcut(projectName)}
+                        title={ui.projectBoardShortcut(projectName)}
+                      >
+                        <Columns3 size={15} aria-hidden="true" />
+                      </button>
+                    )}
+                  {!projectless && group.project && (
+                    <Menu.Root>
+                      <Menu.Trigger asChild>
+                        <button
+                          type="button"
+                          className="icon-btn project-settings-trigger"
+                          aria-label={ui.projectSettingsFor(projectName)}
+                          title={ui.projectSettingsFor(projectName)}
+                        >
+                          <span aria-hidden="true">···</span>
+                        </button>
+                      </Menu.Trigger>
+                      <Menu.Content>
+                        <Menu.Item asChild>
+                          <a
+                            href={routeHref({
+                              name: "projects",
+                              projectId: group.key,
+                            })}
+                            onClick={closeNavigation}
                           >
-                            {ui.olderSessions(projectName)}
-                          </button>
-                        )}
-                        {(["today", "yesterday", "older"] as const).map(
-                          (section) =>
-                            visibility.sections[section].length > 0 && (
-                              <div
-                                key={section}
-                                className={`activity-section activity-${section}`}
-                              >
-                                <h4>
-                                  {section === "today"
-                                    ? ui.today
-                                    : section === "yesterday"
-                                      ? ui.yesterday
-                                      : ui.older}
-                                </h4>
-                                <ul>
-                                  {visibility.sections[section].map((node) =>
-                                    renderSessionRow(node.item, node.children),
-                                  )}
-                                </ul>
-                              </div>
-                            ),
-                        )}
-                      </>
-                    );
-                  })()}
+                            <Settings2 size={14} aria-hidden="true" />{" "}
+                            {ui.projectSettings}
+                          </a>
+                        </Menu.Item>
+                      </Menu.Content>
+                    </Menu.Root>
+                  )}
+                </div>
+                <div
+                  id={`project-content-${group.key}`}
+                  hidden={collapsedGroups.has(group.key) && !filtering}
+                >
+                  {group.items.length > 0 &&
+                    (() => {
+                      const forest = buildSessionTree(group.items);
+                      if (projectless || filtering)
+                        return (
+                          <ul>
+                            {forest.map((node) =>
+                              renderSessionRow(node.item, node.children),
+                            )}
+                          </ul>
+                        );
+                      const visibility = visibleSessionTree(
+                        forest,
+                        clock,
+                        revealedProjects.has(group.key),
+                        selected,
+                      );
+                      return (
+                        <>
+                          {visibility.hasHidden && !filtering && (
+                            <button
+                              title={ui.olderSessions(projectName)}
+                              type="button"
+                              className="older-sessions"
+                              onClick={(event) => {
+                                const section =
+                                  event.currentTarget.parentElement;
+                                setRevealedProjects((current) =>
+                                  new Set(current).add(group.key),
+                                );
+                                requestAnimationFrame(() =>
+                                  (
+                                    section?.querySelector(
+                                      ".session-tree-node a",
+                                    ) as HTMLElement | null
+                                  )?.focus(),
+                                );
+                              }}
+                            >
+                              {ui.olderSessions(projectName)}
+                            </button>
+                          )}
+                          {(["today", "yesterday", "older"] as const).map(
+                            (section) =>
+                              visibility.sections[section].length > 0 && (
+                                <div
+                                  key={section}
+                                  className={`activity-section activity-${section}`}
+                                >
+                                  <h4>
+                                    {section === "today"
+                                      ? ui.today
+                                      : section === "yesterday"
+                                        ? ui.yesterday
+                                        : ui.older}
+                                  </h4>
+                                  <ul>
+                                    {visibility.sections[section].map((node) =>
+                                      renderSessionRow(
+                                        node.item,
+                                        node.children,
+                                        1,
+                                      ),
+                                    )}
+                                  </ul>
+                                </div>
+                              ),
+                          )}
+                        </>
+                      );
+                    })()}
+                </div>
               </section>
             );
           })}

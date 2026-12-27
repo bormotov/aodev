@@ -2324,12 +2324,53 @@ class InMemorySessionStore:
         )
 
     async def set_title(self, session_id: str, title: str) -> None:
+        await self.update_session(session_id, title=title)
+
+    async def update_session(
+        self,
+        session_id: str,
+        *,
+        title: str | None = None,
+        project_id: str | None = None,
+        update_project: bool = False,
+        workspace_id: str | None = None,
+        panel: SessionPanel | None = None,
+    ) -> None:
+        self._ensure_open()
         record = self._sessions.get(session_id)
         if record is None:
             raise SessionNotFound(session_id)
-        now = self._clock.now()
-        updated = replace(record, title=title, updated_at=now)
-        self._sessions[session_id] = updated
+        if update_project and record.project_id is not None:
+            current_project = self._require_project(record.project_id)
+            if current_project.workspace_id != workspace_id:
+                raise ProjectNotFound(record.project_id)
+        project_changed = update_project and project_id != record.project_id
+        if project_changed and project_id is not None:
+            self._require_project(project_id, workspace_id)
+        if project_changed:
+            active_turn = next(
+                (
+                    turn
+                    for turn in self._turns.values()
+                    if turn.session_id == session_id and turn.status == "running"
+                ),
+                None,
+            )
+            if active_turn is not None:
+                raise SessionBusy(session_id, active_turn.id)
+            if self._compaction_reserved(session_id):
+                raise SessionBusy(session_id)
+        changes: dict[str, object] = {}
+        if title is not None:
+            changes["title"] = title
+        if project_changed:
+            changes["project_id"] = project_id
+        if panel is not None:
+            changes["panel"] = panel
+        if title is not None or project_changed:
+            changes["updated_at"] = self._clock.now()
+        if changes:
+            self._sessions[session_id] = replace(record, **changes)
 
     async def get_session_panel(self, session_id: str) -> SessionPanel:
         record = self._sessions.get(session_id)
@@ -2338,10 +2379,7 @@ class InMemorySessionStore:
         return record.panel
 
     async def set_session_panel(self, session_id: str, panel: SessionPanel) -> None:
-        record = self._sessions.get(session_id)
-        if record is None:
-            raise SessionNotFound(session_id)
-        self._sessions[session_id] = replace(record, panel=panel)
+        await self.update_session(session_id, panel=panel)
 
     async def delete(self, session_id: str) -> None:
         if session_id not in self._sessions:

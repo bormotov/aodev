@@ -61,6 +61,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "catalog-name-sort",
         "skill-installation",
         "projects",
+        "session-project-move",
         "project-kanban-board",
         "project-board-runs",
         "scenario-runs-ideas",

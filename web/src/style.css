@@ -839,8 +839,36 @@ button[title][aria-label]:is(
 .project-group-heading {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-1);
+}
+.project-disclosure {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 0.2rem;
+  padding: 0.15rem 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.project-disclosure-heading {
+  flex: 1;
+}
+.project-disclosure span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-disclosure:focus-visible,
+.project-settings-trigger:focus-visible,
+.project-board-disabled:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .project-group-heading h3 {
   min-width: 0;
@@ -859,6 +887,23 @@ button[title][aria-label]:is(
   text-decoration: none;
   font-size: 1rem;
   line-height: 1;
+}
+.project-settings-trigger,
+.project-board-disabled {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+}
+.project-settings-trigger:hover {
+  background: var(--panel-muted);
+  color: var(--ink);
+}
+.project-board-disabled:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .project-new-chat:hover {
   background: var(--panel-muted);

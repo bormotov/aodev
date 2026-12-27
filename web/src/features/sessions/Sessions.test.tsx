@@ -381,6 +381,370 @@ it("groups loaded sessions by project, shows empty projects and filters rows", a
   expect(screen.getByText("No loaded sessions match.")).toBeTruthy();
 });
 
+it("keeps project disclosures independent and exposes inert board and settings actions", async () => {
+  const user = userEvent.setup();
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects", "project-kanban-board"],
+    active_workspace_id: "workspace-a",
+  };
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/workspaces/{workspace_id}/projects"
+      ? {
+          data: {
+            items: [
+              { id: "p1", name: "Alpha", board_enabled: true },
+              { id: "p2", name: "Beta", board_enabled: false },
+            ],
+            next_cursor: null,
+          },
+        }
+      : {
+          data: {
+            items: [
+              {
+                ...session,
+                id: "s1",
+                title: "Alpha chat",
+                project_id: "p1",
+                updated_at: new Date().toISOString(),
+              },
+              {
+                ...session,
+                id: "s2",
+                title: "Beta chat",
+                project_id: "p2",
+                updated_at: new Date().toISOString(),
+              },
+              {
+                ...session,
+                id: "s3",
+                title: "Loose chat",
+                project_id: null,
+                updated_at: new Date().toISOString(),
+              },
+            ],
+            next_cursor: null,
+          },
+        },
+  );
+  renderSessions(projectConnection);
+  expect(await screen.findByText("Alpha chat")).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Board for Alpha" }),
+  ).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Board for Beta" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Board for Alpha" }),
+  ).toHaveAttribute("disabled");
+  await user.click(
+    screen.getByRole("button", { name: "Project actions for Alpha" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: /Project settings/ }),
+  );
+  expect(window.location.hash).toBe("#/projects/p1");
+
+  await user.click(screen.getByRole("button", { name: "Collapse Alpha" }));
+  expect(
+    screen.getByText("Alpha chat").closest("#project-content-p1"),
+  ).toHaveAttribute("hidden");
+  expect(screen.getByText("Beta chat")).toBeInTheDocument();
+  expect(screen.getByText("Loose chat")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Expand Alpha" }));
+  expect(screen.getByText("Alpha chat")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Collapse Beta" }));
+  expect(screen.getByText("Alpha chat")).toBeInTheDocument();
+  expect(
+    screen.getByText("Beta chat").closest("#project-content-p2"),
+  ).toHaveAttribute("hidden");
+});
+
+it("does not offer session moves on legacy project connections", async () => {
+  const user = userEvent.setup();
+  const legacyProjects = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
+  };
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/workspaces/{workspace_id}/projects"
+      ? { data: { items: [{ id: "p1", name: "Research" }], next_cursor: null } }
+      : { data: { items: [session], next_cursor: null } },
+  );
+  renderSessions(legacyProjects);
+  await screen.findByText(session.title);
+  await user.click(screen.getByRole("button", { name: /More actions/ }));
+  expect(screen.queryByRole("menuitem", { name: "Move to" })).toBeNull();
+  expect(mocks.patch).not.toHaveBeenCalled();
+});
+
+it("temporarily reveals a collapsed match and keeps disclosure state per workspace", async () => {
+  const user = userEvent.setup();
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
+  };
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/workspaces/{workspace_id}/projects"
+      ? {
+          data: {
+            items: [
+              {
+                id: "p1",
+                name: "Alpha",
+                workspace_id: "workspace-a",
+              },
+            ],
+            next_cursor: null,
+          },
+        }
+      : {
+          data: {
+            items: [
+              {
+                ...session,
+                id: "s1",
+                title: "Alpha chat",
+                project_id: "p1",
+                updated_at: new Date().toISOString(),
+              },
+            ],
+            next_cursor: null,
+          },
+        },
+  );
+  renderSessions(projectConnection);
+  expect(await screen.findByText("Alpha chat")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Collapse Alpha" }));
+  fireEvent.change(screen.getByLabelText("Filter sessions"), {
+    target: { value: "Alpha" },
+  });
+  expect(screen.getByText("Alpha chat")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Filter sessions"), {
+    target: { value: "" },
+  });
+  expect(
+    screen.getByText("Alpha chat").closest("#project-content-p1"),
+  ).toHaveAttribute("hidden");
+});
+
+it("restores each workspace's own collapsed project rows after switching", async () => {
+  const user = userEvent.setup();
+  const connectionFor = (workspaceId: string) => ({
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: workspaceId,
+  });
+  let activeWorkspace = "workspace-a";
+  mocks.get.mockImplementation(
+    async (
+      path: string,
+      options?: { params?: { path?: { workspace_id?: string } } },
+    ) => {
+      const workspaceId = options?.params?.path?.workspace_id;
+      if (path === "/workspaces/{workspace_id}/projects") {
+        activeWorkspace = workspaceId ?? activeWorkspace;
+        return {
+          data: {
+            items: [
+              {
+                id: workspaceId === "workspace-a" ? "pA" : "pB",
+                name: workspaceId === "workspace-a" ? "Alpha" : "Beta",
+              },
+            ],
+            next_cursor: null,
+          },
+        };
+      }
+      const projectId = activeWorkspace === "workspace-a" ? "pA" : "pB";
+      const name = activeWorkspace === "workspace-a" ? "Alpha" : "Beta";
+      return {
+        data: {
+          items: [
+            {
+              ...session,
+              id: `session-${projectId}`,
+              title: `${name} chat`,
+              project_id: projectId,
+              updated_at: new Date().toISOString(),
+            },
+          ],
+          next_cursor: null,
+        },
+      };
+    },
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const props = {
+    selected: "",
+    onSelect: () => {},
+    onUnauthorized: () => {},
+  };
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Sessions connection={connectionFor("workspace-a")} {...props} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("Alpha chat")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Collapse Alpha" }));
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <Sessions connection={connectionFor("workspace-b")} {...props} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("Beta chat")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Collapse Beta" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await user.click(screen.getByRole("button", { name: "Collapse Beta" }));
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <Sessions connection={connectionFor("workspace-a")} {...props} />
+    </QueryClientProvider>,
+  );
+  expect(
+    await screen.findByRole("button", { name: "Expand Alpha" }),
+  ).toHaveAttribute("aria-expanded", "false");
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <Sessions connection={connectionFor("workspace-b")} {...props} />
+    </QueryClientProvider>,
+  );
+  expect(
+    await screen.findByRole("button", { name: "Expand Beta" }),
+  ).toHaveAttribute("aria-expanded", "false");
+});
+
+it("moves sessions through the capability gated submenu and detaches them", async () => {
+  const user = userEvent.setup();
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects", "session-project-move"],
+    active_workspace_id: "workspace-a",
+  };
+  let storedProject: string | null = "p1";
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/workspaces/{workspace_id}/projects"
+      ? {
+          data: {
+            items: [
+              { id: "p1", name: "Alpha" },
+              { id: "p2", name: "Beta" },
+            ],
+            next_cursor: null,
+          },
+        }
+      : {
+          data: {
+            items: [
+              {
+                ...session,
+                id: "movable",
+                title: "Movable chat",
+                project_id: storedProject,
+                updated_at: new Date().toISOString(),
+              },
+            ],
+            next_cursor: null,
+          },
+        },
+  );
+  mocks.patch.mockImplementation(async (_path, options) => {
+    storedProject = options.body.project_id;
+    return {
+      response: { ok: true },
+      data: { ...session, id: "movable", project_id: storedProject },
+    };
+  });
+  renderSessions(projectConnection);
+  await screen.findByText("Movable chat");
+  await user.click(
+    screen.getByRole("button", { name: /More actions Movable chat/ }),
+  );
+  await user.keyboard("m");
+  await user.keyboard("{ArrowRight}");
+  expect(screen.getByRole("menuitem", { name: "✓ Alpha" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenCalledWith(
+      "/sessions/{session_id}",
+      expect.objectContaining({
+        params: { path: { session_id: "movable" } },
+        headers: { "Content-Type": "application/merge-patch+json" },
+        body: { project_id: "p2" },
+      }),
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: /More actions Movable chat/ }),
+    ).toHaveFocus(),
+  );
+
+  await user.click(
+    screen.getByRole("button", { name: /More actions Movable chat/ }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Move to" }));
+  await user.click(screen.getByRole("menuitem", { name: "No project" }));
+  await waitFor(() =>
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      "/sessions/{session_id}",
+      expect.objectContaining({ body: { project_id: null } }),
+    ),
+  );
+});
+
+it("retries a failed project catalogue from the Move to submenu", async () => {
+  const user = userEvent.setup();
+  const projectConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects", "session-project-move"],
+    active_workspace_id: "workspace-a",
+  };
+  let projectReadFails = true;
+  mocks.get.mockImplementation(async (path: string) =>
+    path === "/workspaces/{workspace_id}/projects"
+      ? projectReadFails
+        ? { response: { ok: false, status: 500 } }
+        : {
+            data: {
+              items: [{ id: "p1", name: "Research" }],
+              next_cursor: null,
+            },
+          }
+      : { data: { items: [session], next_cursor: null } },
+  );
+  renderSessions(projectConnection);
+  await screen.findByText(session.title);
+  await user.click(screen.getByRole("button", { name: /More actions/ }));
+  await user.click(screen.getByRole("menuitem", { name: "Move to" }));
+  const retry = await screen.findByRole("menuitem", {
+    name: /Could not load projects.*Retry/,
+  });
+  projectReadFails = false;
+  await user.click(retry);
+  await waitFor(() =>
+    expect(
+      mocks.get.mock.calls.filter(
+        ([path]) => path === "/workspaces/{workspace_id}/projects",
+      ),
+    ).toHaveLength(2),
+  );
+  await user.click(screen.getByRole("button", { name: /More actions/ }));
+  await user.click(screen.getByRole("menuitem", { name: "Move to" }));
+  expect(
+    await screen.findByRole("menuitem", { name: "Research" }),
+  ).toBeVisible();
+});
+
 it("shows recent lineage, searches hidden ancestors, and reveals older rows per project", async () => {
   const projectConnection = {
     ...connection,

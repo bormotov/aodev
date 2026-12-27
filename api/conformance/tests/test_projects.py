@@ -302,17 +302,99 @@ def test_project_session_membership_and_filters(project_api: tuple[httpx.Client,
             client.patch(path, headers=MERGE_PATCH, json={"title": "Updated"}), 200, "session"
         )
         assert (patched["title"], patched["project_id"]) == ("Updated", project["id"])
-        for invalid in (None, other["id"]):
-            error = assert_problem(
+        if "session-project-move" in info["capabilities"]:
+            assigned = assert_json(
                 client.patch(
-                    path, headers=MERGE_PATCH, json={"title": "Rejected", "project_id": invalid}
+                    f"/sessions/{projectless['id']}",
+                    headers=MERGE_PATCH,
+                    json={"project_id": project["id"]},
                 ),
-                400,
-                "validation_error",
+                200,
+                "session",
             )
-            assert "project_id" in error["errors"]
-        assert assert_json(client.get(path), 200, "session") == patched
-        assert_problem(client.delete(project_path), 409, "project_in_use")
+            assert (assigned["id"], assigned["project_id"]) == (projectless["id"], project["id"])
+            members.add(projectless["id"])
+            assert projectless["id"] in {
+                item["id"] for item in list_project_sessions(client, project["id"])
+            }
+            moved = assert_json(
+                client.patch(path, headers=MERGE_PATCH, json={"project_id": other["id"]}),
+                200,
+                "session",
+            )
+            assert (moved["id"], moved["project_id"]) == (attached["id"], other["id"])
+            assert assert_json(client.get(path), 200, "session") == moved
+            repeated = assert_json(
+                client.patch(path, headers=MERGE_PATCH, json={"project_id": other["id"]}),
+                200,
+                "session",
+            )
+            assert repeated == moved
+            omitted = assert_json(
+                client.patch(path, headers=MERGE_PATCH, json={"title": "Still moved"}),
+                200,
+                "session",
+            )
+            assert (omitted["title"], omitted["project_id"]) == ("Still moved", other["id"])
+            assert attached["id"] not in {
+                item["id"] for item in list_project_sessions(client, project["id"])
+            }
+            assert attached["id"] in {
+                item["id"] for item in list_project_sessions(client, other["id"])
+            }
+            detached = assert_json(
+                client.patch(path, headers=MERGE_PATCH, json={"project_id": None}), 200, "session"
+            )
+            assert (detached["id"], detached["project_id"]) == (attached["id"], None)
+            assert attached["id"] not in {
+                item["id"] for item in list_project_sessions(client, other["id"])
+            }
+            for invalid_patch, status, code in (
+                ({"title": "Rejected", "project_id": "bad id!"}, 400, "validation_error"),
+                ({"title": "Rejected", "unknown_field": True}, 400, "validation_error"),
+                (
+                    {"title": "Rejected", "project_id": f"missing-{uuid4().hex}"},
+                    404,
+                    "project_not_found",
+                ),
+            ):
+                assert_problem(
+                    client.patch(path, headers=MERGE_PATCH, json=invalid_patch), status, code
+                )
+                assert assert_json(client.get(path), 200, "session") == detached
+
+            if any(
+                item["id"] == "conformance" for item in client.get("/backends").json()["backends"]
+            ):
+                busy_turn = assert_json(
+                    client.post(f"{path}/turns", json={"text": "/slow"}), 202, "turn"
+                )
+                assert_problem(
+                    client.patch(
+                        path,
+                        headers=MERGE_PATCH,
+                        json={"title": "Rejected", "project_id": other["id"]},
+                    ),
+                    409,
+                    "session_busy",
+                )
+                after_busy = assert_json(client.get(path), 200, "session")
+                assert after_busy["project_id"] is None
+                assert after_busy["title"] == detached["title"]
+                assert client.post(f"{path}/turns/{busy_turn['id']}/cancel").status_code == 200
+            assert_problem(client.delete(project_path), 409, "project_in_use")
+        else:
+            for invalid in (None, other["id"]):
+                error = assert_problem(
+                    client.patch(
+                        path, headers=MERGE_PATCH, json={"title": "Rejected", "project_id": invalid}
+                    ),
+                    400,
+                    "validation_error",
+                )
+                assert "project_id" in error["errors"]
+            assert assert_json(client.get(path), 200, "session") == patched
+            assert_problem(client.delete(project_path), 409, "project_in_use")
         for session_id in members:
             assert client.delete(f"/sessions/{session_id}").status_code == 204
         assert list_project_sessions(client, project["id"]) == []

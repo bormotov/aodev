@@ -2198,13 +2198,31 @@ def test_project_turns_resolve_live_skills(tmp_path: Path, qualified: bool) -> N
         )
         assert selected_skill(projectless_id) == ("workspace", "workspace")
 
+        membership = {"content-type": "application/merge-patch+json"}
+        moved = client.patch(
+            f"/v1/sessions/{first_id}", headers=membership, json={"project_id": "sibling"}
+        )
+        assert moved.status_code == 200 and moved.json()["project_id"] == "sibling"
+        assert selected_skill(first_id) == (
+            ("workspace", "workspace") if qualified else ("project", "sibling")
+        )
+        detached = client.patch(
+            f"/v1/sessions/{first_id}", headers=membership, json={"project_id": None}
+        )
+        assert detached.status_code == 200 and detached.json()["project_id"] is None
+        assert selected_skill(first_id) == ("workspace", "workspace")
+        reassigned = client.patch(
+            f"/v1/sessions/{first_id}", headers=membership, json={"project_id": "project"}
+        )
+        assert reassigned.status_code == 200 and reassigned.json()["project_id"] == "project"
+        assert selected_skill(first_id) == ("project", "project")
+
         project_file.unlink()
         assert selected_skill(first_id) == ("workspace", "workspace")
         workspace_file.unlink()
         assert selected_skill(first_id) == ("global", "global")
         write_skill(project_dir, "restored")
         assert selected_skill(first_id) == ("project", "restored")
-
         project_dir.rename(workspace / "old-project")
         project_dir.symlink_to(outside, target_is_directory=True)
         assert selected_skill(first_id) == ("global", "global")
@@ -2216,6 +2234,113 @@ def test_project_turns_resolve_live_skills(tmp_path: Path, qualified: bool) -> N
         )
         assert response.status_code == 200, response.text
         assert selected_skill(first_id) == ("project", "restored")
+
+
+def test_session_project_membership_patch_is_atomic(tmp_path: Path) -> None:
+    workspace = (tmp_path / "workspace").resolve()
+    workspace.mkdir()
+    workspace_id = resolve_skill_context(workspace).workspace_id
+    assert workspace_id is not None
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+
+    async def seed_projects() -> None:
+        await store.create_project(Project("project-a", workspace_id, "Project A"))
+        await store.create_project(Project("project-b", workspace_id, "Project B"))
+
+    asyncio.run(seed_projects())
+    client = TestClient(
+        _build_app(backends={"stub": FakeBackend()}, store=store, workspace_root=workspace)
+    )
+    capabilities = set(client.get("/v1/info").json()["capabilities"])
+    assert {"projects", "session-project-move"} <= capabilities
+    created = client.post("/v1/sessions", json={"backend_id": "stub"})
+    assert created.status_code == 201, created.text
+    session_id = created.json()["id"]
+    path = f"/v1/sessions/{session_id}"
+
+    moved = client.patch(
+        path,
+        headers={"content-type": "application/merge-patch+json"},
+        json={
+            "title": "Assigned",
+            "project_id": "project-a",
+            "panel": {"open": True, "tab": "board"},
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    assert (moved.json()["project_id"], moved.json()["title"]) == ("project-a", "Assigned")
+    assert moved.json()["panel"] == {"open": True, "tab": "board"}
+
+    switched = client.patch(
+        path,
+        headers={"content-type": "application/merge-patch+json"},
+        json={"project_id": "project-b"},
+    )
+    assert switched.status_code == 200 and switched.json()["id"] == session_id
+    assert switched.json()["project_id"] == "project-b"
+    repeated = client.patch(
+        path,
+        headers={"content-type": "application/merge-patch+json"},
+        json={"project_id": "project-b"},
+    )
+    assert repeated.status_code == 200 and repeated.json() == switched.json()
+
+    for payload, status, code in (
+        ({"title": "Rejected", "project_id": "bad id!"}, 400, "validation_error"),
+        ({"title": "Rejected", "project_id": "missing-project"}, 404, "project_not_found"),
+        ({"title": "Rejected", "unknown": True}, 400, "validation_error"),
+    ):
+        rejected = client.patch(
+            path,
+            headers={"content-type": "application/merge-patch+json"},
+            json=payload,
+        )
+        assert rejected.status_code == status, rejected.text
+        assert rejected.json()["code"] == code
+        assert client.get(path).json() == switched.json()
+
+    detached = client.patch(
+        path,
+        headers={"content-type": "application/merge-patch+json"},
+        json={"project_id": None},
+    )
+    assert detached.status_code == 200 and detached.json()["project_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_session_project_move_rejects_busy_turn_atomically(tmp_path: Path) -> None:
+    workspace = (tmp_path / "workspace").resolve()
+    workspace.mkdir()
+    workspace_id = resolve_skill_context(workspace).workspace_id
+    assert workspace_id is not None
+    store = InMemorySessionStore()
+    await store.create_project(Project("project-a", workspace_id, "Project A"))
+    await store.create_project(Project("project-b", workspace_id, "Project B"))
+    blocking = BlockingBackend()
+    client = TestClient(
+        _build_app(backends={"stub": blocking}, store=store, workspace_root=workspace)
+    )
+    session_response = client.post(
+        "/v1/sessions", json={"backend_id": "stub", "project_id": "project-a"}
+    )
+    assert session_response.status_code == 201, session_response.text
+    session_id = session_response.json()["id"]
+    runner = client.app.state.runner
+    turn = await runner.start_turn(
+        session_id, UserMessage(id="move-busy-input", content=(TextPart("wait"),))
+    )
+    await blocking.started.wait()
+
+    response = client.patch(
+        f"/v1/sessions/{session_id}",
+        headers={"content-type": "application/merge-patch+json"},
+        json={"title": "Must not apply", "project_id": "project-b"},
+    )
+    assert response.status_code == 409 and response.json()["code"] == "session_busy"
+    stored = client.get(f"/v1/sessions/{session_id}").json()
+    assert (stored["title"], stored["project_id"]) == ("", "project-a")
+    await runner.cancel_turn(turn.id)
+    blocking.release()
 
 
 @pytest.mark.parametrize("max_events,reason", [(100, "backend_error"), (1, "event_limit_exceeded")])

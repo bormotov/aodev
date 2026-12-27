@@ -215,6 +215,28 @@ def test_review_round_runs_role_specific_serial_phases(tmp_path: Path) -> None:
         messages = client.get(f"{session}/messages").json()["items"]
         assert len(messages) == 1
         assert "Launch draft" in json.dumps(messages)
+        info = client.get("/v1/info").json()
+        collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
+        destination = checked(
+            client.post(collection, json={"name": "Moved review"}), 201, "project"
+        )
+        destination_path = f"{collection}/{destination['id']}"
+        checked(
+            client.patch(destination_path, json={"board_enabled": True}, headers=MERGE),
+            200,
+            "project",
+        )
+        destination_board = f"{destination_path}/board"
+        moved = client.patch(session, json={"project_id": destination["id"]}, headers=MERGE)
+        assert moved.status_code == 200 and moved.json()["project_id"] == destination["id"]
+        reopened = checked(client.get(session), 200, "session")
+        assert reopened["scenario"]["result_id"] == scenario["result_id"]
+        source_result = checked(
+            client.get(f"{board}/results/{scenario['result_id']}"), 200, "project_board_result"
+        )
+        assert source_result["id"] == scenario["result_id"]
+        destination_results = client.get(f"{destination_board}/results").json()["items"]
+        assert scenario["result_id"] not in {item["id"] for item in destination_results}
 
 
 def test_review_empty_review_publishes_unchanged_draft(tmp_path: Path) -> None:
@@ -434,6 +456,22 @@ def test_review_defers_system_input_until_completion_and_releases_session(tmp_pa
         run = launch_review(client, card, board, body)
         session = f"/v1/sessions/{run['session_id']}"
         wait_until(lambda: backend.blocked, timeout=5)
+        active_workspace = checked(client.get("/v1/info"), 200, "info")["active_workspace_id"]
+        destination = checked(
+            client.post(
+                f"/v1/workspaces/{active_workspace}/projects",
+                json={"name": "Busy review destination"},
+            ),
+            201,
+            "project",
+        )
+        before_move = checked(client.get(session), 200, "session")
+        rejected_move = client.patch(session, json={"project_id": destination["id"]}, headers=MERGE)
+        assert rejected_move.status_code == 409
+        assert rejected_move.json()["code"] == "session_busy"
+        assert (
+            checked(client.get(session), 200, "session")["project_id"] == before_move["project_id"]
+        )
         from aodev_core.authors import runtime_author
 
         assert client.portal is not None

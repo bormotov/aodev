@@ -41,7 +41,13 @@ styling in `web/src/style.css`.
 - Sidebar sessions are grouped by stored project via
   `web/src/features/sessions/groupSessionsByProject.ts`: every project in the active workspace appears
   in server order, projectless sessions follow in a final No project section, and each project
-  heading offers a plus action to create a session there through `#/new/<project-id>`. Filtering
+  row has its own disclosure, New chat action, settings menu and (when enabled) inert board shortcut.
+  Root sessions are indented under their project while branch nesting, activity sections and Older
+  sessions remain intact. Disclosure state is scoped to the API connection and workspace; filtering
+  temporarily reveals matches. With `session-project-move`, a session's overflow menu offers Move to
+  with every workspace project followed by No project. The current membership is marked and disabled;
+  a move patches only `project_id`, keeps the conversation open, expands its destination and refreshes
+  the session and sidebar data. Legacy connections do not show the action. Filtering
   searches only already-loaded pages and says so; it is not server-side search. Local calendar date
   buckets remain only in compact last-activity labels. Keep paging, rename and delete working
   alongside them. The expanded desktop sidebar is resizable through its separator, with a 260-pixel
@@ -83,7 +89,7 @@ styling in `web/src/style.css`.
 | Agent selects an integration | Agent settings, Integrations (Native or MCP) | System → Integrations, Agents selecting this integration |
 | Agent directly attaches a managed Skill | Agent settings, Skills | Managed Skill settings, Agents directly attaching this Skill |
 | Integration references a managed Skill | System → Integrations, saved Markdown instructions | Managed Skill settings, Integrations referencing this Skill |
-| Session belongs to a project | New chat, Project selection or the project’s new-chat action | Project settings, Project sessions |
+| Session belongs to a project | New chat, Project selection, project new-chat action or session menu → Move to | Project settings, Project sessions in the sidebar |
 | Disk Skill belongs to a project | Skill file in a stored project's configured directory | Project settings, Project Skills |
 | Session uses an agent | New chat, Agent selection | Agent settings, Chats affected by these settings. The summary uses a 24-hour cutoff, shows up to five recent titles, and counts the remaining chats. |
 | Session selects extra roles | New chat, Agent role in this chat | Role settings, Agents and sessions referencing this role. Archived roles stay referenced by sessions and are reported as unavailable until restored. |
