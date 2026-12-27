@@ -22,6 +22,7 @@ class ProjectBoardTaskType(Enum):
     improvement = "improvement"
     ideas = "ideas"
     review = "review"
+    debate = "debate"
 
 
 class ProjectBoardCardRunHistoryItem(BaseModel):

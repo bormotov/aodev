@@ -20,9 +20,12 @@ reviewable participant selection initialized from the current session, with expl
 Remove controls and a visible one-to-four member bound. Explain a blank card description beside
 the disabled Run action. Keep retry errors and stale type conflicts beside the dialog controls;
 history links must identify unavailable chats without presenting dead links. Gate Ideas on
-`scenario-runs-ideas` and Review on `scenario-runs-review`; omit Review controls and fields on
-Ideas-only servers. For Review, keep the holder and round-limit controls beside the participant
-picker, require a holder after removals and keep the attachment as reference material.
+`scenario-runs-ideas`, Review on `scenario-runs-review` and Debate on `scenario-runs-debate`;
+omit unsupported scenario controls and fields. For Review, keep the holder and round-limit
+controls beside the participant picker, require a holder after removals and keep the attachment
+as reference material. For Debate, keep the round-limit control beside the participant picker,
+omit holder and proposal controls, and stage human closures, constraints and questions in the
+chat with a visible warning that only Continue saves them.
 | Backend settings | System Backends tab: the list selects the backend and the detail shows its settings |
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
 | Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; current agent values in conversation Details |

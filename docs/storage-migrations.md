@@ -365,3 +365,18 @@ To roll back, stop the server and restore the verified `<session-db>.bak-46`
 with matching version 46 code. For upgrades from an earlier version, restore its
 original-version backup and matching code. Later Review launches, decisions,
 published documents and other session changes are absent from the restored database.
+
+## Session database version 48
+
+Version 48 widens Board card and launch types and scenario phase checks for
+Debate. It preserves the IDs, launch digests, reference snapshots, history
+and results for Ideas and Review, including runs whose chats were deleted.
+Board enablement and existing Review threads and decisions are copied through
+with their original references. Debate snapshots and continuation receipts
+start empty. The migration checks foreign keys before commit.
+
+Before downgrading, disable Debate launches and cancel any active Debate
+runs, including those waiting for Continue. To return to version 47, stop
+the service and restore the verified `<session-db>.bak-47` with matching code.
+Use the original-version backup when skipping versions. Preserve the upgraded
+database if you need its later Board results or session writes.

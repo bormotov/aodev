@@ -19,6 +19,7 @@ class ProjectBoardTaskType(Enum):
     improvement = "improvement"
     ideas = "ideas"
     review = "review"
+    debate = "debate"
 
 
 class AgentParticipantCreate(BaseModel):
@@ -184,7 +185,7 @@ class ProjectBoardCardRunCreate1(BaseModel):
         None, description=("Review only. Zero-based position in the confirmed roster."), ge=0, le=3
     )
     max_rounds: int | None = Field(
-        None, description=("Review only. Defaults to 3 when omitted."), ge=1, le=10
+        None, description=("Review and Debate only. Defaults to 3 when omitted."), ge=1, le=10
     )
     input_result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
@@ -203,7 +204,7 @@ class ProjectBoardCardRunCreate2(BaseModel):
         None, description=("Review only. Zero-based position in the confirmed roster."), ge=0, le=3
     )
     max_rounds: int | None = Field(
-        None, description=("Review only. Defaults to 3 when omitted."), ge=1, le=10
+        None, description=("Review and Debate only. Defaults to 3 when omitted."), ge=1, le=10
     )
     input_result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 

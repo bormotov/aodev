@@ -337,7 +337,7 @@
           "name": "scenario",
           "type": "scenario_progress.json",
           "required": false,
-          "description": "Current Ideas or Review scenario progress, when present.",
+          "description": "Current Ideas, Review or Debate scenario progress, when present.",
           "inspection": "Only the allowlisted scoped projection for this resource.",
           "proposal": "Excluded from configuration proposals."
         }
@@ -732,6 +732,7 @@
         "project-board-runs",
         "scenario-runs-ideas",
         "scenario-runs-review",
+        "scenario-runs-debate",
         "session-panel",
         "openspec",
         "project-skill-catalog",

@@ -3460,3 +3460,231 @@ it("keeps Ideas results unchanged for Ideas-only servers", async () => {
   ).toBeNull();
   expect(screen.queryByRole("region", { name: "Accepted risks" })).toBeNull();
 });
+
+const debateConnection = {
+  ...connection,
+  capabilities: [
+    "sessions",
+    "projects",
+    "project-kanban-board",
+    "session-panel",
+    "scenario-runs-ideas",
+    "scenario-runs-debate",
+  ],
+  active_workspace_id: "workspace-a",
+  panel: { open: false, tab: "board" },
+};
+
+function debateScenario(overrides: Record<string, unknown> = {}) {
+  return {
+    message_id: "message-1",
+    phase: "waiting",
+    completed_steps: 2,
+    total_steps: 2,
+    failure_count: 1,
+    status: "running",
+    result_id: null,
+    debate: {
+      round: 1,
+      max_rounds: 3,
+      ideas: [
+        {
+          id: "idea-1",
+          author: { membership_id: "one", agent_id: "helper", name: "One" },
+          original_text: "Pilot",
+          text: "Pilot",
+          introduced_round: 0,
+          unexamined: false,
+          status: "open",
+          revisions: [],
+        },
+      ],
+      objections: [
+        {
+          id: "objection-1",
+          idea_id: "idea-1",
+          critic: { membership_id: "two", agent_id: "helper", name: "Two" },
+          round: 1,
+          argument: "Cost risk",
+          criterion: "Budget",
+          status: "outstanding",
+          exchanges: [
+            {
+              round: 1,
+              actor: { membership_id: "one", agent_id: "helper", name: "One" },
+              kind: "reply",
+              reason: "Addressed",
+              argument: "Reuse equipment",
+            },
+          ],
+        },
+      ],
+      user_input: [],
+      failures: ["Two seed failed."],
+    },
+    ...overrides,
+  };
+}
+
+function debateSession(scenario: Record<string, unknown> = debateScenario()) {
+  return {
+    id: "s1",
+    title: "Debate chat",
+    active_turn_id: null,
+    project_id: "p1",
+    session_participants: [
+      { kind: "user", id: "local-human" },
+      { kind: "agent", id: "one", agent_id: "helper", display_name: "One" },
+      { kind: "agent", id: "two", agent_id: "helper", display_name: "Two" },
+    ],
+    scenario,
+  };
+}
+
+function mockDebateChat({
+  session,
+  result,
+}: {
+  session: () => Record<string, unknown>;
+  result?: Record<string, unknown>;
+}) {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}") return { data: session() };
+    if (path === reviewProjectPath) {
+      return {
+        data: {
+          id: "p1",
+          workspace_id: "workspace-a",
+          name: "Debate project",
+          directory: null,
+          board_enabled: true,
+        },
+      };
+    }
+    if (path === reviewBoardPath) {
+      return {
+        data: {
+          project_id: "p1",
+          columns: [],
+          cards: [
+            {
+              id: "card-1",
+              column_id: "back",
+              title: "Debate card",
+              description: "Debate brief.",
+              taker: null,
+              task_type: "debate",
+            },
+          ],
+          transitions: [],
+        },
+      };
+    }
+    if (path.endsWith("/board/cards/{card_id}/runs")) {
+      return {
+        data: {
+          items: [
+            {
+              launch_id: "launch-1",
+              session_id: "s1",
+              task_type: "debate",
+              created_at: "2026-01-01T00:00:00Z",
+              available: true,
+              scenario_status: "running",
+            },
+          ],
+        },
+      };
+    }
+    if (path.endsWith("/board/results/{result_id}")) return { data: result };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    if (path.endsWith("/commands/invocations"))
+      return { data: { items: [], next_cursor: null } };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+}
+
+it("shows Debate progress, attributed exchanges and waiting controls in chat", async () => {
+  mockDebateChat({ session: () => debateSession() });
+  renderChat(debateConnection);
+  const region = await screen.findByRole("region", { name: "Debate result" });
+  expect(
+    await within(region).findByText(
+      "Debate · round 1 of 3 · Waiting · 2/2 steps · 1 failures",
+    ),
+  ).toBeVisible();
+  expect(within(region).getByText("Pilot")).toBeVisible();
+  expect(within(region).getByText("Cost risk")).toBeVisible();
+  expect(within(region).getByText(/Addressed — Reuse equipment/)).toBeVisible();
+  expect(within(region).getByText("Two seed failed.")).toBeVisible();
+  expect(
+    within(region).getByText(
+      "Edits are staged locally. Only Continue saves them.",
+    ),
+  ).toBeVisible();
+  await waitFor(() =>
+    expect(
+      within(region).getByRole("button", { name: "Continue" }),
+    ).toBeEnabled(),
+  );
+  expect(within(region).getByRole("button", { name: "Stop" })).toBeEnabled();
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeDisabled();
+});
+
+it("renders a published Debate result in chat without active controls", async () => {
+  mockDebateChat({
+    session: () =>
+      debateSession(
+        debateScenario({
+          status: "completed",
+          phase: "publication",
+          completed_steps: 2,
+          result_id: "debate-result",
+        }),
+      ),
+    result: {
+      id: "debate-result",
+      card_id: "card-1",
+      launch_id: "launch-1",
+      created_at: "2026-01-01T00:00:00Z",
+      kind: "debate",
+      title: "Debate outcome",
+      failures: [],
+      options: [],
+      unscored_option_ids: [],
+      debate: {
+        rounds: 1,
+        stop_reason: "no_new_arguments_or_ideas",
+        survivors: [
+          {
+            id: "idea-1",
+            author: { membership_id: "one", agent_id: "helper", name: "One" },
+            original_text: "Pilot",
+            text: "Pilot",
+            introduced_round: 0,
+            unexamined: false,
+            status: "open",
+            revisions: [],
+          },
+        ],
+        withdrawals: [],
+        disputes: [],
+        objections: [],
+        user_input: [],
+      },
+    },
+  });
+  renderChat(debateConnection);
+  const region = await screen.findByRole("region", { name: "Debate result" });
+  expect(await within(region).findByText("Debate outcome")).toBeVisible();
+  expect(within(region).getByText("Pilot")).toBeVisible();
+  expect(
+    within(region).getByText(
+      /Stopped because the round added no new arguments or ideas\./,
+    ),
+  ).toBeVisible();
+  expect(within(region).queryByRole("button", { name: "Continue" })).toBeNull();
+  expect(within(region).queryByRole("button", { name: "Stop" })).toBeNull();
+});

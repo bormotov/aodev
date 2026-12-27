@@ -92,6 +92,12 @@ class Phase(Enum):
     review = "review"
     revision = "revision"
     decision = "decision"
+    seed = "seed"
+    critique = "critique"
+    reply = "reply"
+    verdict = "verdict"
+    new_ideas = "new_ideas"
+    waiting = "waiting"
     publication = "publication"
 
 
@@ -139,6 +145,77 @@ class ReviewDecision(BaseModel):
     round: int = Field(..., ge=1, le=10)
 
 
+class Failure(RootModel[str]):
+    root: str = Field(..., pattern="\\S")
+
+
+class Status2(Enum):
+    open = "open"
+    revised = "revised"
+    disputed = "disputed"
+    withdrawn = "withdrawn"
+
+
+class DebateRevision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    author: ReviewMember
+    text: str = Field(..., pattern="\\S")
+
+
+class ActorKind(Enum):
+    user = "user"
+    agent = "agent"
+
+
+class DebateWithdrawal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    actor_kind: ActorKind
+    actor_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    actor_name: str
+    reason: str = Field(..., pattern="\\S")
+
+
+class Status3(Enum):
+    outstanding = "outstanding"
+    resolved = "resolved"
+    archived = "archived"
+
+
+class Kind(Enum):
+    reply = "reply"
+    resolved = "resolved"
+    disputed = "disputed"
+
+
+class DebateExchange(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    actor: ReviewMember
+    kind: Kind
+    reason: str = Field(..., pattern="\\S")
+    argument: str | None = Field(..., pattern="\\S")
+
+
+class Constraint(RootModel[str]):
+    root: str = Field(..., pattern="\\S")
+
+
+class DebateAnswer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    author: ReviewMember
+    text: str = Field(..., pattern="\\S")
+
+
 class Participant(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -148,7 +225,7 @@ class Participant(BaseModel):
     label: str | None = None
 
 
-class Kind(Enum):
+class Kind1(Enum):
     user = "user"
     agent = "agent"
 
@@ -157,7 +234,7 @@ class SessionParticipant(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    kind: Kind = Field(..., description="Membership kind.")
+    kind: Kind1 = Field(..., description="Membership kind.")
     id: str = Field(
         ...,
         description=("Opaque membership identifier, unique within the session."),
@@ -240,7 +317,7 @@ class Skill(BaseModel):
     provenance: Provenance | None = None
 
 
-class Status2(Enum):
+class Status4(Enum):
     running = "running"
     finished = "finished"
     failed = "failed"
@@ -333,7 +410,7 @@ class Usage(BaseModel):
     completion_tokens: int | None = Field(None, ge=0)
 
 
-class Kind1(Enum):
+class Kind2(Enum):
     repetition_detected = "repetition_detected"
 
 
@@ -346,7 +423,7 @@ class Interruption(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    kind: Kind1 = Field(..., description="Why generation was interrupted.")
+    kind: Kind2 = Field(..., description="Why generation was interrupted.")
     part: Part = Field(..., description="Content part the detection triggered on.")
     sample: str = Field(
         ...,
@@ -485,6 +562,44 @@ class ReviewThread(BaseModel):
     decision: ReviewDecision | None = None
 
 
+class DebateIdea(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: ReviewMember
+    original_text: str = Field(..., pattern="\\S")
+    text: str = Field(..., pattern="\\S")
+    introduced_round: int = Field(..., ge=0, le=10)
+    unexamined: bool
+    status: Status2
+    revisions: list[DebateRevision]
+    withdrawal: DebateWithdrawal | None = None
+
+
+class DebateObjection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    idea_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    critic: ReviewMember
+    round: int = Field(..., ge=1, le=10)
+    argument: str = Field(..., pattern="\\S")
+    criterion: str = Field(..., pattern="\\S")
+    exchanges: list[DebateExchange]
+    status: Status3
+
+
+class DebateQuestion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    text: str = Field(..., pattern="\\S")
+    answers: list[DebateAnswer]
+
+
 class Turn(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -495,7 +610,7 @@ class Turn(BaseModel):
         description=("Id of the session this turn belongs to."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
-    status: Status2 = Field(
+    status: Status4 = Field(
         ..., description=("Turn status. Exactly one terminal status when not running.")
     )
     reason: str | None = Field(
@@ -710,6 +825,29 @@ class ReviewProgress(BaseModel):
     failures: list[str]
 
 
+class DebateInput(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    actor_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    actor_name: str
+    constraints: list[Constraint]
+    questions: list[DebateQuestion]
+
+
+class DebateProgress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    max_rounds: int = Field(..., ge=1, le=10)
+    ideas: list[DebateIdea]
+    objections: list[DebateObjection]
+    user_input: list[DebateInput]
+    failures: list[Failure]
+
+
 class ScenarioProgress(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -721,6 +859,7 @@ class ScenarioProgress(BaseModel):
     failure_count: int = Field(..., ge=0)
     status: Status1
     review: ReviewProgress | None = None
+    debate: DebateProgress | None = None
     result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
@@ -854,7 +993,7 @@ class Session(BaseModel):
     lineage: SessionLineage | None = None
     assignment: DelegatedAssignment | None = None
     scenario: ScenarioProgress | None = Field(
-        None, description=("Current Ideas or Review scenario progress, when present.")
+        None, description=("Current Ideas, Review or Debate scenario progress, when present.")
     )
 
 

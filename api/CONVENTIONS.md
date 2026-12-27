@@ -98,6 +98,10 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `project_board_run_conflict` | 409 | A launch identifier was reused with different input |
 | `project_board_review_comment_not_found` | 404 | The Review thread is missing or inaccessible |
 | `project_board_review_comment_conflict` | 409 | The thread cannot accept this closure in its current state |
+| `project_board_debate_not_found` | 404 | The Debate run or board is unavailable in this scope |
+| `project_board_debate_conflict` | 409 | The round is stale, another continuation won or the run ended |
+| `project_board_debate_invalid` | 422 | The continuation contains malformed or inapplicable edits |
+| `project_board_debate_human_required` | 403 | The caller cannot continue a Debate as a human |
 | `project_board_task_type_conflict` | 409 | The card task type changed after launch review |
 | `project_board_move_conflict` | 409 | The action is unavailable in the card's current column |
 | `openspec_unavailable` | 404 | The selected project has not enabled OpenSpec support |
@@ -160,6 +164,37 @@ closure records accepted risk and one `board.updated` event. A replay returns
 the committed decision. An author resolution or a run that ended before the
 closure returns a conflict. Completed Review results have `kind: review` and
 a `review` detail object. A missing kind identifies a legacy Ideas result.
+
+Debate requires `scenario-runs-debate`, which depends on `scenario-runs-ideas`
+and `project-board-runs`. Review support is independent. Launch with two to four
+ordered memberships and optional `max_rounds` (integer 1–10, default 3) and
+`input_result_id`. Replay compares the effective limit and reference along with
+the ordered roster. Debate rejects `holder_index` and `max_proposals`. Board
+creation, classification and launch requests specifying Debate require the
+capability and receive `400 validation_error` when it is unavailable.
+
+Session scenario progress carries `debate` with attributed ideas, exchanges,
+failures and committed user input. Phases are `seed`, `critique`, `reply`,
+`verdict`, `new_ideas`, `waiting` and `publication`. While waiting, the
+status remains `running` and the step counts describe the last settled phase.
+The session remains busy even when there is no active turn.
+
+POST to `/board/cards/{card_id}/runs/{launch_id}/debate/continue` with a human
+credential, the completed `round`, and arrays for `closures`, `constraints`
+and `questions`. Each closure names an active idea once and gives a nonblank
+reason. Empty arrays are valid. The server checks board access and scope before
+replay and attributes edits to the authenticated human. The first acceptance
+commits all edits, starts exactly one next round and emits one `board.updated`
+event. An identical retry by that human returns current progress. Stop or
+restart releases the session, with no publication or late dispatch.
+
+Debate results use `kind: debate` with a `debate` detail object and empty
+ranking arrays. The result retains the source card, the stop reason, surviving
+and withdrawn ideas, exchange history, open dispute IDs and committed user
+input. Round-zero ideas came from the independent seed phase. Ideas introduced
+at the end of the last round are marked unexamined. The shared `failures` array
+lists disclosure messages. Results remain readable and attachable after the
+original chat is deleted.
 
 A matching creation retry returns `201`, the same `Location` and the card's
 current state. Use a new creation identifier for each intended card, including

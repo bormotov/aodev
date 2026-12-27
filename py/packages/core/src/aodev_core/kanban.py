@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from aodev_core.debate import DebateAssignment, DebateContinuation
 from aodev_core.domain import Author, Session, SessionAgentMemberConfig, Turn
 from aodev_core.review import ReviewThread
 from aodev_core.scenario_runs import ScenarioPhase, ScenarioProgress, ScenarioStatus
@@ -36,6 +37,7 @@ class BoardTaskType(StrEnum):
     IMPROVEMENT = "improvement"
     IDEAS = "ideas"
     REVIEW = "review"
+    DEBATE = "debate"
 
 
 _WORKFLOW = {
@@ -78,6 +80,14 @@ class BoardReviewCommentNotFound(LookupError):
 
 class BoardReviewCommentConflict(RuntimeError):
     """The requested human decision is incompatible with the committed state."""
+
+
+class BoardDebateNotFound(LookupError):
+    """A Debate run is unavailable in the selected scope."""
+
+
+class BoardDebateConflict(RuntimeError):
+    """A Debate continuation is incompatible with the committed state."""
 
 
 class BoardTaskTypeConflict(RuntimeError):
@@ -142,10 +152,11 @@ class BoardRunLaunch:
             not isinstance(member, SessionAgentMemberConfig) for member in self.participants
         ):
             raise ValueError("launch participants must be session agent member configs")
-        if self.task_type is BoardTaskType.IDEAS and not 2 <= len(self.participants) <= 4:
-            raise ValueError("Ideas launch must contain between two and four agent memberships")
-        if self.task_type is BoardTaskType.REVIEW and not 2 <= len(self.participants) <= 4:
-            raise ValueError("Review launch must contain between two and four agent memberships")
+        if self.task_type in (BoardTaskType.IDEAS, BoardTaskType.REVIEW, BoardTaskType.DEBATE):
+            if not 2 <= len(self.participants) <= 4:
+                raise ValueError(
+                    f"{self.task_type.title()} launch must contain two to four agent memberships"
+                )
         if not 1 <= len(self.participants) <= 4:
             raise ValueError("launch must contain between one and four agent memberships")
         names = tuple(member.display_name.casefold() for member in self.participants)
@@ -167,12 +178,15 @@ class BoardRunLaunch:
                 self.participants
             ):
                 raise ValueError("Review requires the holder index in the confirmed roster")
+        elif self.holder_index is not None:
+            raise ValueError("holder index is only valid for Review launches")
+        if self.task_type in (BoardTaskType.REVIEW, BoardTaskType.DEBATE):
             if self.max_rounds is None:
                 object.__setattr__(self, "max_rounds", 3)
             elif type(self.max_rounds) is not int or not 1 <= self.max_rounds <= 10:
-                raise ValueError("Review round limit must be an integer from one to ten")
-        elif self.holder_index is not None or self.max_rounds is not None:
-            raise ValueError("holder and round limit are only valid for Review launches")
+                raise ValueError("round limit must be an integer from one to ten")
+        elif self.max_rounds is not None:
+            raise ValueError("round limit is only valid for Review and Debate launches")
         if self.input_result_id is not None and (
             not isinstance(self.input_result_id, str) or not self.input_result_id.strip()
         ):
@@ -226,6 +240,21 @@ class BoardReviewTurn:
     progress: ScenarioProgress
     assigned: tuple[ReviewThread, ...]
     input_result_document: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class BoardDebateTurn:
+    turn: Turn
+    progress: ScenarioProgress
+    assignment: DebateAssignment
+    input_result_document: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class BoardDebateContinuation:
+    session_id: str
+    progress: ScenarioProgress
+    replayed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,3 +388,28 @@ class ProjectBoardReviewStore(ProjectBoardStore, Protocol):
     async def publish_board_review_result(
         self, session_id: str, round_number: int, result_id: str, created_at: str
     ) -> bool: ...
+
+
+@runtime_checkable
+class ProjectBoardDebateStore(ProjectBoardStore, Protocol):
+    async def get_board_debate_turn(self, session_id: str) -> BoardDebateTurn | None: ...
+
+    async def settle_board_debate_turn(
+        self,
+        session_id: str,
+        turn_id: str,
+        round_number: int,
+        phase: ScenarioPhase,
+        response: object,
+    ) -> ScenarioProgress | None: ...
+
+    async def continue_board_debate(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        launch_id: str,
+        request: DebateContinuation,
+        actor: Author,
+        actor_name: str,
+    ) -> BoardDebateContinuation: ...

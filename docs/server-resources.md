@@ -122,8 +122,9 @@
   tool call. The bundled board Skills are offered on demand when their tools are available.
 - Project board runs: servers that also support agent sessions and group chats advertise
   `project-board-runs`. Cards default to `task` and accept `task`, `bug`, `feature`,
-  `improvement`, `ideas` when scenario-runs-ideas is also available, or `review` when
-  scenario-runs-review is also available at creation or through card PATCH. An authenticated human can POST a run with a launch ID, the
+  `improvement`, `ideas` when scenario-runs-ideas is also available, `review` when
+  scenario-runs-review is also available, or `debate` when scenario-runs-debate is also
+  available at creation or through card PATCH. An authenticated human can POST a run with a launch ID, the
   expected current type and one agent or two to four named agent memberships. The server reads the
   card description and project, rejects disabled boards, blank descriptions and stale type choices,
   then atomically creates a fresh session, its initial user message and turn, history link and one
@@ -157,6 +158,26 @@
   terminates the run without publishing. Completed documents are immutable `review` results
   with open disagreements separated from accepted risks and remain available for later
   attachment after source chat deletion.
+- Debate scenario runs: servers with the complete Debate execution and result store
+  advertise `scenario-runs-debate` alongside `scenario-runs-ideas` and `project-board-runs`.
+  Debate cards launch two to four memberships with optional `max_rounds` from 1 to 10
+  (default 3) and reject holder and proposal settings. Members first propose independent
+  ideas, then critique, reply, judge objections and add ideas in ordered phases. After each
+  nonfinal round the run waits for an authorized human to continue through the project board
+  continuation operation, which commits closures with reasons, appended constraints and
+  questions together. The chat remains busy across the pause and Stop or restart releases
+  it without publishing. Completed immutable `debate` results keep surviving and withdrawn
+  ideas, objections and exchanges, committed user input, failures and the stop reason, and
+  remain available for later attachment after source chat deletion.
+- Debate HTTP operations: the continuation operation is
+  `POST /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/runs/{launch_id}/debate/continue`.
+  It accepts the completed round and arrays of closures, constraints and questions, requires
+  a human credential, and returns current scenario progress. Access and scope checks run
+  before replay. An identical replay by the same human returns current progress without
+  scheduling work or emitting another board event; stale or conflicting edits return
+  `409 project_board_debate_conflict`, malformed or inapplicable edits return
+  `422 project_board_debate_invalid`, and unavailable boards or runs return
+  `404 project_board_debate_not_found`.
 
 ## Session panel
 

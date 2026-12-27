@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/debate_result.json",
+  "title": "DebateResult",
+  "type": "object",
+  "properties": {
+    "rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "stop_reason": {
+      "type": "string",
+      "enum": [
+        "round_limit",
+        "no_new_arguments_or_ideas"
+      ]
+    },
+    "survivors": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_idea.json"
+      }
+    },
+    "withdrawals": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_idea.json"
+      }
+    },
+    "disputes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true
+    },
+    "objections": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_objection.json"
+      }
+    },
+    "user_input": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_input.json"
+      }
+    }
+  },
+  "required": [
+    "rounds",
+    "stop_reason",
+    "survivors",
+    "withdrawals",
+    "disputes",
+    "objections",
+    "user_input"
+  ],
+  "additionalProperties": false
+}

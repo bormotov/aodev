@@ -5,8 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
+from typing import TYPE_CHECKING
 
 from aodev_core.review import ReviewProgress
+
+if TYPE_CHECKING:
+    from aodev_core.debate import DebateProgress
 
 
 class ScenarioPhase(StrEnum):
@@ -16,6 +20,12 @@ class ScenarioPhase(StrEnum):
     REVIEW = "review"
     REVISION = "revision"
     DECISION = "decision"
+    SEED = "seed"
+    CRITIQUE = "critique"
+    REPLY = "reply"
+    VERDICT = "verdict"
+    NEW_IDEAS = "new_ideas"
+    WAITING = "waiting"
     PUBLICATION = "publication"
 
 
@@ -116,6 +126,7 @@ class ScenarioProgress:
     status: ScenarioStatus
     result_id: str | None = None
     review: ReviewProgress | None = None
+    debate: DebateProgress | None = None
 
     def __post_init__(self) -> None:
         if not self.message_id.strip():

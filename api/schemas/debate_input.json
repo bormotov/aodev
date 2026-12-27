@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/debate_input.json",
+  "title": "DebateInput",
+  "type": "object",
+  "properties": {
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "actor_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "actor_name": {
+      "type": "string"
+    },
+    "constraints": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_question.json"
+      }
+    }
+  },
+  "required": [
+    "round",
+    "actor_id",
+    "actor_name",
+    "constraints",
+    "questions"
+  ],
+  "additionalProperties": false
+}

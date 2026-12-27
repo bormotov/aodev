@@ -5,12 +5,13 @@
   "type": "object",
   "properties": {
     "message_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
-    "phase": {"type": "string", "enum": ["proposal", "grouping", "scoring", "review", "revision", "decision", "publication"]},
+    "phase": {"type": "string", "enum": ["proposal", "grouping", "scoring", "review", "revision", "decision", "seed", "critique", "reply", "verdict", "new_ideas", "waiting", "publication"]},
     "completed_steps": {"type": "integer", "minimum": 0},
     "total_steps": {"type": "integer", "minimum": 1},
     "failure_count": {"type": "integer", "minimum": 0},
     "status": {"type": "string", "enum": ["running", "completed", "failed", "cancelled"]},
     "review": {"$ref": "https://aodev.dev/schemas/review_progress.json"},
+    "debate": {"$ref": "https://aodev.dev/schemas/debate_progress.json"},
     "result_id": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,128}$"}
   },
   "required": ["message_id", "phase", "completed_steps", "total_steps", "failure_count", "status"],

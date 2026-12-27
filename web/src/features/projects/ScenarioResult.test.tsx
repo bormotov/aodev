@@ -11,7 +11,7 @@ afterEach(() => cleanup());
 
 function renderResult(
   result: components["schemas"]["ProjectBoardResult"],
-  kindHint?: "ideas" | "review",
+  kindHint?: "ideas" | "review" | "debate",
 ) {
   const api = {
     GET: vi.fn().mockResolvedValue({ data: result }),
@@ -175,4 +175,162 @@ it("renders a legacy result without a kind as Ideas unchanged", async () => {
   ).toBeNull();
   expect(screen.queryByRole("region", { name: "Accepted risks" })).toBeNull();
   expect(screen.queryByText("Final draft")).toBeNull();
+});
+
+it("renders Debate survivors, withdrawals, disputes, user input and failures", async () => {
+  const one = {
+    membership_id: "one",
+    agent_id: "helper",
+    name: "One",
+  };
+  const two = {
+    membership_id: "two",
+    agent_id: "helper",
+    name: "Two",
+  };
+  const result: components["schemas"]["ProjectBoardResult"] = {
+    id: "debate-result",
+    card_id: "card",
+    launch_id: "launch",
+    created_at: "2026-01-01T00:00:00Z",
+    kind: "debate",
+    title: "Architecture debate",
+    failures: ["One verdict failed."],
+    options: [],
+    unscored_option_ids: [],
+    debate: {
+      rounds: 2,
+      stop_reason: "round_limit",
+      survivors: [
+        {
+          id: "idea-1",
+          author: one,
+          original_text: "Single queue",
+          text: "Single queue with a bound",
+          introduced_round: 0,
+          unexamined: false,
+          status: "disputed",
+          revisions: [
+            { round: 1, author: one, text: "Single queue with a bound" },
+          ],
+        },
+        {
+          id: "idea-3",
+          author: two,
+          original_text: "Phased rollout",
+          text: "Phased rollout",
+          introduced_round: 2,
+          unexamined: true,
+          status: "open",
+          revisions: [],
+        },
+      ],
+      withdrawals: [
+        {
+          id: "idea-2",
+          author: two,
+          original_text: "Dedicated queue",
+          text: "Dedicated queue",
+          introduced_round: 0,
+          unexamined: false,
+          status: "withdrawn",
+          revisions: [],
+          withdrawal: {
+            round: 1,
+            actor_kind: "agent",
+            actor_id: "two",
+            actor_name: "Two",
+            reason: "Too costly to maintain",
+          },
+        },
+      ],
+      disputes: ["objection-1"],
+      objections: [
+        {
+          id: "objection-1",
+          idea_id: "idea-1",
+          critic: two,
+          round: 1,
+          argument: "Contention risk",
+          criterion: "Bound queue latency",
+          status: "outstanding",
+          exchanges: [
+            {
+              round: 1,
+              actor: one,
+              kind: "reply",
+              reason: "Latency is bounded.",
+              argument: "Queue has a hard timeout.",
+            },
+            {
+              round: 2,
+              actor: two,
+              kind: "disputed",
+              reason: "No measurement.",
+              argument: null,
+            },
+          ],
+        },
+      ],
+      user_input: [
+        {
+          round: 1,
+          actor_id: "local-human",
+          actor_name: "User",
+          constraints: ["Use existing equipment"],
+          questions: [
+            {
+              id: "question-1-1",
+              text: "How much will it cost?",
+              answers: [{ author: one, text: "Ten units." }],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  renderResult(result, "debate");
+
+  expect(
+    await screen.findByRole("heading", { name: "Architecture debate" }),
+  ).toBeVisible();
+  expect(
+    screen.getByText("2 rounds · Stopped at the round limit."),
+  ).toBeVisible();
+  expect(screen.getByText("One verdict failed.")).toBeVisible();
+  const survivors = screen.getByRole("region", {
+    name: "Surviving ideas",
+  });
+  expect(
+    within(survivors).getAllByText("Single queue with a bound"),
+  ).toHaveLength(2);
+  expect(within(survivors).getByText("Phased rollout")).toBeVisible();
+  expect(within(survivors).getByText("Single queue")).toBeVisible();
+  expect(
+    within(survivors).getByText(
+      "Added in the final round and not yet examined.",
+    ),
+  ).toBeVisible();
+  const withdrawals = screen.getByRole("region", { name: "Withdrawals" });
+  expect(
+    within(withdrawals).getByText(/Withdrawn by Two \(agent\) · round 1/),
+  ).toBeVisible();
+  expect(
+    within(withdrawals).getByText(/Reason: Too costly to maintain/),
+  ).toBeVisible();
+  const disputes = screen.getByRole("region", { name: "Open disputes" });
+  expect(within(disputes).getByText("Contention risk")).toBeVisible();
+  expect(
+    within(disputes).getByText("Criterion: Bound queue latency"),
+  ).toBeVisible();
+  expect(
+    within(disputes).getByText(
+      /Latency is bounded\. — Queue has a hard timeout\./,
+    ),
+  ).toBeVisible();
+  expect(within(disputes).getByText(/No measurement\./)).toBeVisible();
+  const input = screen.getByRole("region", { name: "User input" });
+  expect(within(input).getByText("Use existing equipment")).toBeVisible();
+  expect(within(input).getByText("How much will it cost?")).toBeVisible();
+  expect(within(input).getByText(/Ten units\./)).toBeVisible();
 });

@@ -51,6 +51,7 @@ import type { ConnectionInfo } from "../connection/Connection";
 import { SessionPanel } from "../panel/SessionPanel";
 import { availablePanelTabs, panelTabAvailable } from "../panel/tabs";
 import { useSessionPanelEvents } from "../panel/useSessionPanelEvents";
+import { DebateProgress } from "../projects/DebateProgress";
 import { ReviewProgress } from "../projects/ReviewProgress";
 import { ScenarioResult } from "../projects/ScenarioResult";
 import { projectWorkspaceId, useProject } from "../projects/useProjects";
@@ -1254,7 +1255,11 @@ export function Chat({
   const reviewSupported = connection.capabilities.includes(
     "scenario-runs-review",
   );
-  const scenarioSupported = ideasSupported || reviewSupported;
+  const debateSupported = connection.capabilities.includes(
+    "scenario-runs-debate",
+  );
+  const scenarioSupported =
+    ideasSupported || reviewSupported || debateSupported;
   const session = useQuery({
     queryKey: ["session", sessionId],
     refetchInterval: (query) => {
@@ -2947,7 +2952,13 @@ export function Chat({
         {scenario && (
           <section
             className="board-form ideas-progress"
-            aria-label={scenario.review ? ui.reviewResult : ui.ideasResult}
+            aria-label={
+              scenario.review
+                ? ui.reviewResult
+                : scenario.debate
+                  ? ui.debateResult
+                  : ui.ideasResult
+            }
           >
             {scenario.review ? (
               <ReviewProgress
@@ -2957,6 +2968,16 @@ export function Chat({
                 sessionId={sessionId}
                 scenario={scenario}
                 reviewSupported={reviewSupported}
+                onStop={() => void stopAll()}
+              />
+            ) : scenario.debate ? (
+              <DebateProgress
+                api={api}
+                connection={connection}
+                projectId={session.data?.project_id}
+                sessionId={sessionId}
+                scenario={scenario}
+                debateSupported={debateSupported}
                 onStop={() => void stopAll()}
               />
             ) : (
@@ -2993,7 +3014,13 @@ export function Chat({
                 workspaceId={projectWorkspaceId(connection)}
                 projectId={session.data?.project_id}
                 resultId={scenario.result_id}
-                kindHint={scenario.review ? "review" : "ideas"}
+                kindHint={
+                  scenario.review
+                    ? "review"
+                    : scenario.debate
+                      ? "debate"
+                      : "ideas"
+                }
               />
             )}
           </section>

@@ -24,7 +24,7 @@ Each ordinary user message SHALL address a nonempty set of agent membership IDs.
 - **THEN** only B answers and B becomes the default
 
 ### Requirement: Serial answers
-For ordinary messages a group chat with multiple agent participants SHALL remain busy while processing one message, admitting each selected participant once in creation order unless stopped or interrupted. An individual turn failure or Stop current SHALL allow the next participant to start. Ideas and Review SHALL run serial turns by phase with distinct IDs per participation. Busy and deferred delivery rules SHALL span phase and round transitions. Agent output MUST NOT schedule answers.
+For ordinary messages a multi-agent chat SHALL stay busy for one message, admitting selected members once in creation order unless stopped or interrupted. An individual turn failure or Stop current SHALL allow the next participant to start. Ideas, Review and Debate SHALL run serial turns by phase with distinct IDs per participation. Busy and deferred delivery rules SHALL span phase and round transitions including Debate pauses. Agent output MUST NOT schedule answers.
 
 #### Scenario: Skip and continue
 - **WHEN** D, C and A are selected from A through D, A fails and the user cancels C
@@ -46,6 +46,11 @@ For ordinary messages a group chat with multiple agent participants SHALL remain
 - **WHEN** a reviewer comments, checks the holder's revision and comments again in a second round
 - **THEN** all three turns have distinct IDs and the same initiating input
 - **AND** ordinary messages receive 409 answers_pending between rounds while user blocker decisions and Stop remain available
+
+#### Scenario: Paused Debate
+- **WHEN** a Debate round ends awaiting the user and there is no active model turn
+- **THEN** ordinary sends still return 409 answers_pending and deferred input waits while Stop and Continue remain available
+- **AND** continuing schedules distinct turns under the original initiating message without changing ordinary recipient selection
 
 ### Requirement: Wait and stop
 An approval or structured input wait SHALL hold the current place until resolved or terminated. Stop all SHALL close its pending approvals, cancel the current execution, retain its partial visible answer marked cancelled and mark all waiting turns for that message cancelled without starting them.

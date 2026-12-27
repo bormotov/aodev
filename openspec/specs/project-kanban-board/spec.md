@@ -106,7 +106,7 @@ Every successful board mutation SHALL record one durable `board.updated` event f
 
 ### Requirement: Card task type
 
-Supporting boards SHALL expose a card's task type (`task`, `bug`, `feature`, `improvement`, plus `ideas` with `scenario-runs-ideas` and `review` with `scenario-runs-review`). Users SHALL be able to specify type at creation and edit the type in any column. These edits SHALL preserve the card's identity, column, taker, existing sessions and history.
+Supporting boards SHALL expose a card's task type (`task`, `bug`, `feature`, `improvement`, plus `ideas` with `scenario-runs-ideas`, `review` with `scenario-runs-review` and `debate` with `scenario-runs-debate`). Users SHALL be able to specify type at creation and edit the type in any column. These edits SHALL preserve the card's identity, column, taker, existing sessions and history.
 
 #### Scenario: Upgrade or omit the type
 
@@ -130,7 +130,7 @@ Supporting boards SHALL expose a card's task type (`task`, `bug`, `feature`, `im
 
 ### Requirement: Launch behavior by task type
 
-The server SHALL select launch behavior in code from the current card type. All four initial types SHALL use the same chat flow. For those four types, one confirmed agent SHALL start a regular chat and two to four SHALL start a group chat. Ideas and Review SHALL each start their fixed scenario with two to four confirmed memberships. The system SHALL neither persist a separate run mode nor accept one from clients.
+The server SHALL select launch behavior in code from the current card type. All four initial types SHALL use the same chat flow. For those four types, one confirmed agent SHALL start a regular chat and two to four SHALL start a group chat. Ideas, Review and Debate SHALL each start their fixed scenario with two to four confirmed memberships. The system SHALL neither persist a separate run mode nor accept one from clients.
 
 #### Scenario: Ideas needs a group
 - **WHEN** a user attempts to launch Ideas with one agent
@@ -148,7 +148,7 @@ The server SHALL select launch behavior in code from the current card type. All 
 
 ### Requirement: Participant selection for one launch
 
-Run in the Board tab SHALL open an editable selection initialized from the current chat's agent memberships in order. Users SHALL be able to add or remove agents. The picker SHALL preserve manual choices when the card type changes during review. For Ideas the picker SHALL require two to four members and offer an integer proposal limit of 1–10 per member, default three. Review SHALL require a holder and round limit in the picker. The card SHALL store no launch roster.
+Board Run SHALL start with current chat agents in order, allow additions and removals and preserve choices across type changes. For Ideas the picker SHALL require two to four members and offer an integer proposal limit of 1–10 per member, default three. Review SHALL require a holder and round limit in the picker. Debate SHALL offer a round limit of 1–10, default three, with two to four members. The card SHALL store no launch roster.
 
 #### Scenario: Start from a single-agent session
 
@@ -189,6 +189,25 @@ Servers SHALL advertise `scenario-runs-review` only with `project-board-runs` an
 - **WHEN** the server advertises Ideas without Review
 - **THEN** Ideas remains available and the client omits Review controls and fields
 
+### Requirement: Debate launch compatibility
+Servers SHALL advertise `scenario-runs-debate` only with `project-board-runs` and `scenario-runs-ideas`. Clients SHALL gate Debate controls and requests on this capability independently of Review. Debate SHALL accept an optional project reference and integer `max_rounds` from 1 to 10, default 3. Replay SHALL compare the effective limit and reference. Debate MUST reject holder and proposal settings.
+
+#### Scenario: Ideas alone
+- **WHEN** a server supports Ideas without Debate
+- **THEN** the client offers Ideas and omits Debate
+
+#### Scenario: Invalid launch
+- **WHEN** a Debate launch specifies one participant, a holder, a proposal limit or an invalid round limit
+- **THEN** no session, turn, history entry or board event is created and the request fails
+
+#### Scenario: Replay
+- **WHEN** the same launch is retried with explicit three after omitting the limit
+- **THEN** the same session returns and changing the limit to four instead returns 409 project_board_run_conflict
+
+#### Scenario: Reuse after deletion
+- **WHEN** a completed Debate chat is deleted
+- **THEN** its result remains readable from history and attachable to a later project run
+
 ### Requirement: Review source document
 Review SHALL use the nonblank description at launch as the entire initial draft. An optional project result SHALL provide reference material only. Publication SHALL preserve the original card and make the final document available for later attachment.
 
@@ -223,7 +242,7 @@ Only an explicit human start SHALL create a run. The server SHALL validate the e
 
 ### Requirement: Durable card run history
 
-Each accepted launch SHALL add one durable link to its session with the task type at creation. Users SHALL be able to open earlier chats from the card and launch again while a previous session is active. Later type edits SHALL apply only to subsequent launches. Ideas and Review history SHALL expose status and the completed result reference independently of chat availability. History SHALL survive restart and board disablement followed by re-enablement.
+Each accepted launch SHALL add one durable link to its session with the task type at creation. Users SHALL be able to open earlier chats from the card and launch again while a previous session is active. Later type edits SHALL apply only to subsequent launches. Ideas, Review and Debate history SHALL expose status and the completed result reference independently of chat availability. History SHALL survive restart and board disablement followed by re-enablement.
 
 #### Scenario: Concurrent work across edits
 

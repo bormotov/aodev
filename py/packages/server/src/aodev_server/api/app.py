@@ -35,6 +35,7 @@ from aodev_core.command_history import (
     CommandSessionEvent,
     TurnAdmissionStore,
 )
+from aodev_core.debate import DebateContinuation
 from aodev_core.delegation import DelegationExecutor, DelegationSettings
 from aodev_core.domain import (
     Agent,
@@ -101,6 +102,8 @@ from aodev_core.kanban import (
     BoardCardNotFound,
     BoardColumnNotFound,
     BoardCreationConflict,
+    BoardDebateConflict,
+    BoardDebateNotFound,
     BoardMoveConflict,
     BoardResultNotFound,
     BoardReviewCommentConflict,
@@ -110,6 +113,7 @@ from aodev_core.kanban import (
     BoardTaskType,
     BoardTaskTypeConflict,
     BoardUnavailable,
+    ProjectBoardDebateStore,
     ProjectBoardReviewStore,
     ProjectBoardStore,
 )
@@ -140,6 +144,7 @@ from aodev_core.protocols import (
     UserInputStore,
 )
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
+from aodev_core.scenario_runs import ScenarioValidationError
 from aodev_core.session_panel import SessionPanel, SessionPanelStore
 from aodev_core.skill_refs import SkillRef, managed_skill_paths
 from aodev_core.user_input import UserInputPhase, parse_user_input_submission
@@ -193,6 +198,7 @@ from aodev_server.api.mappers import (
     message_to_dto,
     problem_dto,
     project_to_dto,
+    scenario_progress_to_dto,
     session_to_json,
     tool_approval_request_to_json,
     turn_to_dto,
@@ -211,6 +217,7 @@ from aodev_server.api.models.agent_patch import MemoryTool as PatchMemoryTool
 from aodev_server.api.models.backend_model_catalog import (
     BackendModelCatalog as BackendModelCatalogDto,
 )
+from aodev_server.api.models.debate_continue import DebateContinue
 from aodev_server.api.models.disk_skill import DiskSkill as DiskSkillDto
 from aodev_server.api.models.integration import Integration as IntegrationDto
 from aodev_server.api.models.integration_patch import IntegrationPatch
@@ -1135,7 +1142,9 @@ def create_app(
         if board_runs_supported:
             capabilities.append("project-board-runs")
         if scenario_runs_supported:
-            capabilities.extend(("scenario-runs-ideas", "scenario-runs-review"))
+            capabilities.extend(
+                ("scenario-runs-ideas", "scenario-runs-review", "scenario-runs-debate")
+            )
         if openspec_store is not None:
             capabilities.append("openspec")
         if session_panel_supported:
@@ -3627,6 +3636,16 @@ def create_app(
             "project_board_review_comment_conflict",
             "Review comment decision conflict",
         ),
+        BoardDebateNotFound: (
+            404,
+            "project_board_debate_not_found",
+            "Debate run unavailable",
+        ),
+        BoardDebateConflict: (
+            409,
+            "project_board_debate_conflict",
+            "Debate continuation conflict",
+        ),
         BoardTaskTypeConflict: (409, "project_board_task_type_conflict", "Card type changed"),
         AgentNotFound: (404, "agent_not_found", "Agent not found"),
         AgentArchived: (409, "agent_archived", "Agent is archived"),
@@ -3693,6 +3712,10 @@ def create_app(
         task_type = (
             BoardTaskType(payload.task_type.value) if payload.task_type else BoardTaskType.TASK
         )
+        if task_type is BoardTaskType.DEBATE and not scenario_runs_supported:
+            return _agent_validation_problem(
+                request, "debate task type requires scenario-runs-debate", ["task_type"]
+            )
         if task_type is BoardTaskType.REVIEW and not scenario_runs_supported:
             return _agent_validation_problem(
                 request, "review task type requires scenario-runs-review", ["task_type"]
@@ -3732,6 +3755,10 @@ def create_app(
         payload = await _parse_board_body(request, ProjectBoardCardPatch)
         if isinstance(payload, JSONResponse):
             return payload
+        if payload.task_type.value == BoardTaskType.DEBATE.value and not scenario_runs_supported:
+            return _agent_validation_problem(
+                request, "debate task type requires scenario-runs-debate", ["task_type"]
+            )
         if payload.task_type.value == BoardTaskType.REVIEW.value and not scenario_runs_supported:
             return _agent_validation_problem(
                 request, "review task type requires scenario-runs-review", ["task_type"]
@@ -3785,19 +3812,15 @@ def create_app(
         if isinstance(payload, JSONResponse):
             return payload
         body = payload.root
-        review_settings = sorted(body.model_fields_set & {"holder_index", "max_rounds"})
+        is_debate = body.task_type.value == BoardTaskType.DEBATE.value
         is_review = body.task_type.value == BoardTaskType.REVIEW.value
-        if (is_review or review_settings) and not scenario_runs_supported:
+        if is_debate and not scenario_runs_supported:
             return _agent_validation_problem(
-                request,
-                "Review launch requires scenario-runs-review",
-                review_settings or ["task_type"],
+                request, "Debate launch requires scenario-runs-debate", ["task_type"]
             )
-        if review_settings and not is_review:
+        if is_review and not scenario_runs_supported:
             return _agent_validation_problem(
-                request,
-                "holder and round limit are only valid for Review launches",
-                review_settings,
+                request, "Review launch requires scenario-runs-review", ["task_type"]
             )
         if (
             body.task_type.value == BoardTaskType.IDEAS.value
@@ -3808,6 +3831,30 @@ def create_app(
                 request,
                 "scenario launch fields require scenario-runs-ideas",
                 ["task_type", "input_result_id"],
+            )
+        review_settings = sorted(body.model_fields_set & {"holder_index"})
+        if review_settings and not is_review:
+            return _agent_validation_problem(
+                request,
+                "holder index is only valid for Review launches",
+                review_settings,
+            )
+        if "max_rounds" in body.model_fields_set and not (is_review or is_debate):
+            return _agent_validation_problem(
+                request,
+                "round limit is only valid for Review and Debate launches",
+                ["max_rounds"],
+            )
+        if (is_review or is_debate) and "max_rounds" in body.model_fields_set:
+            if body.max_rounds is None:
+                return _agent_validation_problem(
+                    request, "max_rounds must be an integer from one to ten", ["max_rounds"]
+                )
+        if (is_review or is_debate) and "max_proposals" in body.model_fields_set:
+            return _agent_validation_problem(
+                request,
+                "proposal limit is only valid for Ideas launches",
+                ["max_proposals"],
             )
         if is_review:
             if isinstance(body, ProjectBoardCardRunCreate1):
@@ -3820,16 +3867,12 @@ def create_app(
                 return _agent_validation_problem(
                     request, "Review requires holder_index", ["holder_index"]
                 )
-            if "max_rounds" in body.model_fields_set and body.max_rounds is None:
-                return _agent_validation_problem(
-                    request, "max_rounds must be an integer from one to ten", ["max_rounds"]
-                )
-            if "max_proposals" in body.model_fields_set:
-                return _agent_validation_problem(
-                    request,
-                    "proposal limit is only valid for Ideas launches",
-                    ["max_proposals"],
-                )
+        if is_debate and isinstance(body, ProjectBoardCardRunCreate1):
+            return _agent_validation_problem(
+                request,
+                "Debate requires two to four agent participants",
+                ["agent_participants"],
+            )
         if isinstance(body, ProjectBoardCardRunCreate1):
             role_ids = tuple(item.root for item in (body.session_role_ids or ()))
             if role_ids and (role_api is None or not role_api.ready):
@@ -3920,6 +3963,74 @@ def create_app(
         )
         dto = ReviewThreadDto.model_validate(thread.to_dict())
         return _json_response(request, dto.model_dump(mode="json", exclude_none=True))
+
+    def _debate_invalid_problem(request: Request, errors: list[str] | None = None) -> JSONResponse:
+        return _problem_response(
+            request,
+            typ="https://aodev.dev/problems/project-board-debate-invalid",
+            title="Invalid Debate continuation",
+            status=422,
+            code="project_board_debate_invalid",
+            detail="The Debate continuation contains malformed or inapplicable edits.",
+            errors=errors,
+        )
+
+    async def continue_board_debate(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        assert isinstance(boards, ProjectBoardDebateStore)
+        actor = _viewer_author()
+        if actor.kind != "human":
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/project-board-debate-human-required",
+                title="Human required",
+                status=403,
+                code="project_board_debate_human_required",
+                detail="A human credential is required to continue a Debate.",
+            )
+        try:
+            raw = await request.body()
+        except Exception:
+            return _debate_invalid_problem(request, ["body"])
+        try:
+            payload = DebateContinue.model_validate_json(raw, strict=True)
+        except ValidationError as exc:
+            errors = sorted(
+                {".".join(str(part) for part in error["loc"]) or "body" for error in exc.errors()}
+            )
+            return _debate_invalid_problem(request, errors)
+        try:
+            continuation_request = DebateContinuation(
+                payload.round,
+                tuple((item.idea_id, item.reason) for item in payload.closures),
+                tuple(item.root for item in payload.constraints),
+                tuple(item.root for item in payload.questions),
+            )
+        except ScenarioValidationError as exc:
+            return _debate_invalid_problem(request, [str(exc)])
+        try:
+            continuation = await boards.continue_board_debate(
+                ws,
+                project,
+                request.path_params["card_id"],
+                request.path_params["launch_id"],
+                continuation_request,
+                actor,
+                "User",
+            )
+        except ScenarioValidationError as exc:
+            return _debate_invalid_problem(request, [str(exc)])
+        if not continuation.replayed:
+            turn = await runner.active_turn_for_session(continuation.session_id)
+            if turn is not None:
+                await runner.activate_board_run(turn)
+        return _json_response(
+            request,
+            scenario_progress_to_dto(continuation.progress).model_dump(
+                mode="json", exclude_unset=True
+            ),
+        )
 
     async def list_board_results(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
@@ -6020,6 +6131,11 @@ def create_app(
                         Route(
                             card + "/runs/{launch_id}/comments/{comment_id}/close",
                             _board_route(close_board_review_comment),
+                            methods=["POST"],
+                        ),
+                        Route(
+                            card + "/runs/{launch_id}/debate/continue",
+                            _board_route(continue_board_debate),
                             methods=["POST"],
                         ),
                     ]

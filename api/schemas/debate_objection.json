@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/debate_objection.json",
+  "title": "DebateObjection",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "idea_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "critic": {
+      "$ref": "https://aodev.dev/schemas/review_member.json"
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "argument": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "criterion": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "exchanges": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_exchange.json"
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "outstanding",
+        "resolved",
+        "archived"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "idea_id",
+    "critic",
+    "round",
+    "argument",
+    "criterion",
+    "exchanges",
+    "status"
+  ],
+  "additionalProperties": false
+}

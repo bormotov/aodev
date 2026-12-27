@@ -92,7 +92,9 @@ export function BoardTab({
     runEnabled && connection.capabilities.includes("scenario-runs-ideas");
   const reviewEnabled =
     runEnabled && connection.capabilities.includes("scenario-runs-review");
-  const resultsEnabled = ideasEnabled || reviewEnabled;
+  const debateEnabled =
+    runEnabled && connection.capabilities.includes("scenario-runs-debate");
+  const resultsEnabled = ideasEnabled || reviewEnabled || debateEnabled;
   const runs = useBoardRuns(
     api,
     connection.baseUrl,
@@ -212,6 +214,7 @@ export function BoardTab({
                 runEnabled={runEnabled}
                 ideasEnabled={ideasEnabled}
                 reviewEnabled={reviewEnabled}
+                debateEnabled={debateEnabled}
                 runs={runs.data?.items}
                 renderResult={
                   resultsEnabled
@@ -221,11 +224,19 @@ export function BoardTab({
                           workspaceId={workspaceId}
                           projectId={projectId}
                           resultId={id}
-                          kindHint={taskType === "review" ? "review" : "ideas"}
+                          kindHint={
+                            taskType === "review"
+                              ? "review"
+                              : taskType === "debate"
+                                ? "debate"
+                                : "ideas"
+                          }
                           summary={
                             taskType === "review"
                               ? ui.reviewResult
-                              : ui.ideasResult
+                              : taskType === "debate"
+                                ? ui.debateResult
+                                : ui.ideasResult
                           }
                         />
                       )
@@ -316,6 +327,7 @@ export function BoardTab({
               taskTypes={runEnabled}
               ideasEnabled={ideasEnabled}
               reviewEnabled={reviewEnabled}
+              debateEnabled={debateEnabled}
               pending={mutation.isPending}
               cancel={closeEditor}
               save={(body) =>

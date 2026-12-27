@@ -1,0 +1,9 @@
+{
+  "launch_id": "debate-1",
+  "task_type": "debate",
+  "agent_participants": [
+    {"agent_id": "agent-1", "display_name": "First"},
+    {"agent_id": "agent-1", "display_name": "Second"}
+  ],
+  "max_rounds": 3
+}

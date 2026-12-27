@@ -162,3 +162,40 @@ replies and any decision actor and round. A result without Review data and
 without a `kind` remains an Ideas result. Result rendering works with either
 result capability, and a completed result remains reusable as a project
 attachment for later runs.
+
+## Debate runs
+
+Servers that advertise `scenario-runs-debate` alongside `scenario-runs-ideas`
+and `project-board-runs` add Debate to the board's card types and run picker.
+Servers without the capability keep Debate out of card creation, type editing
+and the Run picker, including cards that already store the type. The Run
+picker requires two to four participants and an integer round limit from 1 to
+10, default 3; it omits holder and proposal controls. Launch requires a
+nonblank card description, which is the exact brief, and any attached project
+result is reference material only.
+
+While a Debate is active, the chat shows the round and limit, phase, settled
+and total steps, failures, attributed ideas with revisions and withdrawals,
+objections with criteria and exchange history, and committed user input.
+Stop remains available throughout. Between nonfinal rounds the run waits with
+status running and no active turn, so the composer stays unavailable and
+ordinary messages are rejected while the board or server can still release
+the session.
+
+During a waiting pause the chat includes an edits section for the next round:
+per-idea withdrawal checkboxes with required reasons, ordered constraint and
+question rows, and a warning that edits are staged locally and only Continue
+saves them. Unsaved edits are not sent by polling, double submission sends one
+request, and reloading discards unsaved edits while keeping committed input
+from the session snapshot. Continue commits the round and edits together and
+refreshes the session, board and result list. A conflict explains that the
+round changed and refreshes the view; unavailable and invalid failures stay
+local to the form.
+
+A completed Debate result renders in chat and from card history even when the
+original chat is unavailable. It shows the stop reason, rounds used, failures,
+surviving ideas with their latest text and revision history, unexamined final
+additions, withdrawals with actor, round and reason, open disputes linked to
+surviving objections, other objection history, and committed user input with
+constraints, questions and attributed answers. Completed Debate results remain
+selectable as project attachments for later runs.

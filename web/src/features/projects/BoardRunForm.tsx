@@ -93,6 +93,8 @@ export function BoardRunForm({
   );
   const ideas = taskType === "ideas";
   const review = taskType === "review";
+  const debate = taskType === "debate";
+  const needsRoundLimit = review || debate;
   const [limit, setLimit] = useState("3");
   const [rounds, setRounds] = useState("3");
   const [inputResultId, setInputResultId] = useState("");
@@ -114,14 +116,14 @@ export function BoardRunForm({
     active.find((agent) => agent.id === member.agent_id)?.name ??
     `Member ${index + 1}`;
   const valid =
-    members.length >= (ideas || review ? 2 : 1) &&
+    members.length >= (ideas || review || debate ? 2 : 1) &&
     (!ideas ||
       (Number.isInteger(limitNumber) &&
         limitNumber >= 1 &&
         limitNumber <= 10)) &&
-    (!review ||
-      (holderIndex >= 0 &&
-        Number.isInteger(roundsNumber) &&
+    (!review || holderIndex >= 0) &&
+    (!needsRoundLimit ||
+      (Number.isInteger(roundsNumber) &&
         roundsNumber >= 1 &&
         roundsNumber <= 10)) &&
     inputAvailable &&
@@ -149,7 +151,7 @@ export function BoardRunForm({
       members,
       ideas ? limitNumber : null,
       review ? holderIndex : null,
-      review ? roundsNumber : null,
+      needsRoundLimit ? roundsNumber : null,
       inputResultId,
     ]);
     if (attempt.current?.key !== key) {
@@ -180,9 +182,8 @@ export function BoardRunForm({
             task_type: taskType,
             ...attachment,
             ...(ideas ? { max_proposals: limitNumber } : {}),
-            ...(review
-              ? { holder_index: holderIndex, max_rounds: roundsNumber }
-              : {}),
+            ...(review ? { holder_index: holderIndex } : {}),
+            ...(needsRoundLimit ? { max_rounds: roundsNumber } : {}),
             agent_participants: members.map((member, index) => ({
               agent_id: member.agent_id,
               display_name:
@@ -265,35 +266,35 @@ export function BoardRunForm({
             </div>
           ))}
           {review && (
-            <>
-              <label>
-                {ui.reviewHolder}
-                <select
-                  value={holderKey ?? ""}
-                  disabled={pending}
-                  onChange={(event) => setHolderKey(event.target.value || null)}
-                >
-                  <option value="">{ui.reviewSelectHolder}</option>
-                  {members.map((member, index) => (
-                    <option key={member.key} value={member.key}>
-                      {memberName(member, index)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                {ui.reviewRoundLimit}
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  step={1}
-                  value={rounds}
-                  disabled={pending}
-                  onChange={(event) => setRounds(event.target.value)}
-                />
-              </label>
-            </>
+            <label>
+              {ui.reviewHolder}
+              <select
+                value={holderKey ?? ""}
+                disabled={pending}
+                onChange={(event) => setHolderKey(event.target.value || null)}
+              >
+                <option value="">{ui.reviewSelectHolder}</option>
+                {members.map((member, index) => (
+                  <option key={member.key} value={member.key}>
+                    {memberName(member, index)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {needsRoundLimit && (
+            <label>
+              {review ? ui.reviewRoundLimit : ui.debateRoundLimit}
+              <input
+                type="number"
+                min={1}
+                max={10}
+                step={1}
+                value={rounds}
+                disabled={pending}
+                onChange={(event) => setRounds(event.target.value)}
+              />
+            </label>
           )}
           {ideas && (
             <label>

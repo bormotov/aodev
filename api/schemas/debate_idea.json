@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/debate_idea.json",
+  "title": "DebateIdea",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "author": {
+      "$ref": "https://aodev.dev/schemas/review_member.json"
+    },
+    "original_text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "introduced_round": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10
+    },
+    "unexamined": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "revised",
+        "disputed",
+        "withdrawn"
+      ]
+    },
+    "revisions": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_revision.json"
+      }
+    },
+    "withdrawal": {
+      "$ref": "https://aodev.dev/schemas/debate_withdrawal.json"
+    }
+  },
+  "required": [
+    "id",
+    "author",
+    "original_text",
+    "text",
+    "introduced_round",
+    "unexamined",
+    "status",
+    "revisions"
+  ],
+  "additionalProperties": false
+}

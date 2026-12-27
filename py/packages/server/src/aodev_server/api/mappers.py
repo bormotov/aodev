@@ -44,6 +44,7 @@ from aodev_core.domain import (
     Usage,
     UserMessage,
 )
+from aodev_core.scenario_runs import ScenarioProgress
 from aodev_core.tool_approvals import ToolApprovalRequest
 from aodev_core.user_input import UserInputCheckpoint
 
@@ -285,25 +286,33 @@ def session_to_dto(
             key: value for key, value in asdict(session.assignment).items() if value is not None
         }
     if session.scenario is not None:
-        scenario_fields: dict[str, Any] = {
-            "message_id": session.scenario.message_id,
-            "phase": session.scenario.phase.value,
-            "completed_steps": session.scenario.completed_steps,
-            "total_steps": session.scenario.total_steps,
-            "failure_count": session.scenario.failure_count,
-            "status": session.scenario.status.value,
-            "result_id": session.scenario.result_id,
-        }
-        if session.scenario.review is not None:
-            scenario_fields["review"] = session_models.ReviewProgress.model_validate(
-                session.scenario.review.to_dict()
-            )
-        fields["scenario"] = session_models.ScenarioProgress(**scenario_fields)
+        fields["scenario"] = scenario_progress_to_dto(session.scenario)
     if waiting_for_user is not None:
         fields["waiting_for_user"] = waiting_for_user
     if include_panel:
         fields["panel"] = {"open": session.panel.open, "tab": session.panel.tab}
     return session_models.Session(**fields)
+
+
+def scenario_progress_to_dto(scenario: ScenarioProgress) -> session_models.ScenarioProgress:
+    fields: dict[str, Any] = {
+        "message_id": scenario.message_id,
+        "phase": scenario.phase.value,
+        "completed_steps": scenario.completed_steps,
+        "total_steps": scenario.total_steps,
+        "failure_count": scenario.failure_count,
+        "status": scenario.status.value,
+        "result_id": scenario.result_id,
+    }
+    if scenario.review is not None:
+        fields["review"] = session_models.ReviewProgress.model_validate(scenario.review.to_dict())
+    if scenario.debate is not None:
+        debate_payload = asdict(scenario.debate)
+        for idea in debate_payload["ideas"]:
+            if idea.get("withdrawal") is None:
+                idea.pop("withdrawal", None)
+        fields["debate"] = session_models.DebateProgress.model_validate(debate_payload)
+    return session_models.ScenarioProgress(**fields)
 
 
 def session_to_json(

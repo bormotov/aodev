@@ -92,12 +92,14 @@ function setup(
     runs = false,
     ideas = false,
     review = false,
+    debate = false,
   }: {
     cached?: boolean;
     cardId?: string;
     runs?: boolean;
     ideas?: boolean;
     review?: boolean;
+    debate?: boolean;
   } = {},
 ) {
   const fetch = vi.fn(async (request: Request) =>
@@ -129,8 +131,9 @@ function setup(
                 capabilities: [
                   ...connection.capabilities,
                   "project-board-runs",
-                  ...(ideas || review ? ["scenario-runs-ideas"] : []),
+                  ...(ideas || review || debate ? ["scenario-runs-ideas"] : []),
                   ...(review ? ["scenario-runs-review"] : []),
+                  ...(debate ? ["scenario-runs-debate"] : []),
                 ],
               }
             : connection
@@ -756,4 +759,132 @@ it("renders Review results from card history", async () => {
   ).toBeVisible();
   expect(screen.getByText("Final reviewed draft.")).toBeVisible();
   expect(screen.getByText("Reviewer missed a reply.")).toBeVisible();
+});
+
+it("offers Debate only when the capability is advertised and gates legacy cards", async () => {
+  const board = structuredClone(initial);
+  const handler = async (request: Request) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/runs")) return Response.json({ items: [] });
+    if (url.pathname.endsWith("/cards/notes"))
+      return Response.json(board.cards[0]);
+    if (request.method === "GET") return Response.json(board);
+    throw new Error(`Unexpected ${request.method} ${url.pathname}`);
+  };
+  setup(handler, { cardId: "notes", runs: true, ideas: true });
+  await screen.findByRole("heading", { name: "Write notes" });
+  expect(screen.queryByRole("option", { name: "Debate" })).toBeNull();
+  cleanup();
+
+  setup(handler, { runs: true, ideas: true });
+  await screen.findByRole("heading", { name: "Research board" });
+  fireEvent.click(screen.getByRole("button", { name: "New card" }));
+  expect(screen.queryByRole("option", { name: "Debate" })).toBeNull();
+  cleanup();
+
+  board.cards[0].task_type = "debate";
+  setup(handler, { cardId: "notes", runs: true, ideas: true });
+  await screen.findByRole("heading", { name: "Write notes" });
+  expect(screen.getByRole("combobox", { name: "Type" })).toHaveValue("debate");
+  expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
+  cleanup();
+
+  setup(handler, { cardId: "notes", runs: true, ideas: true, debate: true });
+  await screen.findByRole("heading", { name: "Write notes" });
+  expect(screen.getByRole("combobox", { name: "Type" })).toHaveValue("debate");
+  expect(screen.getByRole("button", { name: "Run" })).toBeEnabled();
+  cleanup();
+
+  setup(handler, { runs: true, ideas: true, debate: true });
+  await screen.findByRole("heading", { name: "Research board" });
+  fireEvent.click(screen.getByRole("button", { name: "New card" }));
+  expect(screen.getByRole("option", { name: "Debate" })).toBeInTheDocument();
+});
+
+it("validates Debate roster and round limits and retries with the same launch ID", async () => {
+  const board = structuredClone(initial);
+  board.cards[0].task_type = "debate";
+  const launches: components["schemas"]["ProjectBoardCardRunCreate"][] = [];
+  setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/results")) {
+        return Response.json({
+          items: [
+            {
+              id: "result-1",
+              launch_id: "launch-source",
+              card_id: "other",
+              created_at: "2026-01-01T00:00:00Z",
+              kind: "debate",
+            },
+          ],
+        });
+      }
+      if (url.pathname === "/v1/agents") {
+        return Response.json({ items: [{ id: "helper", name: "Blender" }] });
+      }
+      if (url.pathname.endsWith("/runs")) {
+        if (request.method === "POST") {
+          launches.push(await request.json());
+          return Response.json({ title: "Temporary error" }, { status: 503 });
+        }
+        return Response.json({ items: [] });
+      }
+      if (url.pathname.endsWith("/cards/notes"))
+        return Response.json(board.cards[0]);
+      return Response.json(board);
+    },
+    { cardId: "notes", runs: true, ideas: true, debate: true },
+  );
+  await screen.findByRole("heading", { name: "Write notes" });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  const form = within(screen.getByRole("region", { name: "Run" }));
+  const run = await form.findByRole("button", { name: "Run" });
+  const add = await form.findByRole("button", { name: "Add agent" });
+  expect(run).toBeDisabled();
+  expect(form.queryByLabelText("Draft holder")).toBeNull();
+  expect(form.queryByLabelText("Proposals per participant (1–10)")).toBeNull();
+  const rounds = form.getByLabelText("Round limit (1–10)");
+  const names = form.getAllByLabelText("Name");
+  fireEvent.change(names[0], { target: { value: "First" } });
+  fireEvent.click(add);
+  fireEvent.change(form.getAllByLabelText("Name")[1], {
+    target: { value: "Second" },
+  });
+  fireEvent.change(rounds, { target: { value: "0" } });
+  expect(run).toBeDisabled();
+  fireEvent.change(rounds, { target: { value: "11" } });
+  expect(run).toBeDisabled();
+  fireEvent.change(rounds, { target: { value: "1" } });
+  await waitFor(() => expect(run).toBeEnabled());
+  await form.findByRole("option", { name: /launch-source/ });
+  fireEvent.change(form.getByLabelText("Attach a project result"), {
+    target: { value: "result-1" },
+  });
+
+  fireEvent.click(run);
+  await waitFor(() => expect(launches).toHaveLength(1));
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
+  await waitFor(() => expect(launches).toHaveLength(2));
+  expect(launches[0]).toEqual(launches[1]);
+  expect(launches[0]).toMatchObject({
+    task_type: "debate",
+    max_rounds: 1,
+    input_result_id: "result-1",
+    agent_participants: [
+      { agent_id: "helper", display_name: "First" },
+      { agent_id: "helper", display_name: "Second" },
+    ],
+  });
+  expect(launches[0]).not.toHaveProperty("holder_index");
+  expect(launches[0]).not.toHaveProperty("max_proposals");
+
+  fireEvent.change(rounds, { target: { value: "2" } });
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
+  await waitFor(() => expect(launches).toHaveLength(3));
+  expect(launches[2].launch_id).not.toBe(launches[0].launch_id);
+  expect(launches[2]).toMatchObject({ max_rounds: 2 });
 });

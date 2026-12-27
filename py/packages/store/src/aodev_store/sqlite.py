@@ -54,6 +54,15 @@ from aodev_core.command_history import (
     SessionFeedEvent,
     command_status,
 )
+from aodev_core.debate import (
+    DebateAssignment,
+    DebateContinuation,
+    DebateProgress,
+    advance_debate,
+    debate_assignments,
+    debate_stop_reason,
+    settle_debate_batch,
+)
 from aodev_core.delegation import (
     AssignmentDisposition,
     AssignmentOutcome,
@@ -131,6 +140,10 @@ from aodev_core.kanban import (
     BoardColumn,
     BoardColumnNotFound,
     BoardCreationConflict,
+    BoardDebateConflict,
+    BoardDebateContinuation,
+    BoardDebateNotFound,
+    BoardDebateTurn,
     BoardResultNotFound,
     BoardReviewCommentConflict,
     BoardReviewCommentNotFound,
@@ -194,6 +207,7 @@ from aodev_store.backend_error_history import (
     history_entry,
     legacy_failure_timestamp,
 )
+from aodev_store.debate_codec import decode_debate_progress, encode_debate_result
 from aodev_store.mcp import McpRecord, McpRecordInUse, McpRecordNotFound, McpRevisionConflict
 from aodev_store.message_codec import (
     author_to_json,
@@ -235,7 +249,8 @@ PROJECT_BOARD_RUNS_SCHEMA_VERSION = 44
 SCENARIO_RUNS_SCHEMA_VERSION = 45
 MCP_CALL_TIMEOUT_SCHEMA_VERSION = 46
 REVIEW_SCHEMA_VERSION = 47
-SCHEMA_VERSION = REVIEW_SCHEMA_VERSION
+DEBATE_SCHEMA_VERSION = 48
+SCHEMA_VERSION = DEBATE_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT *
@@ -1636,6 +1651,158 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             PRIMARY KEY (project_id, card_id, launch_id, comment_id),
             FOREIGN KEY (project_id, card_id, launch_id)
                 REFERENCES project_board_review(project_id, card_id, launch_id) ON DELETE CASCADE
+        );
+        """,
+    ),
+    (
+        DEBATE_SCHEMA_VERSION,
+        """
+        DROP INDEX project_board_cards_column;
+        DROP INDEX project_board_runs_card_created;
+        DROP INDEX project_board_review_session;
+        ALTER TABLE project_board_runs RENAME TO project_board_runs_v47;
+        ALTER TABLE project_board_cards RENAME TO project_board_cards_v47;
+
+        CREATE TABLE project_board_cards (
+            project_id TEXT NOT NULL,
+            id TEXT NOT NULL,
+            column_id TEXT NOT NULL,
+            creation_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            taker_kind TEXT,
+            taker_id TEXT,
+            task_type TEXT NOT NULL DEFAULT 'task'
+                CHECK (task_type IN (
+                    'task', 'bug', 'feature', 'improvement', 'ideas', 'review', 'debate'
+                )),
+            creation_task_type TEXT NOT NULL DEFAULT 'task'
+                CHECK (
+                    creation_task_type IN (
+                        'task', 'bug', 'feature', 'improvement', 'ideas', 'review', 'debate'
+                    )
+                ),
+            PRIMARY KEY (project_id, id),
+            UNIQUE (project_id, creation_id),
+            FOREIGN KEY (project_id, column_id)
+                REFERENCES project_board_columns(project_id, id) ON DELETE CASCADE,
+            CHECK ((taker_kind IS NULL) = (taker_id IS NULL))
+        );
+
+        CREATE TABLE project_board_runs (
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            launch_id TEXT NOT NULL,
+            request_digest TEXT NOT NULL,
+            task_type TEXT NOT NULL
+                CHECK (task_type IN (
+                    'task', 'bug', 'feature', 'improvement', 'ideas', 'review', 'debate'
+                )),
+            session_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            max_proposals INTEGER CHECK (max_proposals IS NULL OR max_proposals BETWEEN 1 AND 10),
+            input_result_id TEXT,
+            input_snapshot_json TEXT CHECK (
+                input_snapshot_json IS NULL OR json_valid(input_snapshot_json)
+            ),
+            scenario_status TEXT CHECK (
+                scenario_status IS NULL OR
+                scenario_status IN ('running', 'completed', 'failed', 'cancelled')
+            ),
+            scenario_phase TEXT CHECK (
+                scenario_phase IS NULL OR
+                scenario_phase IN (
+                    'proposal', 'grouping', 'scoring', 'review', 'revision', 'decision',
+                    'seed', 'critique', 'reply', 'verdict', 'new_ideas', 'waiting', 'publication'
+                )
+            ),
+            scenario_completed_steps INTEGER CHECK (
+                scenario_completed_steps IS NULL OR scenario_completed_steps >= 0
+            ),
+            scenario_total_steps INTEGER CHECK (
+                scenario_total_steps IS NULL OR scenario_total_steps >= 1
+            ),
+            scenario_failure_count INTEGER NOT NULL DEFAULT 0 CHECK (scenario_failure_count >= 0),
+            PRIMARY KEY (project_id, card_id, launch_id),
+            FOREIGN KEY (project_id, card_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE,
+            CHECK (
+                (task_type = 'ideas' AND max_proposals BETWEEN 1 AND 10) OR
+                (task_type <> 'ideas' AND max_proposals IS NULL)
+            ),
+            CHECK (
+                (task_type NOT IN ('review', 'debate') AND scenario_status IS NULL AND
+                 scenario_phase IS NULL AND
+                 scenario_completed_steps IS NULL AND scenario_total_steps IS NULL) OR
+                (task_type IN ('ideas', 'review', 'debate') AND scenario_status IS NOT NULL AND
+                 scenario_phase IS NOT NULL AND scenario_completed_steps IS NOT NULL AND
+                 scenario_total_steps IS NOT NULL)
+            ),
+            CHECK (
+                scenario_phase IS NULL OR scenario_phase = 'publication' OR
+                (task_type = 'ideas' AND scenario_phase IN ('proposal', 'grouping', 'scoring')) OR
+                (task_type = 'review' AND scenario_phase IN ('review', 'revision', 'decision')) OR
+                (task_type = 'debate' AND scenario_phase IN (
+                    'seed', 'critique', 'reply', 'verdict', 'new_ideas', 'waiting'
+                ))
+            )
+        );
+
+        INSERT INTO project_board_cards
+            (project_id, id, column_id, creation_id, title, description, taker_kind, taker_id,
+             task_type, creation_task_type)
+        SELECT project_id, id, column_id, creation_id, title, description, taker_kind, taker_id,
+               task_type, creation_task_type
+        FROM project_board_cards_v47;
+        INSERT INTO project_board_runs
+            (project_id, card_id, launch_id, request_digest, task_type, session_id, turn_id,
+             created_at, max_proposals, input_result_id, input_snapshot_json, scenario_status,
+             scenario_phase, scenario_completed_steps, scenario_total_steps, scenario_failure_count)
+        SELECT project_id, card_id, launch_id, request_digest, task_type, session_id, turn_id,
+               created_at, max_proposals, input_result_id, input_snapshot_json, scenario_status,
+               scenario_phase, scenario_completed_steps, scenario_total_steps,
+               scenario_failure_count
+        FROM project_board_runs_v47;
+        DROP TABLE project_board_runs_v47;
+        DROP TABLE project_board_cards_v47;
+
+        CREATE INDEX project_board_cards_column ON project_board_cards(project_id, column_id);
+        CREATE INDEX project_board_runs_card_created
+            ON project_board_runs(project_id, card_id, created_at DESC, launch_id DESC);
+        CREATE UNIQUE INDEX project_board_review_session
+            ON project_board_runs(session_id) WHERE task_type = 'review';
+
+        CREATE UNIQUE INDEX project_board_debate_session
+            ON project_board_runs(session_id) WHERE task_type = 'debate';
+
+        CREATE TABLE project_board_debate (
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            launch_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            members_json TEXT NOT NULL CHECK (json_valid(members_json)),
+            round_number INTEGER NOT NULL DEFAULT 1,
+            max_rounds INTEGER NOT NULL CHECK (max_rounds BETWEEN 1 AND 10),
+            progress_json TEXT NOT NULL CHECK (json_valid(progress_json)),
+            responses_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(responses_json)),
+            turn_id TEXT,
+            PRIMARY KEY (project_id, card_id, launch_id),
+            FOREIGN KEY (project_id, card_id, launch_id)
+                REFERENCES project_board_runs(project_id, card_id, launch_id) ON DELETE CASCADE,
+            CHECK (round_number BETWEEN 1 AND max_rounds)
+        );
+
+        CREATE TABLE project_board_debate_continuations (
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            launch_id TEXT NOT NULL,
+            round_number INTEGER NOT NULL CHECK (round_number BETWEEN 1 AND 10),
+            actor_id TEXT NOT NULL,
+            request_json TEXT NOT NULL CHECK (json_valid(request_json)),
+            PRIMARY KEY (project_id, card_id, launch_id, round_number),
+            FOREIGN KEY (project_id, card_id, launch_id)
+                REFERENCES project_board_debate(project_id, card_id, launch_id) ON DELETE CASCADE
         );
         """,
     ),
@@ -4283,6 +4450,10 @@ class SqliteSessionStore:
             review = await SqliteSessionStore._board_review_row(conn, session_id)
             if review is not None:
                 return await SqliteSessionStore._board_review_progress(conn, review)
+        if row is None and SCHEMA_VERSION >= DEBATE_SCHEMA_VERSION:
+            debate = await SqliteSessionStore._board_debate_row(conn, session_id)
+            if debate is not None:
+                return SqliteSessionStore._board_debate_progress(debate)
         if row is None or row["scenario_status"] is None:
             return None
         if row["input_message_id"] is None or row["scenario_phase"] is None:
@@ -4296,6 +4467,316 @@ class SqliteSessionStore:
             ScenarioStatus(row["scenario_status"]),
             row["result_id"],
         )
+
+    @staticmethod
+    async def _board_debate_row(
+        conn: aiosqlite.Connection, session_id: str
+    ) -> aiosqlite.Row | None:
+        return await (
+            await conn.execute(
+                """SELECT debate.*, run.session_id, run.scenario_status, run.scenario_phase,
+                          run.scenario_completed_steps, run.scenario_total_steps,
+                          run.scenario_failure_count, run.input_snapshot_json,
+                          result.id AS result_id
+                   FROM project_board_runs AS run
+                   JOIN project_board_debate AS debate USING (project_id, card_id, launch_id)
+                   LEFT JOIN project_board_results AS result USING (project_id, card_id, launch_id)
+                   WHERE run.task_type = 'debate' AND run.session_id = ?""",
+                (session_id,),
+            )
+        ).fetchone()
+
+    @staticmethod
+    def _board_debate_progress(row: aiosqlite.Row) -> ScenarioProgress:
+        return ScenarioProgress(
+            row["message_id"],
+            ScenarioPhase(row["scenario_phase"]),
+            row["scenario_completed_steps"],
+            row["scenario_total_steps"],
+            row["scenario_failure_count"],
+            ScenarioStatus(row["scenario_status"]),
+            row["result_id"],
+            debate=decode_debate_progress(json.loads(row["progress_json"])),
+        )
+
+    @staticmethod
+    def _board_debate_members(row: aiosqlite.Row) -> tuple[ReviewMember, ...]:
+        return tuple(ReviewMember(**member) for member in json.loads(row["members_json"]))
+
+    @staticmethod
+    def _board_debate_scope(row: aiosqlite.Row) -> tuple[str, str, str]:
+        return row["project_id"], row["card_id"], row["launch_id"]
+
+    async def get_board_debate_turn(self, session_id: str) -> BoardDebateTurn | None:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            row = await self._board_debate_row(conn, session_id)
+            if (
+                row is None
+                or row["scenario_status"] != ScenarioStatus.RUNNING
+                or not row["turn_id"]
+            ):
+                return None
+            turn = await (
+                await conn.execute(
+                    "SELECT * FROM turns WHERE id = ? AND session_id = ? AND status = 'running'",
+                    (row["turn_id"], session_id),
+                )
+            ).fetchone()
+            if turn is None:
+                return None
+            progress = self._board_debate_progress(row)
+            assert progress.debate is not None
+            assigned = debate_assignments(
+                progress.debate, progress.phase, self._board_debate_members(row)
+            )
+            return BoardDebateTurn(
+                self._row_to_turn(turn),
+                progress,
+                assigned[progress.completed_steps],
+                row["input_snapshot_json"],
+            )
+
+    async def _start_board_debate_turn(
+        self, conn: aiosqlite.Connection, row: aiosqlite.Row, assignment: DebateAssignment
+    ) -> str:
+        agent = await self._require_agent(conn, assignment.member.agent_id)
+        turn_id = self._ids.new_id()
+        await self._insert_turn(
+            conn,
+            Turn(
+                turn_id,
+                row["session_id"],
+                "running",
+                backend_id=agent.backend_id,
+                input_message_id=row["message_id"],
+                started_at=self._clock.now().isoformat(),
+                participant_id=assignment.member.membership_id,
+            ),
+        )
+        return turn_id
+
+    async def _write_board_debate_progress(
+        self,
+        conn: aiosqlite.Connection,
+        row: aiosqlite.Row,
+        progress: ScenarioProgress,
+        turn_id: str | None,
+        responses: str = "{}",
+    ) -> None:
+        assert progress.debate is not None
+        scope = self._board_debate_scope(row)
+        await conn.execute(
+            """UPDATE project_board_debate SET round_number = ?, progress_json = ?,
+                   responses_json = ?, turn_id = ?
+               WHERE project_id = ? AND card_id = ? AND launch_id = ?""",
+            (
+                progress.debate.round,
+                json.dumps(asdict(progress.debate)),
+                responses,
+                turn_id,
+                *scope,
+            ),
+        )
+        await conn.execute(
+            """UPDATE project_board_runs SET scenario_status = ?, scenario_phase = ?,
+                   scenario_completed_steps = ?, scenario_total_steps = ?,
+                   scenario_failure_count = ?
+               WHERE project_id = ? AND card_id = ? AND launch_id = ?""",
+            (
+                progress.status,
+                progress.phase,
+                progress.completed_steps,
+                progress.total_steps,
+                progress.failure_count,
+                *scope,
+            ),
+        )
+
+    @staticmethod
+    def _next_board_debate_phase(
+        progress: DebateProgress, current: ScenarioPhase, members: tuple[ReviewMember, ...]
+    ) -> tuple[ScenarioPhase, tuple[DebateAssignment, ...]]:
+        model_phases = (
+            ScenarioPhase.SEED,
+            ScenarioPhase.CRITIQUE,
+            ScenarioPhase.REPLY,
+            ScenarioPhase.VERDICT,
+            ScenarioPhase.NEW_IDEAS,
+        )
+        remaining = model_phases[model_phases.index(current) + 1 :]
+        for phase in remaining:
+            if assigned := debate_assignments(progress, phase, members):
+                return phase, assigned
+        if debate_stop_reason(progress) is None:
+            return ScenarioPhase.WAITING, ()
+        return ScenarioPhase.PUBLICATION, ()
+
+    async def settle_board_debate_turn(
+        self,
+        session_id: str,
+        turn_id: str,
+        round_number: int,
+        phase: ScenarioPhase,
+        response: object,
+    ) -> ScenarioProgress | None:
+        """Settle the current turn and commit a complete phase, pause or result atomically."""
+        async with self._agent_transaction() as conn:
+            row = await self._board_debate_row(conn, session_id)
+            if (
+                row is None
+                or row["scenario_status"] != ScenarioStatus.RUNNING
+                or row["scenario_phase"] != phase
+                or row["round_number"] != round_number
+                or row["turn_id"] != turn_id
+            ):
+                return None
+            progress = self._board_debate_progress(row)
+            assert progress.debate is not None
+            members = self._board_debate_members(row)
+            assignments = debate_assignments(progress.debate, phase, members)
+            actor_id = assignments[progress.completed_steps].member.membership_id
+            now = self._clock.now().isoformat()
+            closed = await conn.execute(
+                """UPDATE turns SET status = 'finished', finished_at = ?
+                   WHERE id = ? AND session_id = ? AND input_message_id = ?
+                     AND participant_id = ? AND status = 'running'""",
+                (now, turn_id, session_id, progress.message_id, actor_id),
+            )
+            if closed.rowcount != 1:
+                return None
+            responses = json.loads(row["responses_json"])
+            try:
+                responses[actor_id] = json.loads(json.dumps(response, allow_nan=False))
+            except (TypeError, ValueError):
+                responses[actor_id] = None
+            settled = progress.completed_steps + 1
+            progress = replace(progress, completed_steps=settled)
+            if settled < len(assignments):
+                successor = await self._start_board_debate_turn(conn, row, assignments[settled])
+                await self._write_board_debate_progress(
+                    conn, row, progress, successor, json.dumps(responses)
+                )
+                return progress
+
+            batch = settle_debate_batch(progress.debate, phase, members, responses)
+            progress = replace(
+                progress, debate=batch.progress, failure_count=len(batch.progress.failures)
+            )
+            successor = None
+            if batch.failed:
+                progress = replace(progress, status=ScenarioStatus.FAILED)
+            else:
+                next_phase, scheduled = self._next_board_debate_phase(
+                    batch.progress, phase, members
+                )
+                progress = replace(progress, phase=next_phase)
+                if scheduled:
+                    successor = await self._start_board_debate_turn(conn, row, scheduled[0])
+                    progress = replace(progress, completed_steps=0, total_steps=len(scheduled))
+                elif next_phase == ScenarioPhase.PUBLICATION:
+                    result_id = await self._publish_board_debate_result(
+                        conn, row, batch.progress, now
+                    )
+                    progress = replace(
+                        progress, status=ScenarioStatus.COMPLETED, result_id=result_id
+                    )
+            await self._write_board_debate_progress(conn, row, progress, successor)
+            if progress.status != ScenarioStatus.RUNNING:
+                await self._record_board_event(conn, row["project_id"])
+            return progress
+
+    async def _publish_board_debate_result(
+        self,
+        conn: aiosqlite.Connection,
+        row: aiosqlite.Row,
+        progress: DebateProgress,
+        created_at: str,
+    ) -> str:
+        result_id = self._ids.new_id()
+        scope = self._board_debate_scope(row)
+        document = encode_debate_result(progress, result_id, scope[1], scope[2], created_at)
+        await conn.execute(
+            """INSERT INTO project_board_results
+               (id, project_id, card_id, launch_id, session_id, created_at, document_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (result_id, *scope, row["session_id"], created_at, json.dumps(document)),
+        )
+        return result_id
+
+    async def continue_board_debate(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        launch_id: str,
+        request: DebateContinuation,
+        actor: Author,
+        actor_name: str,
+    ) -> BoardDebateContinuation:
+        """Persist a human decision and admit the next round once for this pause."""
+        if actor.kind != HUMAN_KIND:
+            raise PermissionError("Debate continuation requires a human")
+        scope = (project_id, card_id, launch_id)
+        payload = json.dumps(asdict(request), separators=(",", ":"))
+        async with self._agent_transaction() as conn:
+            try:
+                await self._require_enabled_board(conn, workspace_id, project_id)
+            except (BoardUnavailable, ProjectNotFound) as exc:
+                raise BoardDebateNotFound(launch_id) from exc
+            target = await (
+                await conn.execute(
+                    """SELECT run.session_id FROM project_board_runs AS run
+                       JOIN sessions AS session ON session.id = run.session_id
+                       WHERE run.project_id = ? AND run.card_id = ? AND run.launch_id = ?
+                         AND run.task_type = 'debate'""",
+                    scope,
+                )
+            ).fetchone()
+            if (
+                target is None
+                or (row := await self._board_debate_row(conn, target["session_id"])) is None
+            ):
+                raise BoardDebateNotFound(launch_id)
+            progress = self._board_debate_progress(row)
+            if progress.status in (ScenarioStatus.FAILED, ScenarioStatus.CANCELLED):
+                raise BoardDebateConflict(launch_id)
+            receipt = await (
+                await conn.execute(
+                    """SELECT actor_id, request_json FROM project_board_debate_continuations
+                       WHERE project_id = ? AND card_id = ? AND launch_id = ?
+                         AND round_number = ?""",
+                    (*scope, request.round),
+                )
+            ).fetchone()
+            if receipt is not None:
+                if receipt["actor_id"] == actor.id and receipt["request_json"] == payload:
+                    return BoardDebateContinuation(row["session_id"], progress, replayed=True)
+                raise BoardDebateConflict(launch_id)
+            if (
+                progress.status != ScenarioStatus.RUNNING
+                or progress.phase != ScenarioPhase.WAITING
+                or request.round != row["round_number"]
+            ):
+                raise BoardDebateConflict(launch_id)
+            assert progress.debate is not None
+            debate = advance_debate(progress.debate, request, actor.id, actor_name)
+            phase, scheduled = self._next_board_debate_phase(
+                debate, ScenarioPhase.SEED, self._board_debate_members(row)
+            )
+            successor = await self._start_board_debate_turn(conn, row, scheduled[0])
+            progress = replace(
+                progress, phase=phase, completed_steps=0, total_steps=len(scheduled), debate=debate
+            )
+            await conn.execute(
+                """INSERT INTO project_board_debate_continuations
+                   (project_id, card_id, launch_id, round_number, actor_id, request_json)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (*scope, request.round, actor.id, payload),
+            )
+            await self._write_board_debate_progress(conn, row, progress, successor)
+            await self._record_board_event(conn, project_id)
+            return BoardDebateContinuation(row["session_id"], progress, replayed=False)
 
     @staticmethod
     async def _board_review_row(
@@ -4950,7 +5431,7 @@ class SqliteSessionStore:
                  AND input_message_id = (
                      SELECT turn.input_message_id FROM project_board_runs AS run
                      JOIN turns AS turn ON turn.id = run.turn_id
-                     WHERE run.session_id = ? AND run.task_type IN ('ideas', 'review')
+                     WHERE run.session_id = ? AND run.task_type IN ('ideas', 'review', 'debate')
                  )""",
             (status, finished_at, session_id, session_id),
         )
@@ -5039,8 +5520,8 @@ class SqliteSessionStore:
         async with self._agent_transaction() as conn:
             run = await (
                 await conn.execute(
-                    """SELECT project_id, card_id, launch_id FROM project_board_runs
-                       WHERE session_id = ? AND task_type IN ('ideas', 'review')
+                    """SELECT project_id, card_id, launch_id, task_type FROM project_board_runs
+                       WHERE session_id = ? AND task_type IN ('ideas', 'review', 'debate')
                          AND scenario_status = 'running'""",
                     (session_id,),
                 )
@@ -5061,6 +5542,12 @@ class SqliteSessionStore:
                    WHERE project_id = ? AND card_id = ? AND launch_id = ?""",
                 (run["project_id"], run["card_id"], run["launch_id"]),
             )
+            if run["task_type"] == BoardTaskType.DEBATE:
+                await conn.execute(
+                    """UPDATE project_board_debate SET responses_json = '{}', turn_id = NULL
+                       WHERE project_id = ? AND card_id = ? AND launch_id = ?""",
+                    (run["project_id"], run["card_id"], run["launch_id"]),
+                )
             await self._record_board_event(conn, run["project_id"])
             return True
 
@@ -5092,6 +5579,7 @@ class SqliteSessionStore:
                 digest_input["max_proposals"] = launch.max_proposals
             if launch.task_type is BoardTaskType.REVIEW:
                 digest_input["holder_index"] = launch.holder_index
+            if launch.task_type in (BoardTaskType.REVIEW, BoardTaskType.DEBATE):
                 digest_input["max_rounds"] = launch.max_rounds
             if launch.input_result_id is not None:
                 digest_input["input_result_id"] = launch.input_result_id
@@ -5187,17 +5675,20 @@ class SqliteSessionStore:
 
             selected = tuple(participant.id for participant in session.agent_participants)
             review: ReviewProgress | None = None
-            review_members: tuple[ReviewMember, ...] = ()
+            debate: DebateProgress | None = None
+            scenario_members: tuple[ReviewMember, ...] = ()
             phase = ScenarioPhase.PROPOSAL if launch.task_type is BoardTaskType.IDEAS else None
             total_steps = len(members) if phase is not None else None
             first_participant = session.agent_participants[0]
-            if launch.task_type is BoardTaskType.REVIEW:
-                assert launch.holder_index is not None and launch.max_rounds is not None
-                review_members = tuple(
+            if launch.task_type in (BoardTaskType.REVIEW, BoardTaskType.DEBATE):
+                assert launch.max_rounds is not None
+                scenario_members = tuple(
                     ReviewMember(participant.id, member.agent_id, member.display_name)
                     for participant, member in zip(session.agent_participants, members, strict=True)
                 )
-                holder = review_members[launch.holder_index]
+            if launch.task_type is BoardTaskType.REVIEW:
+                assert launch.holder_index is not None and launch.max_rounds is not None
+                holder = scenario_members[launch.holder_index]
                 first_participant = next(
                     participant
                     for participant in session.agent_participants
@@ -5208,6 +5699,11 @@ class SqliteSessionStore:
                 review = ReviewProgress(holder, 1, launch.max_rounds, card.description)
                 phase = ScenarioPhase.REVIEW
                 total_steps = len(members) - 1
+            elif launch.task_type is BoardTaskType.DEBATE:
+                assert launch.max_rounds is not None
+                debate = DebateProgress(1, launch.max_rounds)
+                phase = ScenarioPhase.SEED
+                total_steps = len(members)
             turn_id = self._ids.new_id()
             message = UserMessage(
                 id=self._ids.new_id(),
@@ -5230,7 +5726,7 @@ class SqliteSessionStore:
                 started_at=started_at,
                 participant_id=first_participant.id,
             )
-            if len(selected) > 1 and review is None:
+            if len(selected) > 1 and review is None and debate is None:
                 queued = tuple(
                     Turn(
                         id=self._ids.new_id(),
@@ -5290,9 +5786,26 @@ class SqliteSessionStore:
                         card_id,
                         launch.launch_id,
                         launch.holder_index,
-                        json.dumps([asdict(member) for member in review_members]),
+                        json.dumps([asdict(member) for member in scenario_members]),
                         review.max_rounds,
                         review.draft,
+                        turn.id,
+                    ),
+                )
+            if debate is not None:
+                await conn.execute(
+                    """INSERT INTO project_board_debate
+                       (project_id, card_id, launch_id, message_id, members_json,
+                        max_rounds, progress_json, turn_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        project_id,
+                        card_id,
+                        launch.launch_id,
+                        message.id,
+                        json.dumps([asdict(member) for member in scenario_members]),
+                        debate.max_rounds,
+                        json.dumps(asdict(debate)),
                         turn.id,
                     ),
                 )
@@ -5314,6 +5827,7 @@ class SqliteSessionStore:
                             0,
                             ScenarioStatus.RUNNING,
                             review=review,
+                            debate=debate,
                         )
                         if phase is not None and total_steps is not None
                         else None

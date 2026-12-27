@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/debate_question.json",
+  "title": "DebateQuestion",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "answers": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_answer.json"
+      }
+    }
+  },
+  "required": [
+    "id",
+    "text",
+    "answers"
+  ],
+  "additionalProperties": false
+}

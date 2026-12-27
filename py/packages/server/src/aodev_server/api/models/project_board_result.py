@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 class Kind(Enum):
     ideas = "ideas"
     review = "review"
+    debate = "debate"
 
 
 class UnscoredOptionId(RootModel[str]):
@@ -62,6 +63,82 @@ class ReviewDecision(BaseModel):
     round: int = Field(..., ge=1, le=10)
 
 
+class StopReason(Enum):
+    round_limit = "round_limit"
+    no_new_arguments_or_ideas = "no_new_arguments_or_ideas"
+
+
+class Dispute(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class Status(Enum):
+    open = "open"
+    revised = "revised"
+    disputed = "disputed"
+    withdrawn = "withdrawn"
+
+
+class DebateRevision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    author: ReviewMember
+    text: str = Field(..., pattern="\\S")
+
+
+class ActorKind(Enum):
+    user = "user"
+    agent = "agent"
+
+
+class DebateWithdrawal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    actor_kind: ActorKind
+    actor_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    actor_name: str
+    reason: str = Field(..., pattern="\\S")
+
+
+class Status1(Enum):
+    outstanding = "outstanding"
+    resolved = "resolved"
+    archived = "archived"
+
+
+class Kind1(Enum):
+    reply = "reply"
+    resolved = "resolved"
+    disputed = "disputed"
+
+
+class DebateExchange(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    actor: ReviewMember
+    kind: Kind1
+    reason: str = Field(..., pattern="\\S")
+    argument: str | None = Field(..., pattern="\\S")
+
+
+class Constraint(RootModel[str]):
+    root: str = Field(..., pattern="\\S")
+
+
+class DebateAnswer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    author: ReviewMember
+    text: str = Field(..., pattern="\\S")
+
+
 class Author(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -100,6 +177,44 @@ class ReviewThread(BaseModel):
     decision: ReviewDecision | None = None
 
 
+class DebateIdea(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: ReviewMember
+    original_text: str = Field(..., pattern="\\S")
+    text: str = Field(..., pattern="\\S")
+    introduced_round: int = Field(..., ge=0, le=10)
+    unexamined: bool
+    status: Status
+    revisions: list[DebateRevision]
+    withdrawal: DebateWithdrawal | None = None
+
+
+class DebateObjection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    idea_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    critic: ReviewMember
+    round: int = Field(..., ge=1, le=10)
+    argument: str = Field(..., pattern="\\S")
+    criterion: str = Field(..., pattern="\\S")
+    exchanges: list[DebateExchange]
+    status: Status1
+
+
+class DebateQuestion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    text: str = Field(..., pattern="\\S")
+    answers: list[DebateAnswer]
+
+
 class ReviewResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -110,6 +225,30 @@ class ReviewResult(BaseModel):
     threads: list[ReviewThread]
     open_disagreement_ids: list[OpenDisagreementId]
     accepted_risk_ids: list[AcceptedRiskId]
+
+
+class DebateInput(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    actor_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    actor_name: str
+    constraints: list[Constraint]
+    questions: list[DebateQuestion]
+
+
+class DebateResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    rounds: int = Field(..., ge=1, le=10)
+    stop_reason: StopReason
+    survivors: list[DebateIdea]
+    withdrawals: list[DebateIdea]
+    disputes: list[Dispute]
+    objections: list[DebateObjection]
+    user_input: list[DebateInput]
 
 
 class ProjectBoardResult(BaseModel):
@@ -123,6 +262,7 @@ class ProjectBoardResult(BaseModel):
     title: str | None = None
     kind: Kind | None = Field(None, description="Omission identifies a legacy Ideas result.")
     review: ReviewResult | None = None
+    debate: DebateResult | None = None
     options: list[Option]
     failures: list[str]
     unscored_option_ids: list[UnscoredOptionId]

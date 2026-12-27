@@ -22,6 +22,7 @@ export function BoardCardContent({
   runEnabled = false,
   ideasEnabled = false,
   reviewEnabled = false,
+  debateEnabled = false,
   runs = [],
   onTypeChange,
   onRun,
@@ -35,6 +36,7 @@ export function BoardCardContent({
   pending: boolean;
   ideasEnabled?: boolean;
   reviewEnabled?: boolean;
+  debateEnabled?: boolean;
   move: (cardId: string, action: CardAction) => void;
   runEnabled?: boolean;
   runs?: History;
@@ -50,7 +52,8 @@ export function BoardCardContent({
   const knownType =
     ["task", "bug", "feature", "improvement"].includes(taskType) ||
     (ideasEnabled && taskType === "ideas") ||
-    (reviewEnabled && taskType === "review");
+    (reviewEnabled && taskType === "review") ||
+    (debateEnabled && taskType === "debate");
   const actions = board.transitions.filter(
     ({ source_column_id, action }) =>
       source_column_id === card.column_id &&
@@ -87,6 +90,7 @@ export function BoardCardContent({
               "improvement",
               ...(ideasEnabled ? ["ideas"] : []),
               ...(reviewEnabled ? ["review"] : []),
+              ...(debateEnabled ? ["debate"] : []),
             ].map((type) => (
               <option key={type} value={type}>
                 {ui.boardTaskType(type)}

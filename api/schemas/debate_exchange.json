@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/debate_exchange.json",
+  "title": "DebateExchange",
+  "type": "object",
+  "properties": {
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "actor": {
+      "$ref": "https://aodev.dev/schemas/review_member.json"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "reply",
+        "resolved",
+        "disputed"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "argument": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "\\S"
+    }
+  },
+  "required": [
+    "round",
+    "actor",
+    "kind",
+    "reason",
+    "argument"
+  ],
+  "additionalProperties": false
+}

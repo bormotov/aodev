@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "add-debate-scenario",
+  "from": "3.15.0",
+  "to": "3.16.0",
+  "level": "minor",
+  "rationale": "Adds the Debate scenario with durable pauses, human intervention and published results as a backward-compatible project-board capability.",
+  "archived_at": "2026-12-27T02:40:38.131823Z"
+}

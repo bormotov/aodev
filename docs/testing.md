@@ -78,6 +78,33 @@ and cancellation assertions. Keep other phases immediate so polls complete
 within 30 seconds. Use a valid ordinary reply for the follow-up after Stop.
 The fixture creates and cleans up its own project, sessions and agent.
 
+## Debate scenario conformance
+
+Use a disposable server advertising `scenario-runs-debate`,
+`scenario-runs-ideas` and `project-board-runs`. Run
+`uv run --package aodev-conformance pytest api/conformance/tests/test_debate_scenario.py -rs`
+with the test server's base URL and bearer token. The launch validation runs
+with any backend. Set `CONFORMANCE_DEBATE_BACKEND_ID` to a deterministic
+backend for the scripted cases. If the deployment can authenticate agents
+over HTTP, set `CONFORMANCE_DEBATE_AGENT_TOKEN` to a project-accessible agent
+credential for the human-only continuation check. Both memberships share one
+agent with distinct display names, One and Two.
+
+| Initial description | Deterministic behavior |
+|---|---|
+| `Conformance Debate intervention.` | Independently seed identical text from each member. In round one, Two critiques One's idea, One replies, and Two leaves the objection disputed. Return no new ideas. Keep each model phase visible for at least one second. In round two, honor the closure and constraint in the committed inputs, and have each member answer the assigned cost question. |
+| `Conformance Debate empty.` | Seed one idea from each member. Return valid empty critique and new-idea lists. |
+| `Conformance Debate repeated.` | Seed two ideas. Two objects to One's idea and receives a reply. Two leaves it disputed. In round two, One replies to the carried objection with the same argument surrounded by whitespace and Two repeats the disputed verdict and argument. Add no new ideas. |
+| `Conformance Debate publication.` | In round one, One and Two each seed one idea and critique the other's. Three seeds nothing and also critiques Two's idea. One withdraws with a reason. Two replies to One and Three. One's verdict fails and Three resolves their own objection. In round two, leave the outstanding objection unresolved and submit one distinct new idea from Two. All other new-idea lists are empty. |
+| `Conformance Debate failure.` | Seed from both members, then fail every scheduled critique. |
+| `Conformance Debate reference.` | Require the completed Debate document as a separate reference and return valid seeds followed by empty round submissions. |
+
+Select scripts by the exact initial description, phase, round and membership.
+Each response must use the run-local IDs from the request. An empty response
+is a valid list in optional phases. Keep responses within the 30-second poll
+window and return a valid ordinary response after Stop. The fixture owns its
+project, agent and sessions.
+
 `just up` and `just dev` accept `--no-open`, `--port`, repeatable `--config`, `--db` and server arguments after `--`; `up` also accepts `--rebuild`. Set `AODEV_VITE_PORT` to change the Vite port.
 
 ## Conformance profiles

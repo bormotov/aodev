@@ -22,7 +22,7 @@
     },
     "task_type": {
       "type": "string",
-      "enum": ["task", "bug", "feature", "improvement", "ideas", "review"],
+      "enum": ["task", "bug", "feature", "improvement", "ideas", "review", "debate"],
       "description": "Omitted values default to task."
     }
   },

@@ -95,6 +95,27 @@ REVIEW_STOPPED = "Conformance Review stopped."
 REVIEW_WITH_PUBLISHED_REFERENCE = "Conformance Review with published reference."
 REVIEW_REVISION_HOLD_SECONDS = 10.0
 
+# Debate scenario scripts from docs/testing.md. Each script is selected by the
+# initial brief, phase, round and membership, never by hidden state, so HTTP
+# conformance can run any case in isolation.
+DEBATE_INTERVENTION = "Conformance Debate intervention."
+DEBATE_EMPTY = "Conformance Debate empty."
+DEBATE_REPEATED = "Conformance Debate repeated."
+DEBATE_PUBLICATION = "Conformance Debate publication."
+DEBATE_FAILURE = "Conformance Debate failure."
+DEBATE_REFERENCE = "Conformance Debate reference."
+DEBATE_PHASE_HOLD_SECONDS = 1.0
+DEBATE_INTERVENTION_SEED = "Shared pilot idea"
+DEBATE_INTERVENTION_ARGUMENT = "The plan may cost too much"
+DEBATE_INTERVENTION_CRITERION = "Provide an official cost estimate"
+DEBATE_INTERVENTION_REPLY_ARGUMENT = "Reusing equipment keeps cost down"
+DEBATE_REPEATED_OBJECTION_ARGUMENT = "Rollout cost is not bounded"
+DEBATE_REPEATED_CRITERION = "Provide a bounded rollout cost"
+DEBATE_REPEATED_REPLY_ARGUMENT = "Reuse existing equipment keeps cost bounded"
+DEBATE_REPEATED_VERDICT_ARGUMENT = "The reused equipment estimate is not verified"
+DEBATE_PUBLICATION_WITHDRAW_REASON = "Too costly to maintain"
+DEBATE_PUBLICATION_NEW_IDEA = "Adopt a phased rollout"
+
 # Deterministic structured input fixture: one single-choice and one
 # multiple-choice question with stable text and labels. The harness allocates
 # the opaque question and option identifiers itself.
@@ -247,6 +268,357 @@ async def _review_response(instruction: str, data: dict) -> str | None:
     return None
 
 
+def _require_debate_reference(data: dict) -> None:
+    reference = data.get("reference")
+    debate = reference.get("debate") if isinstance(reference, dict) else None
+    if (
+        not isinstance(reference, dict)
+        or reference.get("kind") != "debate"
+        or not isinstance(debate, dict)
+        or debate.get("stop_reason") not in {"round_limit", "no_new_arguments_or_ideas"}
+        or not isinstance(debate.get("survivors"), list)
+    ):
+        raise BackendError(
+            kind=BackendErrorKind.SERVER_ERROR,
+            detail="conformance Debate script requires its published Debate reference",
+        )
+
+
+def _debate_member(data: dict) -> str:
+    member = data.get("member")
+    if not isinstance(member, dict) or not isinstance(member.get("name"), str):
+        raise BackendError(
+            kind=BackendErrorKind.SERVER_ERROR,
+            detail="conformance Debate request requires member identity",
+        )
+    return str(member["name"])
+
+
+def _idea_authored_by(
+    data: dict, author: object = None, *, not_author: object = None
+) -> dict | None:
+    for idea in data.get("ideas", []):
+        if not isinstance(idea, dict):
+            continue
+        idea_author = idea.get("author")
+        name = idea_author.get("name") if isinstance(idea_author, dict) else None
+        if author is not None and name != author:
+            continue
+        if not_author is not None and name == not_author:
+            continue
+        return idea
+    return None
+
+
+def _debate_answers(data: dict, text: str) -> list[dict]:
+    return [
+        {"question_id": question_id, "text": text}
+        for question_id in data.get("assigned_question_ids", [])
+    ]
+
+
+async def _debate_response(instruction: str, data: dict) -> str | None:
+    """Return the scripted Debate phase response for a documented brief."""
+    phase = data.get("phase")
+    if phase not in {"seed", "critique", "reply", "verdict", "new_ideas"}:
+        return None
+    brief = data.get("brief")
+    if brief not in {
+        DEBATE_INTERVENTION,
+        DEBATE_EMPTY,
+        DEBATE_REPEATED,
+        DEBATE_PUBLICATION,
+        DEBATE_FAILURE,
+        DEBATE_REFERENCE,
+    }:
+        if phase == "seed":
+            return json.dumps([f"{_debate_member(data)} proposal"])
+        if phase == "critique":
+            return json.dumps({"objections": [], "answers": _debate_answers(data, "Answered.")})
+        if phase == "reply":
+            return json.dumps({"replies": [], "revisions": [], "withdrawals": []})
+        if phase == "verdict":
+            return json.dumps([])
+        return json.dumps([])
+    if brief == DEBATE_REFERENCE:
+        _require_debate_reference(data)
+    member = _debate_member(data)
+    round_number = data.get("round")
+    if brief == DEBATE_INTERVENTION:
+        await asyncio.sleep(DEBATE_PHASE_HOLD_SECONDS)
+        if round_number == 1:
+            if phase == "seed":
+                return json.dumps([DEBATE_INTERVENTION_SEED])
+            if phase == "critique":
+                if member == "Two":
+                    idea = _idea_authored_by(data, not_author=member)
+                    if idea is None:
+                        raise BackendError(
+                            kind=BackendErrorKind.SERVER_ERROR,
+                            detail="conformance Debate intervention requires a peer idea",
+                        )
+                    return json.dumps(
+                        {
+                            "objections": [
+                                {
+                                    "idea_id": idea["id"],
+                                    "argument": DEBATE_INTERVENTION_ARGUMENT,
+                                    "criterion": DEBATE_INTERVENTION_CRITERION,
+                                }
+                            ],
+                            "answers": _debate_answers(data, "Answered."),
+                        }
+                    )
+                return json.dumps({"objections": [], "answers": []})
+            if phase == "reply":
+                return json.dumps(
+                    {
+                        "replies": [
+                            {
+                                "objection_id": objection_id,
+                                "reason": "Existing equipment is available.",
+                                "argument": DEBATE_INTERVENTION_REPLY_ARGUMENT,
+                            }
+                            for objection_id in data.get("assigned_objection_ids", [])
+                        ],
+                        "revisions": [],
+                        "withdrawals": [],
+                    }
+                )
+            if phase == "verdict":
+                return json.dumps(
+                    [
+                        {
+                            "objection_id": objection_id,
+                            "outcome": "disputed",
+                            "reason": "No official estimate was supplied.",
+                            "argument": "A cost estimate is still missing.",
+                        }
+                        for objection_id in data.get("assigned_objection_ids", [])
+                    ]
+                )
+            return json.dumps([])
+        if phase == "critique":
+            constraints = data.get("constraints", [])
+            if "Use existing equipment" not in constraints:
+                raise BackendError(
+                    kind=BackendErrorKind.SERVER_ERROR,
+                    detail="conformance Debate intervention requires its committed constraint",
+                )
+            if any(idea.get("withdrawal") for idea in data.get("ideas", [])):
+                raise BackendError(
+                    kind=BackendErrorKind.SERVER_ERROR,
+                    detail="conformance Debate intervention must exclude closed ideas",
+                )
+            constraint = constraints[-1]
+            return json.dumps(
+                {
+                    "objections": [],
+                    "answers": _debate_answers(
+                        data, f"{member} estimates cost using {constraint}."
+                    ),
+                }
+            )
+        if phase == "new_ideas":
+            return json.dumps([])
+        if phase == "reply":
+            return json.dumps({"replies": [], "revisions": [], "withdrawals": []})
+        return json.dumps([])
+    if brief == DEBATE_EMPTY:
+        if phase == "seed":
+            return json.dumps([f"Idea from {member}"])
+        if phase == "critique":
+            return json.dumps({"objections": [], "answers": []})
+        return json.dumps([])
+    if brief == DEBATE_REPEATED:
+        if phase == "seed":
+            return json.dumps(["Efficient rollout" if member == "One" else "Cheap rollout"])
+        if phase == "critique":
+            if round_number == 1 and member == "Two":
+                idea = _idea_authored_by(data, author="One")
+                if idea is None:
+                    raise BackendError(
+                        kind=BackendErrorKind.SERVER_ERROR,
+                        detail="conformance Debate repeated requires One's idea",
+                    )
+                return json.dumps(
+                    {
+                        "objections": [
+                            {
+                                "idea_id": idea["id"],
+                                "argument": DEBATE_REPEATED_OBJECTION_ARGUMENT,
+                                "criterion": DEBATE_REPEATED_CRITERION,
+                            }
+                        ],
+                        "answers": [],
+                    }
+                )
+            return json.dumps({"objections": [], "answers": []})
+        if phase == "reply":
+            argument = DEBATE_REPEATED_REPLY_ARGUMENT
+            if round_number == 2:
+                argument = f"  {argument}  "
+            return json.dumps(
+                {
+                    "replies": [
+                        {
+                            "objection_id": objection_id,
+                            "reason": "The estimate remains the same.",
+                            "argument": argument,
+                        }
+                        for objection_id in data.get("assigned_objection_ids", [])
+                    ],
+                    "revisions": [],
+                    "withdrawals": [],
+                }
+            )
+        if phase == "verdict":
+            argument = DEBATE_REPEATED_VERDICT_ARGUMENT
+            if round_number == 2:
+                argument = f"\t{argument}\n"
+            return json.dumps(
+                [
+                    {
+                        "objection_id": objection_id,
+                        "outcome": "disputed",
+                        "reason": "The estimate is still unverified.",
+                        "argument": argument,
+                    }
+                    for objection_id in data.get("assigned_objection_ids", [])
+                ]
+            )
+        return json.dumps([])
+    if brief == DEBATE_PUBLICATION:
+        if phase == "seed":
+            if member == "One":
+                return json.dumps(["Use a single queue"])
+            if member == "Two":
+                return json.dumps(["Use a dedicated queue"])
+            return json.dumps([])
+        if phase == "critique":
+            if round_number == 1:
+                if member in {"One", "Three"}:
+                    target = _idea_authored_by(data, author="Two")
+                    if target is None:
+                        raise BackendError(
+                            kind=BackendErrorKind.SERVER_ERROR,
+                            detail="conformance Debate publication requires Two's idea",
+                        )
+                    return json.dumps(
+                        {
+                            "objections": [
+                                {
+                                    "idea_id": target["id"],
+                                    "argument": (
+                                        "A dedicated queue costs more"
+                                        if member == "One"
+                                        else "A dedicated queue needs support"
+                                    ),
+                                    "criterion": (
+                                        "Show equal cost"
+                                        if member == "One"
+                                        else "Confirm support plan"
+                                    ),
+                                }
+                            ],
+                            "answers": [],
+                        }
+                    )
+                if member == "Two":
+                    target = _idea_authored_by(data, author="One")
+                    if target is None:
+                        raise BackendError(
+                            kind=BackendErrorKind.SERVER_ERROR,
+                            detail="conformance Debate publication requires One's idea",
+                        )
+                    return json.dumps(
+                        {
+                            "objections": [
+                                {
+                                    "idea_id": target["id"],
+                                    "argument": "A single queue risks contention",
+                                    "criterion": "Bound queue latency",
+                                }
+                            ],
+                            "answers": [],
+                        }
+                    )
+            return json.dumps({"objections": [], "answers": []})
+        if phase == "reply":
+            if member == "One":
+                own = _idea_authored_by(data, author="One")
+                if own is None:
+                    raise BackendError(
+                        kind=BackendErrorKind.SERVER_ERROR,
+                        detail="conformance Debate publication requires One's active idea",
+                    )
+                return json.dumps(
+                    {
+                        "replies": [],
+                        "revisions": [],
+                        "withdrawals": [
+                            {"idea_id": own["id"], "reason": DEBATE_PUBLICATION_WITHDRAW_REASON}
+                        ],
+                    }
+                )
+            if member == "Two":
+                return json.dumps(
+                    {
+                        "replies": [
+                            {
+                                "objection_id": objection_id,
+                                "reason": "A phased rollout limits cost and contention.",
+                                "argument": "A phased rollout bounds migration risk.",
+                            }
+                            for objection_id in data.get("assigned_objection_ids", [])
+                        ],
+                        "revisions": [],
+                        "withdrawals": [],
+                    }
+                )
+            return json.dumps({"replies": [], "revisions": [], "withdrawals": []})
+        if phase == "verdict":
+            if round_number == 1 and member == "One":
+                return json.dumps("invalid verdict")
+            return json.dumps(
+                [
+                    {
+                        "objection_id": objection_id,
+                        "outcome": "resolved" if round_number == 1 else "disputed",
+                        "reason": (
+                            "The support plan is attached."
+                            if round_number == 1
+                            else "The cost remains unverified."
+                        ),
+                        "argument": (
+                            "Support is staffed for the rollout."
+                            if round_number == 1
+                            else "The unverified cost still blocks agreement."
+                        ),
+                    }
+                    for objection_id in data.get("assigned_objection_ids", [])
+                ]
+            )
+        if phase == "new_ideas":
+            if round_number == 2 and member == "Two":
+                return json.dumps([DEBATE_PUBLICATION_NEW_IDEA])
+            return json.dumps([])
+        return json.dumps([])
+    if brief == DEBATE_FAILURE:
+        if phase == "seed":
+            return json.dumps([f"Idea from {member}"])
+        if phase == "critique":
+            return json.dumps("invalid critique")
+        return json.dumps([])
+    if brief == DEBATE_REFERENCE:
+        if phase == "seed":
+            return json.dumps(["Referenced rollout plan", f"Referenced {member} plan"])
+        if phase == "critique":
+            return json.dumps({"objections": [], "answers": []})
+        return json.dumps([])
+    raise AssertionError("unreachable Debate script")  # pragma: no cover
+
+
 class ConformanceBackend:
     """Deterministic backend for conformance testing."""
 
@@ -278,6 +650,13 @@ class ConformanceBackend:
         if len(request.messages) == 2 and request.conversation_id is None:
             instruction = request.messages[0].text
             data = json.loads(text)
+            if (
+                instruction.startswith("You are ")
+                and (debate_answer := await _debate_response(instruction, data)) is not None
+            ):
+                yield TextDelta(debate_answer)
+                yield _done()
+                return
             if (
                 instruction.startswith("You are ")
                 and (review_answer := await _review_response(instruction, data)) is not None

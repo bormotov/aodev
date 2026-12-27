@@ -234,17 +234,44 @@ export async function closeBoardReviewComment(
   return result.data;
 }
 
-export function useReviewRunLocation(
+export async function continueBoardDebate(
+  api: Api,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+  launchId: string,
+  body: components["schemas"]["DebateContinue"],
+) {
+  const result = await api.POST(
+    `${boardPath}/cards/{card_id}/runs/{launch_id}/debate/continue`,
+    {
+      params: {
+        path: {
+          workspace_id: workspaceId,
+          project_id: projectId,
+          card_id: cardId,
+          launch_id: launchId,
+        },
+      },
+      body,
+    },
+  );
+  if (!result.data) throw new ApiError(result.response.status, result.error);
+  return result.data;
+}
+
+function useScenarioRunLocation(
   api: Api,
   baseUrl: string,
   workspaceId: string | null,
   projectId: string | null | undefined,
   sessionId: string,
+  taskType: "review" | "debate",
   enabled: boolean,
 ) {
   return useQuery({
     queryKey: [
-      "review-run-location",
+      `${taskType}-run-location`,
       baseUrl,
       workspaceId,
       projectId,
@@ -268,13 +295,51 @@ export function useReviewRunLocation(
           throw new ApiError(runs.response.status, runs.error);
         }
         const match = runs.data.items.find(
-          (run) => run.session_id === sessionId && run.task_type === "review",
+          (run) => run.session_id === sessionId && run.task_type === taskType,
         );
         if (match) return { cardId: card.id, launchId: match.launch_id };
       }
       return null;
     },
   });
+}
+
+export function useReviewRunLocation(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string | null,
+  projectId: string | null | undefined,
+  sessionId: string,
+  enabled: boolean,
+) {
+  return useScenarioRunLocation(
+    api,
+    baseUrl,
+    workspaceId,
+    projectId,
+    sessionId,
+    "review",
+    enabled,
+  );
+}
+
+export function useDebateRunLocation(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string | null,
+  projectId: string | null | undefined,
+  sessionId: string,
+  enabled: boolean,
+) {
+  return useScenarioRunLocation(
+    api,
+    baseUrl,
+    workspaceId,
+    projectId,
+    sessionId,
+    "debate",
+    enabled,
+  );
 }
 
 export function useBoardMutation(

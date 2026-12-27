@@ -1,0 +1,6 @@
+{
+  "round": 1,
+  "closures": [{"idea_id": "idea-1", "reason": "Exceeds budget"}],
+  "constraints": ["Use existing equipment"],
+  "questions": ["How long would rollout take?"]
+}

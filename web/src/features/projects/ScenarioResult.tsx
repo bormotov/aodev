@@ -2,11 +2,12 @@ import { useState } from "react";
 import type { createApi } from "../../api/client";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
+import { DebateDocument } from "./DebateResult";
 import { IdeasDocument } from "./IdeasResult";
 import { ReviewDocument } from "./ReviewResult";
 import { useBoardResult } from "./useProjectBoard";
 
-export type ResultKind = "ideas" | "review";
+export type ResultKind = "ideas" | "review" | "debate";
 
 export function ScenarioResult({
   api,
@@ -35,12 +36,18 @@ export function ScenarioResult({
   if (!result.data) {
     return (
       <output>
-        {kindHint === "review" ? ui.reviewLoadingResult : ui.ideasLoadingResult}
+        {kindHint === "review"
+          ? ui.reviewLoadingResult
+          : kindHint === "debate"
+            ? ui.debateLoadingResult
+            : ui.ideasLoadingResult}
       </output>
     );
   }
   return result.data.kind === "review" || result.data.review ? (
     <ReviewDocument result={result.data} />
+  ) : result.data.kind === "debate" || result.data.debate ? (
+    <DebateDocument result={result.data} />
   ) : (
     <IdeasDocument result={result.data} />
   );
@@ -52,7 +59,11 @@ export function ScenarioResultDisclosure({
 }: Parameters<typeof ScenarioResult>[0] & { summary?: string }) {
   const [open, setOpen] = useState(false);
   const fallback =
-    props.kindHint === "review" ? ui.reviewResult : ui.ideasResult;
+    props.kindHint === "review"
+      ? ui.reviewResult
+      : props.kindHint === "debate"
+        ? ui.debateResult
+        : ui.ideasResult;
   return (
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{summary ?? fallback}</summary>

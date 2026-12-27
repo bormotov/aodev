@@ -77,8 +77,8 @@ async def test_review_migration_preserves_disabled_board_and_published_ideas(
         await old.set_board_enabled(*scope, False)
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == sqlite_store.REVIEW_SCHEMA_VERSION
-    assert await SqliteSessionStore(path).schema_version() == sqlite_store.REVIEW_SCHEMA_VERSION
+    assert await upgraded.schema_version() == sqlite_store.SCHEMA_VERSION
+    assert await SqliteSessionStore(path).schema_version() == sqlite_store.SCHEMA_VERSION
     with pytest.raises(BoardUnavailable):
         await upgraded.get_board(*scope)
     await upgraded.set_board_enabled(*scope, True)

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/debate_revision.json",
+  "title": "DebateRevision",
+  "type": "object",
+  "properties": {
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "author": {
+      "$ref": "https://aodev.dev/schemas/review_member.json"
+    },
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    }
+  },
+  "required": [
+    "round",
+    "author",
+    "text"
+  ],
+  "additionalProperties": false
+}

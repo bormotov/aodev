@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/debate_progress.json",
+  "title": "DebateProgress",
+  "type": "object",
+  "properties": {
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "max_rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "ideas": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_idea.json"
+      }
+    },
+    "objections": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_objection.json"
+      }
+    },
+    "user_input": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/debate_input.json"
+      }
+    },
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    }
+  },
+  "required": [
+    "round",
+    "max_rounds",
+    "ideas",
+    "objections",
+    "user_input",
+    "failures"
+  ],
+  "additionalProperties": false
+}

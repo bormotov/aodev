@@ -546,6 +546,35 @@ def test_project_board_card_types_and_run_history(
             400,
             "validation_error",
         )
+        if (
+            "scenario-runs-debate"
+            not in client.get("/info").raise_for_status().json()["capabilities"]
+        ):
+            assert_problem(
+                client.post(cards, json={**create_body, "task_type": "debate"}),
+                400,
+                "validation_error",
+            )
+            assert_problem(
+                client.patch(card_path, headers=MERGE_PATCH, json={"task_type": "debate"}),
+                400,
+                "validation_error",
+            )
+            assert_problem(
+                client.post(
+                    f"{card_path}/runs",
+                    json={
+                        "launch_id": uuid4().hex,
+                        "task_type": "debate",
+                        "agent_participants": [
+                            {"agent_id": agent["id"], "display_name": name}
+                            for name in ("First", "Second")
+                        ],
+                    },
+                ),
+                400,
+                "validation_error",
+            )
         changed = assert_json(
             client.patch(card_path, headers=MERGE_PATCH, json={"task_type": "bug"}),
             200,
@@ -589,7 +618,7 @@ def test_project_board_card_types_and_run_history(
         messages_response = client.get(f"/sessions/{launched['session_id']}/messages")
         assert messages_response.status_code == 200, messages_response.text
         messages = messages_response.json()["items"]
-        assert len(messages) == 1
+        assert sum(message["role"] == "user" for message in messages) == 1
         assert messages[0]["role"] == "user"
         assert messages[0]["content"] == [{"type": "text", "text": create_body["description"]}]
 

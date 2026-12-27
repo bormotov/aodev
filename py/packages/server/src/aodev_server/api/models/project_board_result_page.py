@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 class Kind(Enum):
     ideas = "ideas"
     review = "review"
+    debate = "debate"
 
 
 class Item(BaseModel):
