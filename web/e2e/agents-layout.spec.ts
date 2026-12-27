@@ -59,6 +59,36 @@ test("role reset restores inheritance without moving the switch", async ({
   await resetProposal.click();
   await expect(proposal).not.toBeChecked();
   await expect(resetProposal).toBeHidden();
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const actions = page.locator(".final-actions-container").filter({
+    has: page.getByRole("button", { name: "Archive role" }),
+  });
+  const save = actions.getByRole("button", { name: "Save role" });
+  const archive = actions.getByRole("button", { name: "Archive role" });
+  const duplicate = actions.getByRole("button", { name: "Duplicate" });
+  const more = actions.getByRole("button", { name: "More actions" });
+  await actions.evaluate((element) => {
+    element.style.width = "300px";
+  });
+  await expect(save.locator(".compact-action-label")).toBeHidden();
+  await expect(duplicate).toBeVisible();
+  await expect(more).toBeHidden();
+  await actions.evaluate((element) => {
+    element.style.width = "210px";
+  });
+  await expect(save).toBeVisible();
+  await expect(archive).toBeVisible();
+  await expect(duplicate).toBeHidden();
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Duplicate" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+  await actions.evaluate((element) => {
+    element.style.width = "100%";
+  });
+  await expect(save.locator(".compact-action-label")).toBeVisible();
 });
 
 test("Agents list and detail render at desktop and narrow widths in both themes", async ({

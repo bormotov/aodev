@@ -1,4 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
+import {
+  Download,
+  Pencil,
+  RotateCcw,
+  Save,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
@@ -9,6 +18,7 @@ import {
   replaceRoute,
   routeHref,
 } from "../../app/routes";
+import { ActionButton, FormActions } from "../../components/actions";
 import { MarkdownText } from "../../components/MarkdownText";
 import { ConfirmDialog, ReviewDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
@@ -303,11 +313,36 @@ export function Skills({
     }
   }
 
+  const deleteSkill = selectedManaged && (
+    <ActionButton
+      ref={deleteTrigger}
+      icon={<Trash2 size={16} />}
+      variant="danger"
+      disabled={deletePending}
+      onClick={() => {
+        setDeleteSucceeded(false);
+        setDeleting(selectedManaged);
+      }}
+    >
+      {ui.delete}
+    </ActionButton>
+  );
+
   return (
     <Page
       title={ui.skills}
       actions={
         <>
+          <Button
+            ref={createButton}
+            variant="primary"
+            onClick={() => {
+              setEditing(null);
+              setCreating(true);
+            }}
+          >
+            {ui.createSkill}
+          </Button>
           {installSupported && (
             <Button
               ref={installButton}
@@ -316,16 +351,7 @@ export function Skills({
             >
               {ui.installFromLink}
             </Button>
-          )}{" "}
-          <Button
-            ref={createButton}
-            onClick={() => {
-              setEditing(null);
-              setCreating(true);
-            }}
-          >
-            {ui.createSkill}
-          </Button>
+          )}
         </>
       }
     >
@@ -520,36 +546,17 @@ export function Skills({
                   <code>{selectedManaged.provenance.commit}</code>
                 </p>
               )}
-              <Button
-                ref={deleteTrigger}
-                size="sm"
-                variant="danger"
-                disabled={deletePending}
-                onClick={(event) => {
-                  deleteTrigger.current = event.currentTarget;
-                  setDeleteSucceeded(false);
-                  setDeleting(selectedManaged);
-                }}
-              >
-                {ui.delete}
-              </Button>
-              {!editing && (
-                <div className="skill-actions">
-                  <Button onClick={() => setEditing(selectedManaged)}>
-                    {ui.edit}
-                  </Button>
-                  <Button
-                    variant="danger"
-                    disabled={deletePending}
-                    onClick={(event) => {
-                      deleteTrigger.current = event.currentTarget;
-                      setDeleteSucceeded(false);
-                      setDeleting(selectedManaged);
-                    }}
+              {!editing && !creating && (
+                <FormActions>
+                  <ActionButton
+                    icon={<Pencil size={16} />}
+                    variant="primary"
+                    onClick={() => setEditing(selectedManaged)}
                   >
-                    {ui.delete}
-                  </Button>
-                </div>
+                    {ui.edit}
+                  </ActionButton>
+                  {deleteSkill}
+                </FormActions>
               )}
             </>
           ) : selectedProject ? (
@@ -641,6 +648,7 @@ export function Skills({
             <SkillForm
               key={editing?.id ?? "new"}
               skill={editing}
+              deleteAction={editing ? deleteSkill : null}
               api={api}
               relationshipAgents={skillAgents.data ?? []}
               relationshipAgentsError={skillAgents.isError}
@@ -688,61 +696,59 @@ export function Skills({
             ? ui.reviewSkillInstallDescription
             : ui.skillInstallDescription
         }
+        optOut={
+          <ActionButton
+            icon={<X size={16} />}
+            data-dialog-cancel
+            onClick={dismissInstaller}
+            disabled={installPending}
+          >
+            {ui.cancel}
+          </ActionButton>
+        }
         actions={
           installPreview ? (
             <>
-              <Button
-                data-dialog-cancel
-                onClick={dismissInstaller}
-                disabled={installPending}
-              >
-                {ui.cancel}
-              </Button>
-              {(problem?.code === "skill_install_conflict" ||
-                problem?.code === "skill_install_preview_gone") && (
-                <Button
-                  onClick={refreshInstallReview}
-                  disabled={installPending}
-                >
-                  {ui.installRefreshReview}
-                </Button>
-              )}
               {installPreview.conflict?.replaceable ? (
-                <Button
-                  variant="primary"
+                <ActionButton
+                  icon={<Download size={16} />}
+                  variant="danger-fill"
                   onClick={() => void confirmInstall("replace")}
                   disabled={installPending}
                 >
                   {installPending ? ui.installing : ui.replaceSkill}
-                </Button>
+                </ActionButton>
               ) : !installPreview.conflict ? (
-                <Button
+                <ActionButton
+                  icon={<Download size={16} />}
                   variant="primary"
                   onClick={() => void confirmInstall("create")}
                   disabled={installPending}
                 >
                   {installPending ? ui.installing : ui.installSkill}
-                </Button>
+                </ActionButton>
               ) : null}
+              {(problem?.code === "skill_install_conflict" ||
+                problem?.code === "skill_install_preview_gone") && (
+                <ActionButton
+                  icon={<RotateCcw size={16} />}
+                  onClick={refreshInstallReview}
+                  disabled={installPending}
+                >
+                  {ui.installRefreshReview}
+                </ActionButton>
+              )}
             </>
           ) : (
-            <>
-              <Button
-                data-dialog-cancel
-                onClick={dismissInstaller}
-                disabled={installPending}
-              >
-                {ui.cancel}
-              </Button>
-              <Button
-                variant="primary"
-                type="submit"
-                form="skill-install-form"
-                disabled={installPending || installOptions.length === 0}
-              >
-                {installPending ? ui.loadingReview : ui.reviewSkillInstall}
-              </Button>
-            </>
+            <ActionButton
+              icon={<Search size={16} />}
+              variant="primary"
+              type="submit"
+              form="skill-install-form"
+              disabled={installPending || installOptions.length === 0}
+            >
+              {installPending ? ui.loadingReview : ui.reviewSkillInstall}
+            </ActionButton>
           )
         }
       >
@@ -946,6 +952,7 @@ export function Skills({
 
 function SkillForm({
   skill,
+  deleteAction,
   api,
   onCancel,
   onSaved,
@@ -957,6 +964,7 @@ function SkillForm({
   relationshipIntegrationsError,
 }: {
   skill: Skill | null;
+  deleteAction: React.ReactNode;
   api: ReturnType<typeof createApi>;
   onCancel: () => void;
   onSaved: (skill: Skill) => void;
@@ -1081,12 +1089,27 @@ function SkillForm({
             onChange={(event) => setBody(event.target.value)}
           />
         </label>
-        <Button type="submit" disabled={pending}>
-          {pending ? ui.saving : ui.save}
-        </Button>{" "}
-        <Button type="button" onClick={onCancel} disabled={pending}>
-          {ui.cancel}
-        </Button>
+        <FormActions
+          optOut={
+            <ActionButton
+              icon={<X size={16} />}
+              onClick={onCancel}
+              disabled={pending}
+            >
+              {ui.cancel}
+            </ActionButton>
+          }
+        >
+          <ActionButton
+            icon={<Save size={16} />}
+            type="submit"
+            variant="primary"
+            disabled={pending}
+          >
+            {pending ? ui.saving : ui.save}
+          </ActionButton>
+          {deleteAction}
+        </FormActions>
       </form>
     </section>
   );

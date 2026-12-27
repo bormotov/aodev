@@ -1,6 +1,7 @@
+import { Plus, Save, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { components } from "../../api/schema";
-import { Button } from "../../components/ui";
+import { ActionButton, FormActions } from "../../components/actions";
 import { text as ui } from "../../strings";
 
 export function CreateCardForm({
@@ -107,18 +108,26 @@ export function CreateCardForm({
           </select>
         </label>
       )}
-      <div className="form-actions">
-        <Button
+      <FormActions
+        optOut={
+          <ActionButton
+            icon={<X size={16} />}
+            onClick={cancel}
+            disabled={pending}
+          >
+            {ui.cancel}
+          </ActionButton>
+        }
+      >
+        <ActionButton
+          icon={<Plus size={16} />}
           type="submit"
           variant="primary"
           disabled={!title.trim() || pending}
         >
           {ui.addBoardCard}
-        </Button>
-        <Button onClick={cancel} disabled={pending}>
-          {ui.cancel}
-        </Button>
-      </div>
+        </ActionButton>
+      </FormActions>
     </form>
   );
 }
@@ -159,19 +168,28 @@ export function RenameColumnForm({
           required
         />
       </label>
-      <div className="form-actions">
-        <Button
+      <FormActions
+        optOut={
+          <ActionButton
+            icon={<X size={16} />}
+            size="sm"
+            onClick={cancel}
+            disabled={pending}
+          >
+            {ui.cancel}
+          </ActionButton>
+        }
+      >
+        <ActionButton
+          icon={<Save size={16} />}
           type="submit"
           size="sm"
           variant="primary"
           disabled={!changed || pending}
         >
           {ui.save}
-        </Button>
-        <Button size="sm" onClick={cancel} disabled={pending}>
-          {ui.cancel}
-        </Button>
-      </div>
+        </ActionButton>
+      </FormActions>
     </form>
   );
 }

@@ -161,8 +161,14 @@ it("keeps role actions at the bottom of the detail instead of in the list", asyn
   const detail = screen.getByRole("region", { name: "Role details" });
   const duplicate = within(detail).getByRole("button", { name: "Duplicate" });
   const archive = within(detail).getByRole("button", { name: "Archive role" });
-  expect(duplicate.parentElement?.className).toContain("form-actions");
-  expect(archive.parentElement?.className).toContain("form-actions");
+  const actions = duplicate.closest(".final-actions") as HTMLElement;
+  expect(archive.parentElement).toBe(actions);
+  expect(
+    within(actions)
+      .getAllByRole("button")
+      .filter((button) => !button.classList.contains("action-overflow"))
+      .map((button) => button.getAttribute("aria-label")),
+  ).toEqual(["Save role", "Reset all overrides", "Duplicate", "Archive role"]);
   fireEvent.click(duplicate);
   await waitFor(() =>
     expect(mocks.post).toHaveBeenCalledWith(

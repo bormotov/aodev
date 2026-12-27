@@ -596,8 +596,20 @@ it("validates Review inputs, holder removal, repeated agents, limits and retries
   const run = await form.findByRole("button", { name: "Run" });
   expect(run).toBeDisabled();
   const add = await form.findByRole("button", { name: "Add agent" });
+  expect(form.getByRole("button", { name: "Remove agent" })).toBeDisabled();
+  expect(add.closest(".inline-actions")).toBeTruthy();
+  const final = run.closest(".final-actions") as HTMLElement;
+  expect(
+    within(final)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Run", "Cancel"]);
   fireEvent.click(add);
   fireEvent.click(add);
+  fireEvent.click(add);
+  expect(add).toBeDisabled();
+  fireEvent.click(form.getAllByRole("button", { name: "Remove agent" })[3]);
+  expect(add).toBeEnabled();
   const names = form.getAllByLabelText("Name");
   fireEvent.change(names[1], { target: { value: "Second" } });
   fireEvent.change(names[2], { target: { value: "Third" } });

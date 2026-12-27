@@ -4,11 +4,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { Archive, Save, X } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
 import { routeHref } from "../../app/routes";
+import { ActionButton, FormActions } from "../../components/actions";
 import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import {
@@ -2345,34 +2347,38 @@ function AgentForm({
             </section>
           </>
         )}
-        <Button
-          type="submit"
-          disabled={
-            saving ||
-            (rolesSupported && creating && !releaseDefaults.data) ||
-            selectedCatalogModelUnavailable ||
-            (creating && skillDefaultsPending) ||
-            (creating && integrationDefaultsPending)
+        <FormActions
+          optOut={
+            <ActionButton icon={<X size={16} />} onClick={onClose}>
+              {ui.cancel}
+            </ActionButton>
           }
         >
-          {ui.save}
-        </Button>{" "}
-        <Button type="button" onClick={onClose}>
-          {ui.cancel}
-        </Button>
-        {agent && onArchive && (
-          <>
-            {" "}
-            <Button
-              type="button"
+          <ActionButton
+            type="submit"
+            icon={<Save size={16} />}
+            variant="primary"
+            disabled={
+              saving ||
+              (rolesSupported && creating && !releaseDefaults.data) ||
+              selectedCatalogModelUnavailable ||
+              (creating && skillDefaultsPending) ||
+              (creating && integrationDefaultsPending)
+            }
+          >
+            {ui.save}
+          </ActionButton>
+          {agent && onArchive && (
+            <ActionButton
+              icon={<Archive size={16} />}
               variant="danger"
               onClick={onArchive}
               disabled={saving}
             >
               {ui.archive}
-            </Button>
-          </>
-        )}
+            </ActionButton>
+          )}
+        </FormActions>
       </form>
     </section>
   );

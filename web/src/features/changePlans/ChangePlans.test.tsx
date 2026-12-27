@@ -671,6 +671,7 @@ it("sends one bodyless Apply and displays mixed results on the card", async () =
   renderChat();
   const apply = await screen.findByRole("button", { name: "Apply" });
   const decline = screen.getByRole("button", { name: "Decline" });
+  expect(decline.closest(".action-opt-out")).toBeTruthy();
   expect(requests).toHaveLength(0);
   await act(async () => {
     apply.click();

@@ -3269,31 +3269,49 @@ it("explains a closure conflict and refreshes the changed blocker", async () => 
   expect(boardReads).toBe(boardsBeforeConflict);
 });
 
-it("stops a Review run from the transcript and releases the composer", async () => {
-  let scenario: Record<string, unknown> = reviewScenario();
+it.each([
+  "Ideas",
+  "Review",
+  "Debate",
+] as const)("stops a %s run from the transcript and releases the composer", async (kind) => {
+  let scenario: Record<string, unknown> =
+    kind === "Review"
+      ? reviewScenario()
+      : kind === "Debate"
+        ? debateScenario()
+        : { ...reviewScenario(), review: undefined, phase: "proposal" };
+  scenario.message_id = `message-${kind.toLowerCase()}`;
   mockReviewChat({ session: () => reviewSession(scenario) });
-  const cancelled = reviewSession(
-    reviewScenario({ status: "cancelled", completed_steps: 2 }),
-  );
+  const cancelled = reviewSession({ ...scenario, status: "cancelled" });
   mocks.post.mockResolvedValue({ data: cancelled });
-  renderChat(reviewConnection);
-  const region = await screen.findByRole("region", { name: "Review result" });
+  renderChat(kind === "Review" ? reviewConnection : debateConnection);
+  const region = await screen.findByRole("region", { name: `${kind} result` });
   expect(screen.getByRole("textbox", { name: "Message" })).toBeDisabled();
+  const stop = within(region).getByRole("button", { name: "Stop" });
+  expect(stop).toHaveAttribute("title", "Stop");
+  expect(stop).toHaveClass("btn-danger", "chat-action-icon");
+  expect(stop.querySelector("svg path")).toHaveAttribute(
+    "d",
+    "M240-240v-480h480v480H240Z",
+  );
+  expect(screen.queryByRole("button", { name: "Stop all" })).toBeNull();
   scenario = cancelled.scenario;
-  fireEvent.click(within(region).getByRole("button", { name: "Stop" }));
+  fireEvent.click(stop);
   await waitFor(() =>
-    expect(mocks.post).toHaveBeenCalledWith(
+    expect(mocks.post).toHaveBeenCalledExactlyOnceWith(
       "/sessions/{session_id}/messages/{message_id}/cancel",
       {
         params: {
-          path: { session_id: "s1", message_id: "message-1" },
+          path: {
+            session_id: "s1",
+            message_id: `message-${kind.toLowerCase()}`,
+          },
         },
       },
     ),
   );
-  expect(await screen.findByText("Review run stopped.")).toBeVisible();
+  expect(await screen.findByText(`${kind} run stopped.`)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
   await waitFor(() =>
     expect(screen.getByRole("textbox", { name: "Message" })).toBeEnabled(),
   );

@@ -179,6 +179,7 @@ export function Shell({
           aodev
         </a>
         <button
+          title={ui.sessions}
           type="button"
           ref={menuButton}
           className="menu"
@@ -251,7 +252,12 @@ export function Shell({
             />
             {ui.system}
           </a>
-          <button type="button" className="btn btn-ghost" onClick={onSignOut}>
+          <button
+            title={ui.signOut}
+            type="button"
+            className="btn btn-ghost"
+            onClick={onSignOut}
+          >
             {ui.signOut}
           </button>
         </div>
@@ -329,6 +335,7 @@ export function Shell({
         />
         {drawerOpen && (
           <button
+            title={ui.closeNavigation}
             type="button"
             className="drawer-overlay"
             aria-label={ui.closeNavigation}

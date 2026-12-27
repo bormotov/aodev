@@ -1,6 +1,8 @@
-import { type FormEvent, useId, useState } from "react";
-import { Button, Switch } from "../../components/ui";
+import { type FormEvent, useId, useRef, useState } from "react";
+import { FormActions } from "../../components/actions";
+import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
+import { ChatSubmissionActions } from "./ChatActions";
 import {
   type AnswerInput,
   type AskUserQuestion,
@@ -46,39 +48,51 @@ export function QuestionFormCard({
   busy = false,
   error = "",
   sourceLabel,
-  branching = false,
+  onSubmitBranch,
 }: {
   request: UserInputRequest;
   drafts: Record<string, QuestionDraft>;
   onDraftChange: (questionId: string, draft: QuestionDraft) => void;
-  onSubmit: (answers: AnswerInput[], inNewSession?: boolean) => void;
-  onDismiss: () => void;
+  onSubmit: (answers: AnswerInput[]) => void | Promise<void>;
+  onSubmitBranch?: (answers: AnswerInput[]) => void | Promise<void>;
+  onDismiss: () => void | Promise<void>;
   busy?: boolean;
-  branching?: boolean;
   error?: string;
   sourceLabel?: string;
 }) {
   const [localError, setLocalError] = useState("");
-  const [branch, setBranch] = useState(false);
+  const submitting = useRef(false);
   const uid = useId();
   const source = sourceLine(sourceLabel);
   const message = localError || error;
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    const submission = buildSubmission(request, drafts);
-    if (!submission.ok) {
-      setLocalError(ui.questionIncomplete);
-      return;
-    }
+  async function act(action: () => void | Promise<void>) {
+    if (busy || submitting.current) return;
+    submitting.current = true;
     setLocalError("");
-    if (branching && branch) onSubmit(submission.answers, true);
-    else onSubmit(submission.answers);
+    try {
+      await action();
+    } finally {
+      submitting.current = false;
+    }
+  }
+  function submit(send: typeof onSubmit) {
+    void act(() => {
+      const submission = buildSubmission(request, drafts);
+      if (!submission.ok) {
+        setLocalError(ui.questionIncomplete);
+        return;
+      }
+      return send(submission.answers);
+    });
   }
   return (
     <form
       className="question-card question-card-live"
       aria-label={source}
-      onSubmit={submit}
+      onSubmit={(event: FormEvent) => {
+        event.preventDefault();
+        submit(onSubmit);
+      }}
     >
       <p className="question-card-source">{source}</p>
       {request.questions.map((question) => {
@@ -146,27 +160,31 @@ export function QuestionFormCard({
           </fieldset>
         );
       })}
-      <div className="question-actions">
-        {branching && (
-          <Switch
-            label={ui.inNewSession}
-            checked={branch}
-            disabled={busy}
-            onChange={setBranch}
-          />
-        )}
-        <Button type="submit" variant="primary" disabled={busy}>
-          {busy ? ui.submittingAnswers : ui.submitAnswers}
-        </Button>
-        <Button type="button" onClick={onDismiss} disabled={busy}>
-          {ui.dismissQuestion}
-        </Button>
-      </div>
       {message && (
         <p className="question-error" role="alert">
           {message}
         </p>
       )}
+      <FormActions
+        optOut={
+          <Button onClick={() => void act(onDismiss)} disabled={busy}>
+            {ui.dismissQuestion}
+          </Button>
+        }
+      >
+        <ChatSubmissionActions
+          label={ui.submitAnswers}
+          type="submit"
+          disabled={busy}
+          busy={busy}
+          branch={
+            onSubmitBranch && {
+              label: ui.submitAnswersInNewBranch,
+              onSubmit: () => submit(onSubmitBranch),
+            }
+          }
+        />
+      </FormActions>
     </form>
   );
 }

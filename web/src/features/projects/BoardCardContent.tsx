@@ -99,7 +99,7 @@ export function BoardCardContent({
           </select>
         </label>
       )}
-      <div className="form-actions">
+      <div className="board-card-actions">
         {actions.map(({ action }) => (
           <Button
             key={action}

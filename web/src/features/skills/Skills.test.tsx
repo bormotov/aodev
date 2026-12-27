@@ -460,6 +460,12 @@ it("cancels deletion without a request and restores focus to its trigger", async
   renderSkills();
   await screen.findByRole("heading", { name: "Edit Skill" });
   const trigger = screen.getByRole("button", { name: "Delete" });
+  const actions = trigger.closest(".final-actions") as HTMLElement;
+  expect(
+    within(actions)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Save", "Delete", "Cancel"]);
   fireEvent.click(trigger);
   fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(document.activeElement).toBe(trigger));
@@ -476,7 +482,7 @@ it("keeps a Skill after an attachment conflict and reports the reason", async ()
   fireEvent.click(screen.getAllByRole("button", { name: "Delete" })[0]);
   fireEvent.click(
     (await screen.findByRole("dialog")).querySelector(
-      "button.btn-danger",
+      "button.btn-danger-fill",
     ) as HTMLButtonElement,
   );
   expect(await screen.findByText(/including archived agents/)).toBeTruthy();
@@ -493,7 +499,7 @@ it("deletes a detached Skill and moves focus to Create Skill", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.click(
-    dialog.querySelector("button.btn-danger") as HTMLButtonElement,
+    dialog.querySelector("button.btn-danger-fill") as HTMLButtonElement,
   );
   await waitFor(() => expect(mocks.del).toHaveBeenCalled());
   select("#/skills");
@@ -758,6 +764,14 @@ it("previews a workspace replacement safely and invalidates Skills and agent cho
   expect(screen.getByText(".agents/skills/old/old.md")).toBeTruthy();
   expect(screen.queryByRole("img")).toBeNull();
   expect(document.querySelector('a[href^="javascript:"]')).toBeNull();
+  const replace = screen.getByRole("button", { name: "Replace Skill" });
+  const actions = replace.closest(".final-actions") as HTMLElement;
+  expect(
+    within(actions)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Replace Skill", "Cancel"]);
+  expect(replace.classList.contains("btn-danger-fill")).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Replace Skill" }));
   await screen.findByRole("status");
   expect(mocks.post).toHaveBeenCalledWith(

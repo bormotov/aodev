@@ -108,6 +108,23 @@ it("creates an ordered group with repeated agents and distinct participant names
   const names = screen.getAllByLabelText("Display name");
   fireEvent.change(names[0], { target: { value: "First" } });
   fireEvent.change(names[1], { target: { value: "Second" } });
+  const add = screen.getByRole("button", { name: "Add participant" });
+  expect(add.closest(".inline-actions")).toBeTruthy();
+  fireEvent.click(add);
+  const remove = screen.getAllByRole("button", {
+    name: "Remove participant",
+  })[2];
+  expect(remove.closest(".inline-actions")).toBeTruthy();
+  fireEvent.click(remove);
+  expect(
+    screen
+      .getAllByLabelText("Display name")
+      .map((field) => (field as HTMLInputElement).value),
+  ).toEqual(["First", "Second"]);
+  expect(mocks.post).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("button", { name: "Create" }).closest(".final-actions"),
+  ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
   await waitFor(() => expect(onCreated).toHaveBeenCalledWith(session.id));
   expect(mocks.post).toHaveBeenCalledWith("/sessions", {

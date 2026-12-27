@@ -307,6 +307,7 @@ export function System({
         >
           {tabs.map((tab) => (
             <button
+              title={tab.label}
               key={tab.key}
               id={`system-tab-${tab.key}`}
               type="button"

@@ -232,6 +232,7 @@ export function OpenSpecTab({
     <div className="openspec-artifact-tabs" role="tablist">
       {selectedDetail.artifacts.map((entry) => (
         <button
+          title={ui.openspecArtifactLabel(entry.id)}
           key={entry.id}
           type="button"
           role="tab"
@@ -408,6 +409,7 @@ export function OpenSpecTab({
                     {group.items.map((item) => (
                       <li key={item.name} className="openspec-archive-row">
                         <button
+                          title={parseArchiveName(item.name).name}
                           type="button"
                           className="openspec-archive-open"
                           onClick={() => setArchivedName(item.name)}

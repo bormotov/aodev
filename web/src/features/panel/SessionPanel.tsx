@@ -110,6 +110,7 @@ export function SessionPanel({
     <>
       {narrow && (
         <button
+          title={ui.closeSessionPanel}
           type="button"
           className="drawer-overlay session-panel-overlay"
           aria-label={ui.closeSessionPanel}
@@ -188,6 +189,7 @@ export function SessionPanel({
             >
               {tabs.map((tab) => (
                 <button
+                  title={tab.label}
                   key={tab.id}
                   type="button"
                   role="tab"

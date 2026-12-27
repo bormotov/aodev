@@ -541,7 +541,6 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await page
     .locator(".skill-detail")
     .getByRole("button", { name: "Delete", exact: true })
-    .first()
     .click();
   await page
     .getByRole("dialog")
@@ -566,7 +565,10 @@ test("manages Skills and refreshes attached values in existing sessions", async 
   await expect(resetSkill).toBeHidden();
   await page.getByRole("link", { name: "Skills" }).click();
   await page.getByRole("link", { name: new RegExp(name) }).click();
-  await page.locator(".skill-detail > button.btn-danger").click();
+  await page
+    .locator(".skill-detail")
+    .getByRole("button", { name: "Delete", exact: true })
+    .click();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Delete" })

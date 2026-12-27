@@ -189,3 +189,18 @@ it("renders an empty state with an optional action", () => {
   expect(screen.getByText("Create your first chat.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "New chat" })).toBeTruthy();
 });
+
+it("titles text and busy buttons without changing their names", () => {
+  render(
+    <>
+      <Button>Save</Button>
+      <Button disabled aria-busy="true" title="Refresh catalog">
+        Refreshing…
+      </Button>
+    </>,
+  );
+  expect(screen.getByRole("button", { name: "Save" }).title).toBe("Save");
+  const busy = screen.getByRole("button", { name: "Refreshing…" });
+  expect(busy.title).toBe("Refresh catalog");
+  expect(busy.hasAttribute("disabled")).toBe(true);
+});

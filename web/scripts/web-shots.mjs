@@ -121,6 +121,14 @@ const convSession = {
   project_id: "release-plan",
   panel: { open: false, tab: null },
   participants: [{ kind: "agent", id: agent.id, label: agent.name }],
+  session_participants: [
+    {
+      kind: "agent",
+      id: "writer-member",
+      agent_id: agent.id,
+      display_name: agent.name,
+    },
+  ],
   created_at: T("2026-01-15T09:00:00Z"),
   updated_at: T("2026-01-15T11:45:00Z"),
   message_count: 7,
@@ -584,6 +592,7 @@ const board = {
       id: "launch-notes",
       column_id: "backlog",
       title: "Draft launch notes",
+      task_type: "task",
       description: "Summarize the features shipping this week.",
       taker: null,
     },
@@ -720,6 +729,10 @@ function fixtures(url) {
     return { items: [emptyProject, project], next_cursor: null };
   if (path === `${projectApiPath}/${project.id}`) return project;
   if (path === `${projectApiPath}/${project.id}/board`) return board;
+  if (path === `${projectApiPath}/${project.id}/board/cards/launch-notes`)
+    return board.cards[0];
+  if (path === `${projectApiPath}/${project.id}/board/cards/launch-notes/runs`)
+    return { items: [] };
   if (path === openspecPath) return openspecState;
   if (path === `${openspecPath}/archive`) return openspecArchive;
   if (path === `${openspecPath}/changes/add-openspec-panel`)
@@ -817,6 +830,20 @@ const SUBJECTS = [
     projectBoard: true,
     viewport: { width: 390, height: 844 },
     waitSelector: ".board-columns",
+  },
+  {
+    name: "board-run-actions",
+    hash: "#/sessions/sess-conv/panel/board/cards/launch-notes",
+    projectBoard: true,
+    action: "open-board-run",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "board-run-actions-narrow",
+    hash: "#/sessions/sess-conv/panel/board/cards/launch-notes",
+    projectBoard: true,
+    action: "open-board-run",
+    viewport: { width: 390, height: 844 },
   },
   {
     name: "session-panel-openspec",
@@ -974,6 +1001,20 @@ const SUBJECTS = [
     fullPage: true,
   },
   {
+    name: "project-delete-confirmation",
+    hash: "#/projects/release-plan",
+    projectSettings: true,
+    action: "confirm-project-delete",
+    viewport: { width: 1280, height: 900 },
+  },
+  {
+    name: "project-delete-confirmation-narrow",
+    hash: "#/projects/release-plan",
+    projectSettings: true,
+    action: "confirm-project-delete",
+    viewport: { width: 390, height: 844 },
+  },
+  {
     name: "agents",
     hash: "#/agents",
     waitSelector: ".backend-list",
@@ -992,7 +1033,7 @@ const SUBJECTS = [
     hash: "#/roles",
     action: "select-role",
     waitSelector: ".backends-layout",
-    viewport: { width: 600, height: 800 },
+    viewport: { width: 390, height: 800 },
     fullPage: true,
   },
   {
@@ -1053,11 +1094,14 @@ async function main() {
             "session-branching",
             "projects",
             "project-kanban-board",
+            "project-board-runs",
             "session-panel",
             "openspec",
             "agent-roles",
           ].includes(capability),
       );
+      if (subject.action === "open-board-run")
+        info.capabilities.push("project-board-runs");
       if (subject.action === "branch-draft")
         info.capabilities.push("session-branching");
       if (subject.action === "show-commands")
@@ -1114,7 +1158,19 @@ async function main() {
             }),
           );
           await page.goto(`${BASE}/${subject.hash}`, { waitUntil: "load" });
-          if (subject.action === "show-mcp-timeouts") {
+          if (subject.action === "open-board-run") {
+            await page
+              .getByRole("button", { name: "Run", exact: true })
+              .click();
+            const run = page.getByRole("region", { name: "Run" });
+            await run.getByRole("button", { name: "Add agent" }).waitFor();
+            await run.locator(".final-actions").scrollIntoViewIfNeeded();
+          } else if (subject.action === "confirm-project-delete") {
+            await page.getByRole("button", { name: /Delete project/ }).click();
+            await page
+              .getByRole("dialog", { name: "Delete project" })
+              .waitFor();
+          } else if (subject.action === "show-mcp-timeouts") {
             await page
               .getByLabel("Tool call timeout (seconds)")
               .scrollIntoViewIfNeeded();

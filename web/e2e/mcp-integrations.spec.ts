@@ -538,6 +538,7 @@ test("OAuth controls handle browser consent, denial, retry, disconnect and expir
   });
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await page.waitForURL(/#\/new$/);
   appOrigin = new URL(page.url()).origin;
   await page.goto("/#/system/integrations/mcp-oauth");
   await expect(page.getByText("Not authorized", { exact: true })).toBeVisible();

@@ -61,7 +61,7 @@ test("layout metrics at 1280x800", async ({ page, request }) => {
     const appHeader = rect(".app-header");
     const textarea = rect(".composer textarea");
     const composer = rect(".composer");
-    const sendButton = rect(".composer-action-icon");
+    const sendButton = rect(".composer-actions .chat-action-icon");
     const ta =
       document.querySelector<HTMLTextAreaElement>(".composer textarea");
     const cs = ta ? getComputedStyle(ta) : null;

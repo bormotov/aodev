@@ -396,6 +396,14 @@ it("creates stdio and HTTP MCP connections with transport-specific fields", asyn
   fireEvent.click(
     screen.getByRole("button", { name: "Add environment variable" }),
   );
+  expect(mocks.post).not.toHaveBeenCalled();
+  const create = screen.getByRole("button", { name: "Create MCP connection" });
+  const actions = create.closest(".final-actions") as HTMLElement;
+  expect(
+    within(actions)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Create MCP connection", "Cancel"]);
   fireEvent.change(screen.getByLabelText("Variable name"), {
     target: { value: "CAD_SECRET" },
   });

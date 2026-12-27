@@ -192,9 +192,15 @@ test("System config editing works by keyboard at a narrow viewport in both theme
     await page.keyboard.press("Enter");
     await page.getByRole("spinbutton", { name: "port" }).fill("8123");
     await page.keyboard.press("Tab");
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await expect(save).toBeFocused();
     await page.keyboard.press("Tab");
+    await expect(
+      page.getByRole("button", { name: "Reset to default" }),
+    ).toBeFocused();
     await page.keyboard.press("Tab");
-    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await save.press("Enter");
     await expect(
       page.getByText("1 configuration option is staged for restart."),
     ).toBeVisible();

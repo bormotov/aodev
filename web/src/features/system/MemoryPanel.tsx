@@ -1,6 +1,9 @@
+import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Info } from "../../api/client";
 import type { components } from "../../api/schema";
+import { ActionButton, FormActions } from "../../components/actions";
+import { ConfirmDialog } from "../../components/overlays";
 import { Button, Switch } from "../../components/ui";
 import { text as ui } from "../../strings";
 
@@ -42,6 +45,8 @@ export function MemoryPanel({
   const [detailError, setDetailError] = useState("");
   const [deleteError, setDeleteError] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const closeDetail = useRef<HTMLButtonElement>(null);
   const requestId = useRef(0);
   const detailRequestId = useRef(0);
   const canFilter = info.capabilities?.includes("memory-scope-filter") ?? false;
@@ -164,12 +169,7 @@ export function MemoryPanel({
   }
 
   async function deleteEntry() {
-    if (
-      !selected ||
-      selected.deleted_at ||
-      !window.confirm("Mark this memory entry as deleted?")
-    )
-      return;
+    if (!selected || selected.deleted_at || deleting) return;
     setDeleting(true);
     setDeleteError("");
     try {
@@ -177,10 +177,12 @@ export function MemoryPanel({
         params: { path: { entry_id: selected.id } },
       });
       if (result.response.status >= 300) throw new Error("Delete failed");
+      detailRequestId.current += 1;
       setSelected({ ...selected, deleted_at: new Date().toISOString() });
+      setDeleteOpen(false);
       await Promise.all([loadStats(), loadEntries()]);
     } catch {
-      setDeleteError("Could not delete this entry. It remains unchanged.");
+      setDeleteError(ui.memoryDeleteError);
     } finally {
       setDeleting(false);
     }
@@ -343,19 +345,28 @@ export function MemoryPanel({
         <label>
           {isDocumentation ? "Search documentation" : "Search memory"}{" "}
           <input value={query} onChange={(e) => setQuery(e.target.value)} />
-        </label>{" "}
-        <Button type="submit">Search</Button>{" "}
-        {submittedQuery && (
-          <Button
-            onClick={() => {
-              setQuery("");
-              setSubmittedQuery("");
-              setCursor(null);
-            }}
+        </label>
+        <FormActions>
+          <ActionButton
+            icon={<Search size={16} />}
+            type="submit"
+            variant="primary"
           >
-            Clear search
-          </Button>
-        )}
+            {ui.memorySearch}
+          </ActionButton>
+          {submittedQuery && (
+            <ActionButton
+              icon={<X size={16} />}
+              onClick={() => {
+                setQuery("");
+                setSubmittedQuery("");
+                setCursor(null);
+              }}
+            >
+              {ui.memoryClearSearch}
+            </ActionButton>
+          )}
+        </FormActions>
       </form>
       {!isDocumentation && (
         <Switch
@@ -466,24 +477,48 @@ export function MemoryPanel({
           <pre>{selected.text}</pre>
           <h3>Metadata</h3>
           <pre>{JSON.stringify(selected.metadata, null, 2)}</pre>
-          {deleteError && <p role="alert">{deleteError}</p>}
-          {selected.origin !== "built-in" && !selected.deleted_at && (
-            <Button
-              variant="danger"
-              onClick={() => void deleteEntry()}
-              disabled={deleting}
-            >
-              Mark as deleted
-            </Button>
-          )}{" "}
-          <Button
-            onClick={() => {
-              detailRequestId.current += 1;
-              setSelected(null);
-            }}
+          <FormActions
+            optOut={
+              <Button
+                ref={closeDetail}
+                onClick={() => {
+                  detailRequestId.current += 1;
+                  setSelected(null);
+                }}
+              >
+                {ui.close}
+              </Button>
+            }
           >
-            Close
-          </Button>
+            <ConfirmDialog
+              trigger={
+                selected.origin !== "built-in" && !selected.deleted_at ? (
+                  <Button variant="danger">{ui.memoryDelete}</Button>
+                ) : undefined
+              }
+              open={deleteOpen}
+              onOpenChange={(open) => {
+                setDeleteOpen(open);
+                if (open) setDeleteError("");
+              }}
+              onCloseAutoFocus={(event) => {
+                if (selected.deleted_at) {
+                  event.preventDefault();
+                  closeDetail.current?.focus();
+                }
+              }}
+              title={ui.memoryDeleteTitle}
+              description={ui.memoryDeleteDescription(
+                selected.text.trim().slice(0, 120) || selected.id,
+              )}
+              error={deleteError}
+              busy={deleting}
+              closeOnConfirm={false}
+              cancelLabel={ui.cancel}
+              confirmLabel={ui.memoryDelete}
+              onConfirm={() => void deleteEntry()}
+            />
+          </FormActions>
         </section>
       )}
     </section>

@@ -4,6 +4,7 @@ import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
+import { ChatStopButton } from "../chat/ChatActions";
 import type { ConnectionInfo } from "../connection/Connection";
 import { ReviewThreadItem } from "./ReviewResult";
 import {
@@ -121,8 +122,10 @@ export function ReviewProgress({
           : ui.reviewCancelled;
   return (
     <>
-      <output>{summary}</output>
-      {running && onStop && <Button onClick={onStop}>{ui.stop}</Button>}
+      <div className="scenario-progress-line">
+        <output>{summary}</output>
+        {running && onStop && <ChatStopButton onClick={onStop} />}
+      </div>
       {scenario.status !== "completed" && (
         <>
           {review.failures.length > 0 && (

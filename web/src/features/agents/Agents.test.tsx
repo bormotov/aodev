@@ -1781,6 +1781,14 @@ it("opens the edit form directly and Cancel clears the selection", async () => {
   renderAgents();
   await openEdit("First");
   expect(screen.getByLabelText("Name")).toBeTruthy();
+  const save = screen.getByRole("button", { name: "Save" });
+  const actions = save.closest(".final-actions") as HTMLElement;
+  expect(
+    within(actions)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Save", "Archive", "Cancel"]);
+  expect(save.classList.contains("btn-primary")).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(
     await screen.findByText(

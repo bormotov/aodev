@@ -32,8 +32,12 @@
   `StatusDot`, `Badge`, `KeyValueList`, `EmptyState`). Menus, popovers, tooltips and confirmation
   dialogs live in `web/src/components/overlays.tsx`. Style shared controls with the CSS custom
   properties in `web/src/style.css` and keep UI copy in `web/src/strings.ts`.
+- Use `FormActions` for final controls and `InlineActions` for compact local controls from
+  `components/actions.tsx`. Put the filled primary action first, use `optOut` for the neutral
+  last action, and use `ActionButton` when a familiar icon can replace a narrow label.
+  Use `ConfirmDialog` for irreversible actions and keep form handlers in the feature.
 - Use the shared `Switch` in `components/ui.tsx` for independent on/off settings such as backend
-  enablement, memory filters, project options, structured answer branching and agent settings. Keep multi-item
+  enablement, memory filters, project options and agent settings. Keep multi-item
   selection (agent Skill, integration and memory-tool choices; multiple-answer question options),
   Markdown task lists, OpenSpec task checklists and external document checkbox content as
   checkboxes; keep single-choice radio groups and one-off actions as radio buttons and buttons.
@@ -41,7 +45,8 @@
   surrounding form. For inherited settings, keep override indicators and Reset as separate sibling
   controls. The chat text composer uses adjacent Send and Send in new branch buttons.
   Send and Enter retain ordinary command handling, while the branch button submits literal text.
-  Keep the separate New session switch for complete structured answers.
+  Use `ChatSubmissionActions` from `features/chat/ChatActions.tsx` for the paired Send and
+  Submit answers controls. Enter in a question field submits to the current request.
 - When adding, changing or removing a configurable relationship or direct membership,
   follow the [settings relationship guidelines](../docs/ui-guidelines.md#settings-relationships)
   and update both sides in the [settings relationship map](../docs/web-ui.md#settings-relationship-map).

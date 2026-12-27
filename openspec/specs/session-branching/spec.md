@@ -7,7 +7,7 @@ Let a user continue a conversation independently from the current input point wh
 ## Requirements
 
 ### Requirement: Branch on the next interactive submission
-With session branching advertised, the WebUI SHALL place a secondary Send in new branch button immediately right of primary Send in the composer input row and remove the composer destination switch. Only explicit activation of the branch button SHALL branch composer text. The complete ask_user form SHALL retain its initially unchecked “New session” control. Success SHALL open the resulting branch. Ordinary submission SHALL retain existing behavior.
+With session branching advertised and the input eligible, the WebUI SHALL offer two adjacent equal square buttons for composer text and for the complete ask_user form. The filled upward arrow submits here and the secondary fork arrow immediately to its right submits in a new branch. Neither surface SHALL have a destination switch. Only explicit branch activation SHALL branch. Success SHALL open the resulting branch. Ordinary submission SHALL retain existing behavior.
 
 #### Scenario: Follow two written suggestions
 - **WHEN** the user sends “Develop B” in a new session after an assistant offered A and B
@@ -42,6 +42,23 @@ With session branching advertised, the WebUI SHALL place a secondary Send in new
 #### Scenario: Failed branch
 - **WHEN** the branch submission fails
 - **THEN** the source stays open with the draft and error, without an automatic ordinary send or a lasting branch mode
+
+#### Scenario: Submit structured answers in a branch
+- **WHEN** the user clicks the answer fork or presses Enter or Space on that focused button
+- **THEN** the form validates the same complete answers as ordinary submission and sends them once as structured branch input if valid
+- **AND** the source question remains pending and the branch opens on acceptance
+
+#### Scenario: Submit here or decline
+- **WHEN** the user views an actionable question
+- **THEN** the ordinary button is named and titled “Submit answers”, any fork is named and titled “Submit answers in new branch”, and Dismiss follows with the double gap
+- **AND** ordinary or implicit form submission targets the current request, and Dismiss never branches or requires complete answers
+- **AND** without eligible branching the fork is absent
+
+#### Scenario: Protect and retry a structured submission
+- **WHEN** a structured submission is pending
+- **THEN** neither submission nor dismissal can race it
+- **AND** after a retryable branch failure the form retains editable answers and shows the error without selecting a destination or automatically resubmitting
+- **AND** retrying the same branch operation explicitly with unchanged answers reuses its operation identity
 
 ### Requirement: Independent session with a fixed prefix
 A branch SHALL identify its parent and fixed inclusive history boundary. Transcript reads and model context SHALL respect that boundary through nested branches and compaction. Each branch SHALL start an independent agent instance with its own execution identities, queue and capacity. Existing authorization SHALL apply to inherited history and project resources.

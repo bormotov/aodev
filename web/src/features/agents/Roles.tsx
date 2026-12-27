@@ -1,11 +1,23 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Archive,
+  ArchiveRestore,
+  Copy,
+  Ellipsis,
+  Plus,
+  RotateCcw,
+  Save,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
 import { pushRoute, replaceRoute, routeHref } from "../../app/routes";
+import { ActionButton, FormActions } from "../../components/actions";
+import { Menu } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { Button, EmptyState, Switch } from "../../components/ui";
+import { Button, EmptyState, IconButton, Switch } from "../../components/ui";
 import {
   catalogSort,
   orderByName,
@@ -122,6 +134,7 @@ export function SettingSwitch({
         onChange={onChange}
       />
       <button
+        title={`${ui.reset} ${label}`}
         type="button"
         className="setting-reset"
         aria-label={`${ui.reset} ${label}`}
@@ -408,6 +421,7 @@ export function AgentLayeredSettings({
             <option value="project">{ui.projectScope}</option>
           </select>
           <button
+            title={`${ui.reset} ${ui.accessScope}`}
             type="button"
             className="setting-reset"
             aria-label={`${ui.reset} ${ui.accessScope}`}
@@ -820,18 +834,25 @@ export function Roles({
                     required
                   />
                 </label>
-                <div className="form-actions">
-                  <Button
+                <FormActions
+                  optOut={
+                    <ActionButton
+                      icon={<X size={16} />}
+                      onClick={() => setCreating(false)}
+                    >
+                      {ui.cancel}
+                    </ActionButton>
+                  }
+                >
+                  <ActionButton
                     type="submit"
+                    icon={<Plus size={16} />}
                     variant="primary"
                     disabled={busy || !newRoleName.trim()}
                   >
                     {ui.createRole}
-                  </Button>
-                  <Button type="button" onClick={() => setCreating(false)}>
-                    {ui.cancel}
-                  </Button>
-                </div>
+                  </ActionButton>
+                </FormActions>
               </form>
             </section>
           ) : !selected ? (
@@ -851,15 +872,16 @@ export function Roles({
                     />
                   </label>
                   {!selected.archived && (
-                    <div className="form-actions">
-                      <Button
+                    <FormActions>
+                      <ActionButton
+                        icon={<Save size={16} />}
                         type="submit"
                         variant="primary"
                         disabled={busy || name.trim() === selected.name}
                       >
                         {ui.saveRole}
-                      </Button>
-                    </div>
+                      </ActionButton>
+                    </FormActions>
                   )}
                 </form>
               </section>
@@ -1052,6 +1074,7 @@ export function Roles({
                         }
                       />
                       <button
+                        title={`${ui.reset} ${ui.roleSettingNumber(key)}`}
                         type="button"
                         className="setting-reset"
                         aria-label={`${ui.reset} ${ui.roleSettingNumber(key)}`}
@@ -1103,6 +1126,7 @@ export function Roles({
                     <option value="project">{ui.projectScope}</option>
                   </select>
                   <button
+                    title={`${ui.reset} ${ui.accessScope}`}
                     type="button"
                     className="setting-reset"
                     aria-label={`${ui.reset} ${ui.accessScope}`}
@@ -1124,37 +1148,72 @@ export function Roles({
                   </button>
                 </div>
               </div>
-              <div className="form-actions">
+              <FormActions>
                 {!selected.archived && (
                   <>
-                    <Button
+                    <ActionButton
+                      icon={<Save size={16} />}
                       variant="primary"
                       disabled={busy}
                       onClick={() => void saveSettings()}
                     >
                       {ui.saveRole}
-                    </Button>
-                    <Button disabled={busy} onClick={() => setDraft({})}>
+                    </ActionButton>
+                    <ActionButton
+                      icon={<RotateCcw size={16} />}
+                      className="action-overflow-item"
+                      disabled={busy}
+                      onClick={() => setDraft({})}
+                    >
                       {ui.resetAllOverrides}
-                    </Button>
+                    </ActionButton>
                   </>
                 )}
-                <Button onClick={() => void duplicate(selected)}>
+                <ActionButton
+                  icon={<Copy size={16} />}
+                  className="action-overflow-item"
+                  onClick={() => void duplicate(selected)}
+                >
                   {ui.duplicate}
-                </Button>
+                </ActionButton>
+                <Menu.Root>
+                  <Menu.Trigger asChild>
+                    <IconButton
+                      label={ui.moreActions}
+                      className="action-overflow"
+                      variant="secondary"
+                    >
+                      <Ellipsis aria-hidden="true" />
+                    </IconButton>
+                  </Menu.Trigger>
+                  <Menu.Content>
+                    {!selected.archived && (
+                      <Menu.Item disabled={busy} onSelect={() => setDraft({})}>
+                        {ui.resetAllOverrides}
+                      </Menu.Item>
+                    )}
+                    <Menu.Item onSelect={() => void duplicate(selected)}>
+                      {ui.duplicate}
+                    </Menu.Item>
+                  </Menu.Content>
+                </Menu.Root>
                 {selected.archived ? (
-                  <Button onClick={() => void restore(selected)}>
+                  <ActionButton
+                    icon={<ArchiveRestore size={16} />}
+                    onClick={() => void restore(selected)}
+                  >
                     {ui.restoreRole}
-                  </Button>
+                  </ActionButton>
                 ) : (
-                  <Button
+                  <ActionButton
+                    icon={<Archive size={16} />}
                     variant="danger"
                     onClick={() => void archive(selected)}
                   >
                     {ui.archiveRole}
-                  </Button>
+                  </ActionButton>
                 )}
-              </div>
+              </FormActions>
             </>
           )}
         </section>

@@ -234,6 +234,7 @@ export function PlanReviewCard({
     if (!item) return ref.key;
     return (
       <button
+        title={ui.changePlanNewRef(item.name)}
         type="button"
         className="plan-reference"
         onClick={() => document.getElementById(idFor(ref.key))?.focus()}

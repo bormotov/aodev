@@ -6,7 +6,9 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import { Page } from "../../app/Page";
+import { FormActions, InlineActions } from "../../components/actions";
 import { ProblemNotice } from "../../components/ProblemNotice";
+import { Button } from "../../components/ui";
 import { catalogSort, orderCatalog } from "../../lib/catalogOrdering";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
@@ -335,7 +337,7 @@ export function NewChat({
         <p role="alert">
           {notice}{" "}
           {onRetry && (
-            <button type="button" onClick={onRetry}>
+            <button title={ui.retry} type="button" onClick={onRetry}>
               {ui.retry}
             </button>
           )}
@@ -347,7 +349,11 @@ export function NewChat({
       {agents.isError && (
         <p role="alert">
           {ui.agentsLoadError}{" "}
-          <button type="button" onClick={() => void agents.refetch()}>
+          <button
+            title={ui.retry}
+            type="button"
+            onClick={() => void agents.refetch()}
+          >
             {ui.retry}
           </button>
         </p>
@@ -358,6 +364,7 @@ export function NewChat({
         </p>
       )}
       <form
+        className="new-chat-form"
         onSubmit={(event) => {
           event.preventDefault();
           setError("");
@@ -461,41 +468,51 @@ export function NewChat({
                       </label>
                     ))}
                 {groupMembers.length > 2 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setGroupMembers((previous) =>
-                        previous.filter((_, i) => i !== index),
-                      )
-                    }
-                  >
-                    Remove participant
-                  </button>
+                  <InlineActions>
+                    <Button
+                      size="sm"
+                      type="button"
+                      onClick={() =>
+                        setGroupMembers((previous) =>
+                          previous.filter((_, i) => i !== index),
+                        )
+                      }
+                    >
+                      {ui.removeParticipant}
+                    </Button>
+                  </InlineActions>
                 )}
               </fieldset>
             ))}
-            {groupMembers.length < 4 && (
-              <button
+            <InlineActions>
+              <Button
+                size="sm"
                 type="button"
-                onClick={() =>
-                  setGroupMembers((previous) => [
-                    ...previous,
-                    {
-                      key: crypto.randomUUID(),
-                      agentId: "",
-                      displayName: "",
-                      displayNameEdited: false,
-                      roleIds: [],
-                    },
-                  ])
-                }
+                onClick={() => setGroupMembers([])}
               >
-                Add participant
-              </button>
-            )}
-            <button type="button" onClick={() => setGroupMembers([])}>
-              Use one agent
-            </button>
+                {ui.useOneAgent}
+              </Button>
+              {groupMembers.length < 4 && (
+                <Button
+                  size="sm"
+                  type="button"
+                  onClick={() =>
+                    setGroupMembers((previous) => [
+                      ...previous,
+                      {
+                        key: crypto.randomUUID(),
+                        agentId: "",
+                        displayName: "",
+                        displayNameEdited: false,
+                        roleIds: [],
+                      },
+                    ])
+                  }
+                >
+                  {ui.addParticipant}
+                </Button>
+              )}
+            </InlineActions>
           </fieldset>
         ) : (
           <label>
@@ -518,30 +535,33 @@ export function NewChat({
           </label>
         )}
         {multiAgentSupported && groupMembers.length === 0 && (
-          <button
-            type="button"
-            disabled={!selectedAgentEligible}
-            onClick={() =>
-              setGroupMembers([
-                {
-                  key: crypto.randomUUID(),
-                  agentId,
-                  displayName: selectedAgent?.name ?? "Agent 1",
-                  displayNameEdited: false,
-                  roleIds: [...extraRoleIds],
-                },
-                {
-                  key: crypto.randomUUID(),
-                  agentId: "",
-                  displayName: "",
-                  displayNameEdited: false,
-                  roleIds: [],
-                },
-              ])
-            }
-          >
-            Add another agent
-          </button>
+          <InlineActions>
+            <Button
+              size="sm"
+              type="button"
+              disabled={!selectedAgentEligible}
+              onClick={() =>
+                setGroupMembers([
+                  {
+                    key: crypto.randomUUID(),
+                    agentId,
+                    displayName: selectedAgent?.name ?? "Agent 1",
+                    displayNameEdited: false,
+                    roleIds: [...extraRoleIds],
+                  },
+                  {
+                    key: crypto.randomUUID(),
+                    agentId: "",
+                    displayName: "",
+                    displayNameEdited: false,
+                    roleIds: [],
+                  },
+                ])
+              }
+            >
+              {ui.addAnotherAgent}
+            </Button>
+          </InlineActions>
         )}
         {projectsSupported && (
           <label>
@@ -570,6 +590,7 @@ export function NewChat({
           <p role="alert">
             {ui.projectsLoadError}{" "}
             <button
+              title={ui.retry}
               type="button"
               onClick={() => void projectList.query.refetch()}
             >
@@ -579,6 +600,11 @@ export function NewChat({
         )}
         {projectsSupported && projectList.query.hasNextPage && (
           <button
+            title={
+              projectList.query.isFetchingNextPage
+                ? ui.loadingProjects
+                : ui.loadMoreProjects
+            }
             type="button"
             onClick={() => void projectList.query.fetchNextPage()}
             disabled={projectList.query.isFetchingNextPage}
@@ -599,7 +625,11 @@ export function NewChat({
             {roles.isError && (
               <p role="alert">
                 {ui.rolesLoadError}{" "}
-                <button type="button" onClick={() => void roles.refetch()}>
+                <button
+                  title={ui.retry}
+                  type="button"
+                  onClick={() => void roles.refetch()}
+                >
                   {ui.retry}
                 </button>
               </p>
@@ -625,6 +655,9 @@ export function NewChat({
             ))}
             {roles.hasNextPage && (
               <button
+                title={
+                  roles.isFetchingNextPage ? ui.loadingRoles : ui.loadMoreRoles
+                }
                 type="button"
                 onClick={() => void roles.fetchNextPage()}
                 disabled={roles.isFetchingNextPage}
@@ -634,18 +667,21 @@ export function NewChat({
             )}
           </fieldset>
         )}
-        <button
-          type="submit"
-          disabled={
-            (groupMembers.length ? !groupValid : !agentId) ||
-            create.isPending ||
-            agents.isPending ||
-            agents.isError ||
-            !selectedAgentEligible
-          }
-        >
-          {create.isPending ? ui.creating : ui.create}
-        </button>
+        <FormActions>
+          <Button
+            variant="primary"
+            type="submit"
+            disabled={
+              (groupMembers.length ? !groupValid : !agentId) ||
+              create.isPending ||
+              agents.isPending ||
+              agents.isError ||
+              !selectedAgentEligible
+            }
+          >
+            {create.isPending ? ui.creating : ui.create}
+          </Button>
+        </FormActions>
       </form>
     </Page>
   );

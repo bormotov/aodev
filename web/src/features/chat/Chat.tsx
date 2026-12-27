@@ -4,12 +4,15 @@ import {
   ArrowDown,
   ArrowDownToLine,
   Bot,
+  Check,
+  CheckCheck,
   ChevronRight,
   Copy,
   FileText,
   Lightbulb,
   PanelRight,
   Wrench,
+  X,
 } from "lucide-react";
 import {
   Fragment,
@@ -28,6 +31,7 @@ import type { components } from "../../api/schema";
 import { streamTurn } from "../../api/stream";
 import { Page } from "../../app/Page";
 import { pushRoute, replaceRoute, routeHref } from "../../app/routes";
+import { ActionButton, FormActions } from "../../components/actions";
 import { MarkdownText } from "../../components/MarkdownText";
 import {
   ConfirmDialog,
@@ -59,6 +63,7 @@ import {
   formatLastActivity,
   formatMessageCount,
 } from "../sessions/sessionFormat";
+import { ChatStopButton, ChatSubmissionActions } from "./ChatActions";
 import { isSlashCommand, useCommandPicker } from "./CommandPicker";
 import {
   compareAdmissionTime,
@@ -1009,6 +1014,7 @@ const EditableTitle = forwardRef<
   }
   return (
     <button
+      title={ui.editSessionTitle(title)}
       type="button"
       onClick={() => {
         setDraft(session?.title || "");
@@ -1188,6 +1194,10 @@ export function Chat({
   const [pending, setPending] = useState<Message | null>(null);
   const [error, setError] = useState("");
   const [problem, setProblem] = useState<Problem>();
+  const [answerBranchError, setAnswerBranchError] = useState<{
+    requestId: string;
+    message: string;
+  }>();
   const [sending, setSending] = useState(false);
   const [stoppingAssignment, setStoppingAssignment] = useState(false);
   const branchRetry = useRef<{ key: string; body: BranchInput } | undefined>(
@@ -1732,12 +1742,22 @@ export function Chat({
     }
   }
   async function submitBranch(input: BranchDraft) {
+    function report(message: string, problem?: Problem) {
+      if (input.kind === "answer") {
+        setAnswerBranchError({
+          requestId: input.request_id,
+          message: problem?.detail || message,
+        });
+      } else {
+        setProblem(problem);
+        setError(problem ? "" : message);
+      }
+    }
     if (scenarioRunning) return;
     if (sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
-    setProblem(undefined);
-    setError("");
+    report("");
     try {
       const key = JSON.stringify(input);
       let attempt = branchRetry.current;
@@ -1747,7 +1767,7 @@ export function Chat({
             ? (await session.refetch()).data
             : session.data;
         if (!current?.branch_boundary) {
-          setError(ui.branchError);
+          report(ui.branchError);
           return;
         }
         attempt = {
@@ -1776,10 +1796,10 @@ export function Chat({
           branchRetry.current = undefined;
           void session.refetch();
         }
-        setProblem(result.error);
-      } else setError(ui.branchError);
+        report(ui.branchError, result.error);
+      } else report(ui.branchError);
     } catch {
-      setError(ui.uncertain);
+      report(ui.uncertain);
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -2164,21 +2184,32 @@ export function Chat({
       key={interactiveRequest.id}
       request={interactiveRequest}
       drafts={userInput.drafts}
-      branching={branching}
       onDraftChange={userInput.setDraft}
-      onSubmit={(answers, inNewSession) => {
-        if (inNewSession) {
-          void submitBranch({
-            kind: "answer",
-            turn_id: interactiveRequest.turn_id,
-            request_id: interactiveRequest.id,
-            answer: { answers },
-          });
-        } else void userInput.submit(interactiveRequest, answers);
+      onSubmit={(answers) => {
+        setAnswerBranchError(undefined);
+        return userInput.submit(interactiveRequest, answers);
       }}
-      onDismiss={() => void userInput.dismiss(interactiveRequest)}
+      onSubmitBranch={
+        branching && !scenarioRunning
+          ? (answers) =>
+              submitBranch({
+                kind: "answer",
+                turn_id: interactiveRequest.turn_id,
+                request_id: interactiveRequest.id,
+                answer: { answers },
+              })
+          : undefined
+      }
+      onDismiss={() => {
+        setAnswerBranchError(undefined);
+        return userInput.dismiss(interactiveRequest);
+      }}
       busy={userInput.busy || sending}
-      error={userInput.error}
+      error={
+        (answerBranchError?.requestId === interactiveRequest.id &&
+          answerBranchError.message) ||
+        userInput.error
+      }
       sourceLabel={agentLabel || undefined}
     />
   ) : null;
@@ -2363,6 +2394,7 @@ export function Chat({
       )}
       {sessionData && hasPendingChangePlan && (
         <button
+          title={ui.pendingChangePlan}
           type="button"
           className="chip pending-plan-chip"
           onClick={() => changePlanSectionRef.current?.focus()}
@@ -2373,6 +2405,7 @@ export function Chat({
       <Menu.Root>
         <Menu.Trigger asChild>
           <button
+            title={ui.moreActions}
             ref={moreActionsRef}
             type="button"
             className="icon-btn"
@@ -2491,13 +2524,13 @@ export function Chat({
                     .join(", ")}
                 </p>
               ) : null}
-              <div className="ui-dialog-actions">
-                <Dialog.Close asChild>
-                  <Button type="button" variant="secondary">
-                    Close
-                  </Button>
-                </Dialog.Close>
-              </div>
+              <FormActions
+                optOut={
+                  <Dialog.Close asChild>
+                    <Button>{ui.close}</Button>
+                  </Dialog.Close>
+                }
+              />
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>
@@ -2512,6 +2545,7 @@ export function Chat({
           }}
         >
           <button
+            title={ui.closeDetails}
             ref={detailsCloseRef}
             type="button"
             className="conversation-details-close"
@@ -2661,6 +2695,7 @@ export function Chat({
                 >
                   {mentionOptions.map((name, index) => (
                     <button
+                      title={ui.mentionParticipant(name)}
                       type="button"
                       role="option"
                       aria-selected={index === mentionChoice}
@@ -2690,31 +2725,12 @@ export function Chat({
               >
                 {turnId ? (
                   <TooltipProvider>
-                    <Tooltip text={ui.stop}>
-                      <button
-                        type="button"
-                        className="composer-action composer-action-icon composer-action-danger"
-                        onClick={stop}
-                        aria-label={ui.stop}
-                        title={ui.stop}
-                      >
-                        {/* Google Material Symbols: Stop (Outlined, filled, Apache-2.0). */}
-                        <svg
-                          width="24"
-                          height="24"
-                          viewBox="0 -960 960 960"
-                          fill="currentColor"
-                          aria-hidden="true"
-                        >
-                          <path d="M240-240v-480h480v480H240Z" />
-                        </svg>
-                      </button>
-                    </Tooltip>
+                    <ChatStopButton onClick={() => void stop()} />
                     {groupSession && (
                       <Tooltip text={ui.stopAll}>
                         <Button
                           variant="secondary"
-                          className="composer-action composer-action-icon"
+                          className="chat-action-icon"
                           onClick={() => void stopAll()}
                           disabled={
                             !activeTurn.data?.user_message_id && !pending?.id
@@ -2737,59 +2753,30 @@ export function Chat({
                     )}
                   </TooltipProvider>
                 ) : (
-                  <TooltipProvider>
-                    <Tooltip text={ui.send}>
-                      <Button
-                        variant="primary"
-                        className="composer-action composer-action-icon"
-                        onClick={() => void send()}
-                        disabled={
-                          scenarioRunning ||
-                          !input.trim() ||
-                          sending ||
-                          (groupSession && !selectedRecipients.length)
-                        }
-                        aria-label={ui.send}
-                        title={ui.send}
-                      >
-                        {/* Google Material Symbols: North (Outlined, Apache-2.0). */}
-                        <svg
-                          width="24"
-                          height="24"
-                          viewBox="0 -960 960 960"
-                          fill="currentColor"
-                          aria-hidden="true"
-                        >
-                          <path d="M440-80v-647L256-544l-56-56 280-280 280 280-56 57-184-184v647h-80Z" />
-                        </svg>
-                      </Button>
-                    </Tooltip>
-                    {branching && (
-                      <Tooltip text={ui.sendInNewBranch}>
-                        <Button
-                          className="composer-action composer-action-icon"
-                          onClick={() => {
-                            if (branching && composerEnabled && input.trim())
-                              void submitBranch({ kind: "text", text: input });
-                          }}
-                          disabled={!input.trim() || sending}
-                          aria-label={ui.sendInNewBranch}
-                          title={ui.sendInNewBranch}
-                        >
-                          {/* Google Material Symbols: Fork Right (Outlined, Apache-2.0). */}
-                          <svg
-                            width="26"
-                            height="26"
-                            viewBox="0 -960 960 960"
-                            fill="currentColor"
-                            aria-hidden="true"
-                          >
-                            <path d="M360-120v-567l-64 63-56-56 160-160 160 160-56 57-64-64v261q35-31 79-44.5t88-13.5q11 0 21 1t19 3l-63-64 56-56 160 160-160 160-56-56 63-64q-11-2-22-3.5t-22-1.5q-54 0-99.5 30.5T440-280v160h-80Z" />
-                          </svg>
-                        </Button>
-                      </Tooltip>
-                    )}
-                  </TooltipProvider>
+                  <ChatSubmissionActions
+                    label={ui.send}
+                    onSubmit={() => void send()}
+                    disabled={
+                      scenarioRunning ||
+                      !input.trim() ||
+                      sending ||
+                      (groupSession && !selectedRecipients.length)
+                    }
+                    branch={
+                      branching
+                        ? {
+                            label: ui.sendInNewBranch,
+                            onSubmit: () => {
+                              if (composerEnabled && input.trim())
+                                void submitBranch({
+                                  kind: "text",
+                                  text: input,
+                                });
+                            },
+                          }
+                        : undefined
+                    }
+                  />
                 )}
               </div>
             </div>
@@ -2806,6 +2793,7 @@ export function Chat({
               <Menu.Root>
                 <Menu.Trigger asChild>
                   <button
+                    title={`${ui.turnBackend}: ${backend || ui.sessionDefault}`}
                     type="button"
                     className="chip"
                     aria-label={`${ui.turnBackend}: ${backend || ui.sessionDefault}`}
@@ -2849,28 +2837,34 @@ export function Chat({
               item.participant_id}
             . This call is waiting for your decision.
           </p>
-          <div className="button-row">
-            <Button
+          <FormActions
+            optOut={
+              <ActionButton
+                icon={<X size={16} />}
+                onClick={() => void answerToolApproval(item.id, "deny")}
+              >
+                {ui.denyToolApproval}
+              </ActionButton>
+            }
+          >
+            <ActionButton
+              icon={<Check size={16} />}
+              variant="primary"
               onClick={() => void answerToolApproval(item.id, "allow_once")}
             >
-              Allow once
-            </Button>
+              {ui.allowToolOnce}
+            </ActionButton>
             {item.eligible_for_reuse && (
-              <Button
+              <ActionButton
+                icon={<CheckCheck size={16} />}
                 onClick={() =>
                   void answerToolApproval(item.id, "allow_in_session")
                 }
               >
-                Allow in this chat
-              </Button>
+                {ui.allowToolInChat}
+              </ActionButton>
             )}
-            <Button
-              variant="secondary"
-              onClick={() => void answerToolApproval(item.id, "deny")}
-            >
-              Deny
-            </Button>
-          </div>
+          </FormActions>
         </section>
       ))}
       {approvalsQuery.data?.length ? (
@@ -2895,6 +2889,7 @@ export function Chat({
         <p role="alert">
           {error}{" "}
           <button
+            title={ui.retry}
             type="button"
             onClick={() => {
               messages.refetch();
@@ -2910,6 +2905,7 @@ export function Chat({
         <p role="alert">
           {userInput.error}{" "}
           <button
+            title={ui.retry}
             type="button"
             onClick={() => {
               messages.refetch();
@@ -2924,6 +2920,7 @@ export function Chat({
         <p role="alert">
           {userInput.loadError}{" "}
           <button
+            title={ui.retry}
             type="button"
             onClick={() => {
               void userInput.discover();
@@ -2941,6 +2938,7 @@ export function Chat({
         <p role="alert">
           {ui.loadPendingChangePlansError}{" "}
           <button
+            title={ui.retry}
             type="button"
             onClick={() => void pendingChangePlans.refetch()}
           >
@@ -2983,7 +2981,7 @@ export function Chat({
             ) : (
               <>
                 {scenario.status === "running" && (
-                  <>
+                  <div className="scenario-progress-line">
                     <output>
                       {ui.ideasRunning(
                         ui.boardTaskType(scenario.phase),
@@ -2992,8 +2990,8 @@ export function Chat({
                         scenario.failure_count,
                       )}
                     </output>
-                    <Button onClick={() => void stopAll()}>{ui.stop}</Button>
-                  </>
+                    <ChatStopButton onClick={() => void stopAll()} />
+                  </div>
                 )}
                 {scenario.status === "failed" && (
                   <output>
@@ -3029,7 +3027,11 @@ export function Chat({
         {sessionCommands.historyError && (
           <p role="alert">
             {ui.loadCommandHistoryError}
-            <button type="button" onClick={() => sessionCommands.retry()}>
+            <button
+              title={ui.retry}
+              type="button"
+              onClick={() => sessionCommands.retry()}
+            >
               {ui.retry}
             </button>
           </p>
@@ -3037,7 +3039,11 @@ export function Chat({
         {messages.isError && (
           <p role="alert">
             {ui.loadMessagesErrorFull}
-            <button type="button" onClick={() => messages.refetch()}>
+            <button
+              title={ui.retry}
+              type="button"
+              onClick={() => messages.refetch()}
+            >
               {ui.retry}
             </button>
           </p>
@@ -3045,7 +3051,11 @@ export function Chat({
         {backendErrorCapability && backendErrors.isError && (
           <p role="alert">
             {ui.loadBackendErrorsError}{" "}
-            <button type="button" onClick={() => void backendErrors.refetch()}>
+            <button
+              title={ui.retry}
+              type="button"
+              onClick={() => void backendErrors.refetch()}
+            >
               {ui.retry}
             </button>
           </p>

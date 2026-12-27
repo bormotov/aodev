@@ -11,6 +11,19 @@ test("answers and dismisses structured questions from the session list", async (
   request,
 }) => {
   await seedSession(request);
+  await page.route("**/v1/info", async (route) => {
+    const response = await route.fetch();
+    const info = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...info,
+        capabilities: info.capabilities.filter(
+          (capability: string) => capability !== "session-branching",
+        ),
+      },
+    });
+  });
   await page.goto("/#token=e2e-secret");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 
@@ -23,6 +36,9 @@ test("answers and dismisses structured questions from the session list", async (
   // One inline card identifies the questions and their options.
   const form = page.getByRole("form", { name: /Questions from/ });
   await expect(form).toHaveCount(1);
+  await expect(
+    form.getByRole("button", { name: "Submit answers in new branch" }),
+  ).toHaveCount(0);
   await expect(form).toContainText("Which environment should I deploy to?");
   await expect(form).toContainText(
     "Which checks should run before the deploy?",
@@ -51,7 +67,7 @@ test("answers and dismisses structured questions from the session list", async (
     .nth(1)
     .check();
   await page.getByLabel("Your answer").nth(1).fill("Unit tests only");
-  await page.getByRole("button", { name: "Submit answers" }).click();
+  await page.getByLabel("Your answer").nth(1).press("Enter");
 
   // The original turn resumes and finishes without another chat message.
   await expect(form).toHaveCount(0);
@@ -100,25 +116,44 @@ test("branches an answer and keeps the source independently answerable", async (
   await composer.press("Enter");
   const form = page.getByRole("form", { name: /Questions from/ });
   await expect(form).toBeVisible();
-  const branchOption = form.getByRole("switch", { name: "New session" });
-  await expect(branchOption).not.toBeChecked();
+  const branch = form.getByRole("button", {
+    name: "Submit answers in new branch",
+  });
+  const submit = form.getByRole("button", {
+    name: "Submit answers",
+    exact: true,
+  });
+  const dismiss = form.getByRole("button", { name: "Dismiss" });
+  await expect(branch).toHaveAttribute("title", "Submit answers in new branch");
+  await expect(submit).toHaveAttribute("title", "Submit answers");
+  await branch.press("Enter");
+  await expect(form.getByRole("alert")).toContainText("Answer every question");
   await form.getByRole("radio", { name: /Production/ }).check();
   await form.getByRole("checkbox", { name: "Unit tests" }).check();
-  await branchOption.press("Space");
-  await expect(branchOption).toBeChecked();
-  await expect(branchOption).toBeFocused();
 
   const operations: string[] = [];
+  let releaseFirst = () => {};
+  const firstAttempt = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
   await page.route(`**/v1/sessions/${source.id}/branches`, async (route) => {
     operations.push(route.request().postDataJSON().operation_id);
-    if (operations.length === 1) await route.abort();
-    else await route.continue();
+    if (operations.length === 1) {
+      await firstAttempt;
+      await route.abort();
+    } else await route.continue();
   });
-  const submit = form.getByRole("button", { name: "Submit answers" });
-  await submit.click();
-  await expect(page.getByRole("alert")).toBeVisible();
-  await expect(branchOption).toBeChecked();
-  await submit.click();
+  await branch.press("Space");
+  await expect(submit).toBeDisabled();
+  await expect(branch).toBeDisabled();
+  await expect(dismiss).toBeDisabled();
+  releaseFirst();
+  await expect(form.getByRole("alert")).toBeVisible();
+  await expect(form.getByRole("radio", { name: /Production/ })).toBeChecked();
+  await expect(
+    form.getByRole("checkbox", { name: "Unit tests" }),
+  ).toBeChecked();
+  await branch.press("Enter");
   await expect(page).not.toHaveURL(sourceUrl);
   await expect(page.getByText("Answered", { exact: true })).toBeVisible();
   await expect(page.getByText("Production", { exact: true })).toBeVisible();
@@ -127,7 +162,7 @@ test("branches an answer and keeps the source independently answerable", async (
 
   await page.goto(sourceUrl);
   await expect(form).toBeVisible();
-  await expect(branchOption).not.toBeChecked();
+  await expect(branch).toBeEnabled();
   await form.getByRole("radio", { name: /Staging/ }).check();
   await form.getByRole("checkbox", { name: "Integration tests" }).check();
   await submit.click();
@@ -151,9 +186,6 @@ test("branches a composer reply and confirms only the previewed subtree", async 
     name: "Send in new branch",
     exact: true,
   });
-  await expect(page.getByRole("switch", { name: "New session" })).toHaveCount(
-    0,
-  );
   await expect(send).toBeDisabled();
   await expect(branch).toBeDisabled();
   const sendBox = await send.boundingBox();

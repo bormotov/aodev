@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -523,23 +524,54 @@ it("shows Memory statistics, exact filtering, search and entry details", async (
       .getByRole("region", { name: "Memory entry details" })
       .querySelectorAll("pre")[1].textContent,
   ).toContain('"source": "test"');
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  fireEvent.click(screen.getByRole("button", { name: "Mark as deleted" }));
+  const user = userEvent.setup();
+  const trigger = screen.getByRole("button", { name: "Mark as deleted" });
+  await user.click(trigger);
+  let dialog = await screen.findByRole("dialog", {
+    name: "Delete this memory entry?",
+  });
+  expect(within(dialog).getByText(/remember this result/)).toBeTruthy();
+  expect(document.activeElement).toBe(
+    within(dialog).getByRole("button", { name: "Cancel" }),
+  );
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
   expect(mocks.delete).not.toHaveBeenCalled();
-  confirm.mockReturnValue(true);
-  mocks.delete.mockResolvedValue({ response: { status: 500 } });
-  fireEvent.click(screen.getByRole("button", { name: "Mark as deleted" }));
-  expect(
-    await screen.findByText(
-      "Could not delete this entry. It remains unchanged.",
-    ),
-  ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Mark as deleted" })).toBeTruthy();
+
+  let resolveDelete: (result: { response: { status: number } }) => void =
+    () => {};
+  mocks.delete.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveDelete = resolve;
+      }),
+  );
+  await user.click(trigger);
+  dialog = await screen.findByRole("dialog", {
+    name: "Delete this memory entry?",
+  });
+  const confirm = within(dialog).getByRole("button", {
+    name: "Mark as deleted",
+  }) as HTMLButtonElement;
+  await user.click(confirm);
+  expect(confirm.disabled).toBe(true);
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  resolveDelete({ response: { status: 500 } });
+  await within(dialog).findByText(
+    "Could not delete this entry. It remains unchanged.",
+  );
+
   mocks.delete.mockResolvedValue({ response: { status: 204 } });
-  fireEvent.click(screen.getByRole("button", { name: "Mark as deleted" }));
-  expect(await screen.findByText(/Deleted:/)).toBeTruthy();
+  await user.click(confirm);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.queryByRole("button", { name: "Mark as deleted" })).toBeNull();
-  expect(mocks.delete).toHaveBeenCalled();
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Close" }),
+    ),
+  );
+  expect(mocks.delete).toHaveBeenCalledTimes(2);
 });
 
 it("paginates memory entries and restarts at the first page after filters change", async () => {
@@ -1999,6 +2031,12 @@ it("shows the per-kind fields in the Add dialog", async () => {
   mockAddSystem();
   renderSystem("backends");
   const dialog = await openAddDialog();
+  const actions = dialog.querySelector(".final-actions") as HTMLElement;
+  expect(
+    within(actions)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Add", "Cancel"]);
   expect(within(dialog).queryByLabelText("base_url")).toBeNull();
 
   const kindSelect = within(dialog).getByLabelText("Kind");

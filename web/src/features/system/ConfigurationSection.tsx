@@ -1,4 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
+import { RotateCcw, Save, X } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   useCallback,
@@ -9,10 +10,10 @@ import {
 } from "react";
 import { ApiError, type Info, type Problem } from "../../api/client";
 import type { components, paths } from "../../api/schema";
+import { ActionButton, FormActions } from "../../components/actions";
 import { ConfirmDialog } from "../../components/overlays";
 import {
   Badge,
-  Button,
   EmptyState,
   IconButton,
   KeyValueList,
@@ -747,6 +748,7 @@ export function ConfigurationSection({
                     return (
                       <div className="config-advanced" key={key}>
                         <button
+                          title={label}
                           type="button"
                           className="config-advanced-toggle"
                           aria-expanded={advancedOpen}
@@ -1109,25 +1111,29 @@ function ConfigEditor({
                 {fieldError}
               </p>
             )}
-            <div className="ui-dialog-actions">
-              <Button
-                type="button"
-                onClick={() => onSave(null)}
-                disabled={busy || (conflict && !conflictReady)}
-              >
-                {ui.resetToDefault}
-              </Button>
-              <Button type="button" onClick={onClose}>
-                {ui.cancel}
-              </Button>
-              <Button
+            <FormActions
+              optOut={
+                <ActionButton icon={<X size={16} />} onClick={onClose}>
+                  {ui.cancel}
+                </ActionButton>
+              }
+            >
+              <ActionButton
+                icon={<Save size={16} />}
                 type="submit"
                 variant="primary"
                 disabled={busy || (conflict && !conflictReady)}
               >
                 {busy ? ui.saving : ui.save}
-              </Button>
-            </div>
+              </ActionButton>
+              <ActionButton
+                icon={<RotateCcw size={16} />}
+                onClick={() => onSave(null)}
+                disabled={busy || (conflict && !conflictReady)}
+              >
+                {ui.resetToDefault}
+              </ActionButton>
+            </FormActions>
           </form>
         </Dialog.Content>
       </Dialog.Portal>

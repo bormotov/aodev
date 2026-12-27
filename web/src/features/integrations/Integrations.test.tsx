@@ -358,7 +358,11 @@ it("sets, replaces, and clears a key as explicit write-only operations", async (
     ),
   );
 
+  const writes = mocks.patch.mock.calls.length;
   fireEvent.click(await screen.findByRole("button", { name: "Clear key" }));
+  const dialog = await screen.findByRole("dialog", { name: "Clear key" });
+  expect(mocks.patch).toHaveBeenCalledTimes(writes);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Clear key" }));
   await waitFor(() =>
     expect(mocks.patch).toHaveBeenLastCalledWith(
       "/integrations/{integration_id}",

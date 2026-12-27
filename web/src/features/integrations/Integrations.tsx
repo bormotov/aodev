@@ -1,9 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { KeyRound, Save } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
 import { routeHref } from "../../app/routes";
+import { ActionButton, FormActions } from "../../components/actions";
+import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import {
   Button,
@@ -512,6 +515,8 @@ function IntegrationForm({
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [clearKeyOpen, setClearKeyOpen] = useState(false);
+  const saveButton = useRef<HTMLButtonElement>(null);
 
   async function save(clearKey = false) {
     if (saving) return;
@@ -542,6 +547,7 @@ function IntegrationForm({
       setSkillBody(nextSkillBody);
       setBaseline({ endpoint: updated.endpoint, skillBody: nextSkillBody });
       setSaved(true);
+      if (clearKey) setClearKeyOpen(false);
       onSaved(updated);
     } catch (cause) {
       if (cause instanceof ApiError && cause.problem) setProblem(cause.problem);
@@ -572,8 +578,8 @@ function IntegrationForm({
         />
       )}
       <p className="session-meta">{statusText(integration.status)}</p>
-      {error && <p role="alert">{error}</p>}
-      {problem && <ProblemNotice problem={problem} />}
+      {!clearKeyOpen && error && <p role="alert">{error}</p>}
+      {!clearKeyOpen && problem && <ProblemNotice problem={problem} />}
       {saved && <output>{ui.integrationSaved}</output>}
       <label>
         {ui.integrationEndpoint}
@@ -606,16 +612,52 @@ function IntegrationForm({
           }
         />
       </label>
-      <div className="page-actions">
-        <Button variant="primary" disabled={saving} onClick={() => void save()}>
+      <FormActions>
+        <ActionButton
+          ref={saveButton}
+          icon={<Save size={16} />}
+          variant="primary"
+          disabled={saving}
+          onClick={() => void save()}
+        >
           {apiKey ? ui.integrationSaveKey : ui.integrationSave}
-        </Button>
-        {integration.has_api_key && (
-          <Button disabled={saving} onClick={() => void save(true)}>
-            {ui.integrationClearKey}
-          </Button>
-        )}
-      </div>
+        </ActionButton>
+        <ConfirmDialog
+          trigger={
+            integration.has_api_key ? (
+              <ActionButton
+                icon={<KeyRound size={16} />}
+                variant="danger"
+                disabled={saving}
+              >
+                {ui.integrationClearKey}
+              </ActionButton>
+            ) : undefined
+          }
+          open={clearKeyOpen}
+          onOpenChange={(open) => {
+            setClearKeyOpen(open);
+            if (open) {
+              setError("");
+              setProblem(undefined);
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            if (!integration.has_api_key) {
+              event.preventDefault();
+              saveButton.current?.focus();
+            }
+          }}
+          title={ui.integrationClearKey}
+          description={ui.integrationClearKeyDescription(integration.name)}
+          error={problem ? problem.detail || problem.title : error}
+          busy={saving}
+          closeOnConfirm={false}
+          cancelLabel={ui.cancel}
+          confirmLabel={ui.integrationClearKey}
+          onConfirm={() => void save(true)}
+        />
+      </FormActions>
     </section>
   );
 }

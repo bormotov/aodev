@@ -192,7 +192,26 @@ test("launches Ideas, reloads the ranked result, reuses it, and stops a run on m
     return page.getByRole("region", { name: "Run" });
   }
 
+  async function expectRightAlignedRun(
+    region: Awaited<ReturnType<typeof openRun>>,
+  ) {
+    const row = region.locator(".final-actions");
+    const cancel = row.getByRole("button", { name: "Cancel" });
+    const add = region.getByRole("button", { name: "Add agent" });
+    await expect(row.getByRole("button", { name: "Run" })).toBeVisible();
+    await expect(add).toBeVisible();
+    const rowBox = await row.boundingBox();
+    const cancelBox = await cancel.boundingBox();
+    const addBox = await add.boundingBox();
+    if (!rowBox || !cancelBox || !addBox)
+      throw new Error("Missing Board Run actions");
+    expect(cancelBox.x + cancelBox.width).toBeCloseTo(rowBox.x + rowBox.width);
+    expect(addBox.x + addBox.width).toBeCloseTo(rowBox.x + rowBox.width);
+    expect(addBox.y).toBeLessThan(rowBox.y);
+  }
+
   const first = await openRun(ideas);
+  await expectRightAlignedRun(first);
   await expect(
     first.getByLabel("Proposals per participant (1–10)"),
   ).toHaveValue("3");
@@ -227,6 +246,7 @@ test("launches Ideas, reloads the ranked result, reuses it, and stops a run on m
 
   await page.setViewportSize({ width: 390, height: 844 });
   const narrow = await openRun(slow);
+  await expectRightAlignedRun(narrow);
   await narrow.getByRole("button", { name: "Run", exact: true }).click();
   const progress = page.getByRole("region", { name: "Ideas result" });
   await expect(progress.getByText(/Ideas · Proposal/)).toBeVisible();

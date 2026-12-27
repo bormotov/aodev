@@ -290,6 +290,7 @@ export function Sessions({
           <Menu.Root>
             <Menu.Trigger asChild>
               <button
+                title={`${ui.moreActions} ${item.title || item.id}`}
                 type="button"
                 className="icon-btn"
                 aria-label={`${ui.moreActions} ${item.title || item.id}`}
@@ -431,6 +432,7 @@ export function Sessions({
                       <>
                         {visibility.hasHidden && !filtering && (
                           <button
+                            title={ui.olderSessions(projectName)}
                             type="button"
                             className="older-sessions"
                             onClick={(event) => {

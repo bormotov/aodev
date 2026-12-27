@@ -3,11 +3,13 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
+import { Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Page } from "../../app/Page";
 import { pushRoute, replaceRoute, routeHref } from "../../app/routes";
+import { ActionButton } from "../../components/actions";
 import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState } from "../../components/ui";
@@ -292,33 +294,33 @@ export function Projects({
               onSaved={saved}
             />
           ) : selectedProject && workspaceId ? (
-            <>
-              <ProjectForm
-                key={`${selectedProject.id}:${formRevision}`}
-                api={api}
-                baseUrl={connection.baseUrl}
-                connection={connection}
-                workspaceId={workspaceId}
-                project={selectedProject}
-                boardSupported={boardSupported}
-                openspecSupported={openspecSupported}
-                onCancel={clearSelection}
-                onSaved={saved}
-              />
-              <Button
-                ref={deleteTrigger}
-                variant="danger"
-                disabled={remove.isPending}
-                aria-label={ui.deleteNamedProject(selectedProject.name)}
-                onClick={(event) => {
-                  remove.reset();
-                  deleteTrigger.current = event.currentTarget;
-                  setDeleting(selectedProject);
-                }}
-              >
-                {ui.delete}
-              </Button>
-            </>
+            <ProjectForm
+              key={`${selectedProject.id}:${formRevision}`}
+              api={api}
+              baseUrl={connection.baseUrl}
+              connection={connection}
+              workspaceId={workspaceId}
+              project={selectedProject}
+              boardSupported={boardSupported}
+              openspecSupported={openspecSupported}
+              deleteAction={
+                <ActionButton
+                  icon={<Trash2 size={16} />}
+                  ref={deleteTrigger}
+                  variant="danger"
+                  disabled={remove.isPending}
+                  aria-label={ui.deleteNamedProject(selectedProject.name)}
+                  onClick={() => {
+                    remove.reset();
+                    setDeleting(selectedProject);
+                  }}
+                >
+                  {ui.delete}
+                </ActionButton>
+              }
+              onCancel={clearSelection}
+              onSaved={saved}
+            />
           ) : selection ? (
             <>
               <h2>

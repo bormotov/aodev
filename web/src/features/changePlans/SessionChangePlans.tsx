@@ -3,8 +3,10 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { Check, X } from "lucide-react";
 import { type Ref, useEffect, useRef, useState } from "react";
 import type { createApi } from "../../api/client";
+import { ActionButton, FormActions } from "../../components/actions";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
@@ -157,28 +159,35 @@ function PlanEntry({
         )}
         {deciding && <output>{ui.changePlanSubmitting}</output>}
         {(mayApply || mayDecline) && (
-          <div className="plan-decision-actions" aria-busy={deciding}>
-            {mayApply && (
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={deciding}
-                onClick={() => void decide("apply")}
-              >
-                {status === "applying"
-                  ? ui.changePlanResume
-                  : ui.changePlanApply}
-              </Button>
-            )}
-            {mayDecline && (
-              <Button
-                size="sm"
-                disabled={deciding}
-                onClick={() => void decide("decline")}
-              >
-                {ui.changePlanDecline}
-              </Button>
-            )}
+          <div aria-busy={deciding}>
+            <FormActions
+              optOut={
+                mayDecline && (
+                  <ActionButton
+                    icon={<X size={16} />}
+                    size="sm"
+                    disabled={deciding}
+                    onClick={() => void decide("decline")}
+                  >
+                    {ui.changePlanDecline}
+                  </ActionButton>
+                )
+              }
+            >
+              {mayApply && (
+                <ActionButton
+                  icon={<Check size={16} />}
+                  variant="primary"
+                  size="sm"
+                  disabled={deciding}
+                  onClick={() => void decide("apply")}
+                >
+                  {status === "applying"
+                    ? ui.changePlanResume
+                    : ui.changePlanApply}
+                </ActionButton>
+              )}
+            </FormActions>
           </div>
         )}
       </PlanReviewCard>

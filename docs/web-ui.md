@@ -7,12 +7,24 @@ confirmed in the dialog. The dialog starts from the current viewing session on e
 launch retry reuses its launch ID and history links navigate to the original session. Older servers
 continue to use the board actions without task types, Run controls or run-history requests.
 
+## UI modules and action placement
+
+The shell and page layout live in `web/src/app`. Feature modules in `web/src/features`
+own form state, API calls, capability checks and focus destinations. Shared controls live
+in `web/src/components`. Use `Button` for text, `IconButton` for actions that always
+use an icon, and `ActionButton` for a labelled action with a recognizable compact icon.
+Put whole-form controls in `FormActions` and controls scoped to a field or list in
+`InlineActions`. Use `ConfirmDialog` for irreversible changes and `Menu` for secondary
+actions that need overflow. Keep user-facing labels in `web/src/strings.ts` and shared
+styling in `web/src/style.css`.
+
 ## Visual review
 
 - `just web-shots` writes deterministic review screenshots (conversation, chat commands, empty chat, System with
   its configuration snapshot, the Backends list, a selected backend, the Integrations catalog grouped into
   Native and MCP with selected native and MCP details, narrow viewport, Projects list and detail, project
-  boards, Skills management, Agent selection and current attached Skill bodies across blue, brown and sand
+  boards, Board Run actions, project deletion confirmation, Skills management, Agent selection and
+  current attached Skill bodies across blue, brown and sand
   palettes in both themes) to the git-ignored `web/screenshots/`. It serves the built UI over fixed API
   fixtures with a fixed browser clock, locale and time zone so the images are reproducible. Use it for
   visual review; see [the WebUI guidelines](ui-guidelines.md).

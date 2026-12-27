@@ -14,7 +14,12 @@ import { text as ui } from "../strings";
  * navigation belong to the shell and page composition.
  */
 
-type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+type ButtonVariant =
+  | "primary"
+  | "secondary"
+  | "ghost"
+  | "danger"
+  | "danger-fill";
 type ButtonSize = "sm" | "md";
 
 function classes(...values: (string | false | undefined)[]) {
@@ -26,6 +31,8 @@ export function Button({
   size = "md",
   className,
   type = "button",
+  children,
+  title,
   ...rest
 }: ComponentPropsWithRef<"button"> & {
   variant?: ButtonVariant;
@@ -35,8 +42,15 @@ export function Button({
     <button
       type={type}
       className={classes("btn", `btn-${variant}`, `btn-${size}`, className)}
+      title={
+        title ??
+        rest["aria-label"] ??
+        (typeof children === "string" ? children : undefined)
+      }
       {...rest}
-    />
+    >
+      {children}
+    </button>
   );
 }
 

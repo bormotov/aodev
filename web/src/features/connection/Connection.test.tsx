@@ -54,6 +54,9 @@ it("persists a token after a protected request succeeds", async () => {
   fireEvent.change(screen.getByLabelText("Token (optional)"), {
     target: { value: "secret" },
   });
+  const connect = screen.getByRole("button", { name: "Connect" });
+  expect(connect.classList.contains("btn-primary")).toBe(true);
+  expect(connect.closest(".final-actions")?.children).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
   await waitFor(() => expect(onConnect).toHaveBeenCalledOnce());
   expect(window.sessionStorage.getItem("aodev.token")).toBeNull();

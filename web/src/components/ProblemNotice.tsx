@@ -42,7 +42,7 @@ export function ProblemNotice({
         <span>{message}</span>
       )}
       {onRetry && (
-        <button type="button" onClick={onRetry}>
+        <button title={ui.retry} type="button" onClick={onRetry}>
           {ui.retry}
         </button>
       )}

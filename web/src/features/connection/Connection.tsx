@@ -1,5 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { apiBaseUrl, compatible, createApi } from "../../api/client";
+import { FormActions } from "../../components/actions";
+import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
 
 export interface ConnectionInfo {
@@ -139,9 +141,11 @@ export function Connection({
           Find your token with <code>aodev token</code>.
         </p>
         {error && <p role="alert">{error}</p>}
-        <button type="submit" disabled={loading}>
-          {loading ? ui.connecting : ui.connect}
-        </button>
+        <FormActions>
+          <Button type="submit" variant="primary" disabled={loading}>
+            {loading ? ui.connecting : ui.connect}
+          </Button>
+        </FormActions>
       </form>
     </main>
   );

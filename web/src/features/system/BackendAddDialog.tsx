@@ -1,6 +1,8 @@
 import * as Dialog from "@radix-ui/react-dialog";
+import { Plus, X } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { Button, Switch } from "../../components/ui";
+import { ActionButton, FormActions } from "../../components/actions";
+import { Switch } from "../../components/ui";
 import { text as ui } from "../../strings";
 
 export type BackendAddResult =
@@ -480,18 +482,26 @@ export function BackendAddDialog({
             {Object.entries(fields).map(([key, spec]) =>
               renderField(key, spec),
             )}
-            <div className="ui-dialog-actions">
-              <Button type="button" onClick={onCancel} disabled={busy}>
-                {ui.cancel}
-              </Button>
-              <Button
+            <FormActions
+              optOut={
+                <ActionButton
+                  icon={<X size={16} />}
+                  onClick={onCancel}
+                  disabled={busy}
+                >
+                  {ui.cancel}
+                </ActionButton>
+              }
+            >
+              <ActionButton
+                icon={<Plus size={16} />}
                 type="submit"
                 variant="primary"
                 disabled={busy || !id.trim()}
               >
                 {busy ? ui.backendAddBusy : ui.backendAddSubmit}
-              </Button>
-            </div>
+              </ActionButton>
+            </FormActions>
           </form>
         </Dialog.Content>
       </Dialog.Portal>

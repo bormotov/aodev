@@ -72,6 +72,23 @@ or removing a relationship. Record where it is set or assigned and where the rev
 - Use a popover for short contextual details or a few related actions, such as conversation metadata and its copy action. Use a details panel for longer content that needs room or persistent access while working.
 - Put platform-wide information, such as server capabilities and backend readiness, on System. Use a confirmation dialog for deletion, with focus initially on Cancel. Return focus to the trigger or a surviving control when the trigger is removed.
 
+### Form actions
+
+Place final actions in one bottom-right row at their natural widths. Start with a filled
+primary action, then secondary actions, then a red outlined Delete or Archive. Pass Cancel,
+Dismiss or Skip as the neutral opt-out. Use a 0.35rem gap between actions and 0.7rem before
+the opt-out. Keep the 0.75rem distance from the field or content above independent.
+
+For example, use `FormActions` with a primary Save, an outlined Delete and Cancel as
+`optOut`. A create form with only Create and Cancel has the same opt-out gap. A lone Save
+uses the same right alignment. Use `InlineActions` with compact secondary Add and Remove
+buttons beside the list they edit. Set local actions to `type="button"`.
+
+Use `ActionButton` with a familiar icon so the action can compact when its own container
+narrows. Keep primary and opt-out actions directly reachable. Use the shared menu for
+secondary overflow when compact actions still need more space. Give each button a
+descriptive title and accessible name, with hover and keyboard focus hints for icons.
+
 ## List-and-detail layouts
 
 - Use a list-and-detail layout when one tab manages many similar subjects: the list picks the subject and the remaining space shows its content. The System Backends tab is the model — a list of the configured backends (name with the id as fallback, enabled state, staged-change markers) on the left, the selected backend's settings in the rest. Integrations and Agents use the same shell with their own width preference and subject-specific tests.
@@ -93,9 +110,11 @@ to submit the draft directly into a branch. Send and Enter continue the
 current session, including supported slash commands. The fork arrow submits
 the original draft as literal text, including any leading slash.
 Both buttons have equal square targets, distinct icons and hover/focus hints.
-The complete question form offers a separate, initially off **New session**
-switch. The new session opens after the server accepts the input. You can return
-to the source session to send another reply or answer the original question.
+The complete question form uses **Submit answers** and, when branching is
+available, **Submit answers in new branch**. Enter in an answer field submits to
+the current request. Dismiss follows the submission buttons and can be used
+with incomplete answers. After a successful fork, the new session opens and
+the source remains available to answer independently.
 
 When you delete a session with branches, the confirmation shows how many
 sessions will be removed. If the subtree changes before deletion, open the

@@ -1,9 +1,11 @@
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { Save, X } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import { ActionButton, FormActions } from "../../components/actions";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { Button, RelationshipList, Switch } from "../../components/ui";
+import { RelationshipList, Switch } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { useOpenSpecState } from "../openspec/queries";
@@ -21,6 +23,7 @@ export function ProjectForm({
   project,
   boardSupported,
   openspecSupported,
+  deleteAction,
   onCancel,
   onSaved,
 }: {
@@ -31,6 +34,7 @@ export function ProjectForm({
   project: Project | null;
   boardSupported: boolean;
   openspecSupported: boolean;
+  deleteAction?: ReactNode;
   onCancel: () => void;
   onSaved: (project: Project, sourceAddress: string) => Promise<void>;
 }) {
@@ -203,18 +207,27 @@ export function ProjectForm({
             )}
           </>
         )}
-        <div className="form-actions">
-          <Button
+        <FormActions
+          optOut={
+            <ActionButton
+              icon={<X size={16} />}
+              onClick={onCancel}
+              disabled={save.isPending}
+            >
+              {ui.cancel}
+            </ActionButton>
+          }
+        >
+          <ActionButton
+            icon={<Save size={16} />}
             type="submit"
             variant="primary"
             disabled={!submittedName || !changed || save.isPending}
           >
             {save.isPending ? ui.saving : ui.save}
-          </Button>
-          <Button onClick={onCancel} disabled={save.isPending}>
-            {ui.cancel}
-          </Button>
-        </div>
+          </ActionButton>
+          {deleteAction}
+        </FormActions>
       </form>
     </section>
   );

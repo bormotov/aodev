@@ -2,8 +2,14 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as RadixPopover from "@radix-ui/react-popover";
 import * as RadixTooltip from "@radix-ui/react-tooltip";
-import { type ComponentPropsWithRef, type ReactElement, useRef } from "react";
-import { Button } from "./ui";
+import { Check, X } from "lucide-react";
+import {
+  type ComponentPropsWithRef,
+  type ReactElement,
+  type ReactNode,
+  useRef,
+} from "react";
+import { ActionButton, FormActions } from "./actions";
 
 function MenuContent({
   className,
@@ -66,6 +72,7 @@ export function ReviewDialog({
   description,
   children,
   actions,
+  optOut,
   className,
   onCloseAutoFocus,
 }: {
@@ -74,7 +81,8 @@ export function ReviewDialog({
   title: string;
   description: string;
   children: ReactElement | ReactElement[];
-  actions: ReactElement | ReactElement[];
+  actions: ReactNode;
+  optOut?: ReactNode;
   className?: string;
   onCloseAutoFocus?: ComponentPropsWithRef<
     typeof Dialog.Content
@@ -103,7 +111,7 @@ export function ReviewDialog({
             {description}
           </Dialog.Description>
           {children}
-          <div className="ui-dialog-actions">{actions}</div>
+          <FormActions optOut={optOut}>{actions}</FormActions>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -169,13 +177,25 @@ export function ConfirmDialog({
   onConfirm: () => void;
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
   const confirmButton = (
-    <Button variant="danger" disabled={busy} onClick={onConfirm}>
+    <ActionButton
+      variant="danger-fill"
+      icon={<Check size={16} />}
+      disabled={busy}
+      aria-busy={busy}
+      onClick={onConfirm}
+    >
       {confirmLabel}
-    </Button>
+    </ActionButton>
   );
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen || !busy) onOpenChange?.(nextOpen);
+      }}
+    >
       {trigger && <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>}
       <Dialog.Portal>
         <Dialog.Overlay className="ui-dialog-overlay" />
@@ -183,9 +203,26 @@ export function ConfirmDialog({
           className="ui-dialog"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
+            previousFocus.current =
+              document.activeElement instanceof HTMLElement
+                ? document.activeElement
+                : null;
             cancelRef.current?.focus();
           }}
-          onCloseAutoFocus={onCloseAutoFocus}
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            if (
+              !event.defaultPrevented &&
+              !trigger &&
+              previousFocus.current?.isConnected
+            ) {
+              event.preventDefault();
+              previousFocus.current.focus();
+            }
+          }}
+          onEscapeKeyDown={(event) => {
+            if (busy) event.preventDefault();
+          }}
           onPointerDownOutside={(event) => event.preventDefault()}
         >
           <Dialog.Title className="ui-dialog-title">{title}</Dialog.Title>
@@ -193,18 +230,25 @@ export function ConfirmDialog({
             {description}
           </Dialog.Description>
           {error && <p role="alert">{error}</p>}
-          <div className="ui-dialog-actions">
-            <Dialog.Close asChild>
-              <Button ref={cancelRef} disabled={busy}>
-                {cancelLabel}
-              </Button>
-            </Dialog.Close>
+          <FormActions
+            optOut={
+              <Dialog.Close asChild>
+                <ActionButton
+                  ref={cancelRef}
+                  icon={<X size={16} />}
+                  disabled={busy}
+                >
+                  {cancelLabel}
+                </ActionButton>
+              </Dialog.Close>
+            }
+          >
             {closeOnConfirm === false ? (
               confirmButton
             ) : (
               <Dialog.Close asChild>{confirmButton}</Dialog.Close>
             )}
-          </div>
+          </FormActions>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

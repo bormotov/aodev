@@ -1,7 +1,13 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Play, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import {
+  ActionButton,
+  FormActions,
+  InlineActions,
+} from "../../components/actions";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
 
@@ -198,7 +204,7 @@ export function BoardRunForm({
     );
   };
   return (
-    <section className="board-form" aria-label={ui.boardRun}>
+    <section className="board-form board-run-form" aria-label={ui.boardRun}>
       {!description?.trim() && (
         <output>{ui.boardRunDescriptionRequired}</output>
       )}
@@ -209,7 +215,7 @@ export function BoardRunForm({
       ) : (
         <>
           {members.map((member, index) => (
-            <div className="form-actions" key={member.key}>
+            <div className="board-run-member" key={member.key}>
               <label>
                 {ui.agent}
                 <select
@@ -251,20 +257,42 @@ export function BoardRunForm({
                   }
                 />
               </label>
-              <Button
-                size="sm"
-                disabled={pending || members.length <= 1}
-                onClick={() => {
-                  setMembers((current) =>
-                    current.filter((_, position) => position !== index),
-                  );
-                  if (member.key === holderKey) setHolderKey(null);
-                }}
-              >
-                {ui.removeBoardRunAgent}
-              </Button>
+              <InlineActions>
+                <Button
+                  size="sm"
+                  disabled={pending || members.length <= 1}
+                  onClick={() => {
+                    setMembers((current) =>
+                      current.filter((_, position) => position !== index),
+                    );
+                    if (member.key === holderKey) setHolderKey(null);
+                  }}
+                >
+                  {ui.removeBoardRunAgent}
+                </Button>
+              </InlineActions>
             </div>
           ))}
+          <InlineActions>
+            <Button
+              size="sm"
+              disabled={pending || members.length >= 4 || active.length === 0}
+              onClick={() => {
+                const agent = active[0];
+                if (agent)
+                  setMembers((current) => [
+                    ...current,
+                    {
+                      agent_id: agent.id,
+                      key: crypto.randomUUID(),
+                      display_name: undefined,
+                    },
+                  ]);
+              }}
+            >
+              {ui.addBoardRunAgent}
+            </Button>
+          </InlineActions>
           {review && (
             <label>
               {ui.reviewHolder}
@@ -334,36 +362,26 @@ export function BoardRunForm({
               {results.isError && <output>{ui.ideasResultUnavailable}</output>}
             </label>
           )}
-          <div className="form-actions">
-            <Button
-              size="sm"
-              disabled={pending || members.length >= 4 || active.length === 0}
-              onClick={() => {
-                const agent = active[0];
-                if (agent)
-                  setMembers((current) => [
-                    ...current,
-                    {
-                      agent_id: agent.id,
-                      key: crypto.randomUUID(),
-                      display_name: undefined,
-                    },
-                  ]);
-              }}
-            >
-              {ui.addBoardRunAgent}
-            </Button>
-            <Button
+          <FormActions
+            optOut={
+              <ActionButton
+                icon={<X size={16} />}
+                disabled={pending}
+                onClick={onCancel}
+              >
+                {ui.cancel}
+              </ActionButton>
+            }
+          >
+            <ActionButton
+              icon={<Play size={16} />}
               variant="primary"
               disabled={pending || !valid || !description?.trim()}
               onClick={launch}
             >
               {ui.boardRun}
-            </Button>
-            <Button disabled={pending} onClick={onCancel}>
-              {ui.cancel}
-            </Button>
-          </div>
+            </ActionButton>
+          </FormActions>
         </>
       )}
     </section>

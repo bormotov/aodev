@@ -147,6 +147,7 @@ export function BackendList({
                 <Menu.Root>
                   <Menu.Trigger asChild>
                     <button
+                      title={ui.backendActions(entry.name)}
                       type="button"
                       className="icon-btn backend-list-menu"
                       aria-label={ui.backendActions(entry.name)}

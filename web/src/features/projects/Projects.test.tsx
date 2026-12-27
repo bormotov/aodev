@@ -347,6 +347,13 @@ it("requires named confirmation, restores focus on cancel, and refreshes after d
   const trigger = await screen.findByRole("button", {
     name: "Delete project “Research”",
   });
+  const actions = trigger.closest(".final-actions") as HTMLElement;
+  expect(
+    within(actions)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Save", "Delete", "Cancel"]);
+  expect(within(actions).getByRole("button", { name: "Save" })).toBeDisabled();
   fireEvent.click(trigger);
   const dialog = screen.getByRole("dialog", { name: "Delete project" });
   expect(dialog).toHaveAccessibleDescription(

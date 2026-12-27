@@ -12,6 +12,7 @@
   --danger: #b42318;
   --success: #1e7f4f;
   --warning: #a15c00;
+  --action-gap: 0.35rem;
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -231,12 +232,12 @@ a {
 .transcript a {
   color: var(--chat-link);
 }
-.transcript button {
+.transcript button:where(:not(.btn)) {
   border-color: var(--chat-muted);
   background: transparent;
   color: var(--chat-ink);
 }
-.transcript button:hover {
+.transcript button:where(:not(.btn)):hover {
   background: color-mix(in srgb, var(--chat-ink) 8%, transparent);
 }
 .btn {
@@ -254,7 +255,7 @@ a {
   cursor: not-allowed;
   opacity: 0.55;
 }
-.btn:not(.btn-primary, :disabled):hover {
+.btn:not(.btn-primary, .btn-danger-fill, :disabled):hover {
   background: var(--panel-muted);
 }
 .btn[aria-pressed="true"]:not(.btn-primary) {
@@ -277,6 +278,14 @@ a {
   border-color: var(--danger);
   color: var(--danger);
 }
+.btn-danger-fill {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--accent-ink);
+}
+.btn-danger-fill:not(:disabled):hover {
+  background: color-mix(in srgb, var(--danger) 90%, var(--accent-ink));
+}
 .btn-sm {
   padding: var(--space-1) var(--space-2);
   font-size: var(--text-secondary);
@@ -294,6 +303,37 @@ a {
 .icon-btn svg {
   width: 1rem;
   height: 1rem;
+}
+/* Native titles cover mouse discovery. Show the same hint on keyboard focus. */
+:where(
+    button[title][aria-label]:is(
+        .icon-btn,
+        :has(> svg:only-child, > span[aria-hidden="true"]:only-child)
+      ):not([aria-describedby])
+  ) {
+  position: relative;
+}
+button[title][aria-label]:is(
+    .icon-btn,
+    :has(> svg:only-child, > span[aria-hidden="true"]:only-child)
+  ):not([aria-describedby]):focus-visible::after {
+  content: attr(title) / "";
+  position: absolute;
+  z-index: 20;
+  inset-block-end: calc(100% + var(--space-1));
+  inset-inline-end: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  white-space: nowrap;
+  pointer-events: none;
+  font-size: var(--text-secondary);
+}
+.app-header .collapse:focus-visible::after {
+  inset-block: calc(100% + var(--space-1)) auto;
+  inset-inline: 0 auto;
 }
 .ui-menu,
 .ui-popover,
@@ -476,12 +516,6 @@ a {
 }
 .ui-dialog-description {
   margin: var(--space-2) 0 var(--space-4);
-}
-.ui-dialog-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--space-2);
 }
 .card {
   background: var(--panel);
@@ -1074,9 +1108,6 @@ a {
   align-items: center;
   gap: var(--space-2);
 }
-.responders-dialog .ui-dialog-actions {
-  justify-content: flex-end;
-}
 .project-board-link {
   padding: 0.05rem 0.3rem;
   text-decoration: none;
@@ -1663,11 +1694,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
   background: var(--panel-muted);
   color: var(--muted);
 }
-.question-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
 .question-error {
   margin: var(--space-2) 0 0;
   color: var(--danger);
@@ -1730,7 +1756,7 @@ details[open] > .transcript-disclosure .transcript-chevron {
   grid-auto-flow: column;
   grid-auto-columns: var(--composer-line);
   align-items: start;
-  gap: 0.35rem;
+  gap: var(--action-gap);
 }
 .composer-actions-branching {
   grid-template-columns: repeat(2, var(--composer-line));
@@ -1823,19 +1849,12 @@ details[open] > .transcript-disclosure .transcript-chevron {
     minimum must not inflate it. Auto-grow grows it from here on input. */
   min-height: var(--composer-line);
 }
-.composer-action {
-  height: var(--composer-line);
-  border-radius: var(--radius-sm);
-}
-.composer-action-icon {
-  width: var(--composer-line);
+.chat-action-icon {
+  width: var(--composer-line, 2.5rem);
+  height: var(--composer-line, 2.5rem);
   padding: 0;
   display: inline-grid;
   place-items: center;
-}
-.composer-action-danger {
-  border-color: var(--danger);
-  color: var(--danger);
 }
 .skip-link {
   position: absolute;
@@ -2601,7 +2620,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
   color: var(--muted);
   font-size: 0.85rem;
 }
-.mcp-actions,
 .mcp-secret-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2696,15 +2714,15 @@ details[open] > .transcript-disclosure .transcript-chevron {
   display: grid;
   gap: 0.25rem;
 }
-.integration-settings .page-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
 .agent-form form,
+.new-chat-form,
 .catalog-form form {
   display: grid;
   gap: 0.75rem;
+}
+.new-chat-form fieldset {
+  min-width: 0;
+  margin: 0;
 }
 .affected-chats {
   display: grid;
@@ -2741,10 +2759,104 @@ details[open] > .transcript-disclosure .transcript-chevron {
   color: var(--muted);
   font-size: var(--text-secondary);
 }
-.form-actions {
+.final-actions-container {
+  grid-column: 1 / -1;
+  min-width: 0;
+  container: form-actions / inline-size;
+}
+.final-actions,
+.inline-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--action-gap);
+}
+.final-actions > *,
+.inline-actions > * {
+  flex: none;
+}
+.final-actions {
+  white-space: nowrap;
+}
+.new-chat-form fieldset > .inline-actions {
+  margin-block-start: var(--space-3);
+}
+.action-opt-out {
+  display: flex;
+}
+.action-opt-out:not(:first-child) {
+  margin-inline-start: var(--action-gap);
+}
+.final-actions > .action-overflow:not(:focus, [data-state="open"]) {
+  display: none;
+}
+.compact-action {
+  inline-size: var(--compact-size, auto);
+  block-size: var(--compact-size, auto);
+  position: relative;
+}
+.compact-action.btn-md {
+  padding: var(--compact-padding, var(--space-2));
+}
+.compact-action.btn-sm {
+  padding: var(--compact-padding, var(--space-1) var(--space-2));
+}
+.compact-action-icon {
+  display: var(--compact-icon, none);
+}
+.compact-action-label {
+  display: var(--compact-label, inline);
+}
+.compact-action:focus-visible::after {
+  display: var(--compact-hint, none);
+  content: attr(title) / "";
+  position: absolute;
+  inset-block-end: calc(100% + var(--space-1));
+  inset-inline-end: 0;
+  z-index: 20;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  pointer-events: none;
+  font-size: var(--text-secondary);
+}
+@container form-actions (width < 18rem) {
+  .final-actions {
+    --compact-size: 2.25rem;
+    --compact-padding: 0;
+    --compact-icon: inline-flex;
+    --compact-label: none;
+    --compact-hint: block;
+  }
+}
+@container form-actions (width < 24rem) {
+  :is(.integration-settings, .skill-install-dialog)
+    .final-actions:has(> :nth-child(2)) {
+    --compact-size: 2.25rem;
+    --compact-padding: 0;
+    --compact-icon: inline-flex;
+    --compact-label: none;
+    --compact-hint: block;
+  }
+}
+@container form-actions (width < 28rem) {
+  .final-actions:has(> .action-overflow) {
+    --compact-size: 2.25rem;
+    --compact-padding: 0;
+    --compact-icon: inline-flex;
+    --compact-label: none;
+    --compact-hint: block;
+  }
+}
+@container form-actions (width < 15rem) {
+  .final-actions > .action-overflow-item:not(:focus) {
+    display: none;
+  }
+  .final-actions > .action-overflow:not(:focus, [data-state="open"]) {
+    display: inline-grid;
+  }
 }
 .board-columns {
   display: grid;
@@ -2869,6 +2981,21 @@ details[open] > .transcript-disclosure .transcript-chevron {
 }
 .board-column h2,
 .board-card h3,
+.board-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--action-gap);
+}
+.debate-input-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}
+.debate-input-row input {
+  flex: 1;
+  min-width: 0;
+}
 .board-form h2 {
   margin: 0;
   font-size: var(--text-ui);
@@ -2918,6 +3045,31 @@ details[open] > .transcript-disclosure .transcript-chevron {
 }
 .board-form {
   margin-bottom: var(--space-3);
+}
+.board-run-form {
+  grid-template-columns: minmax(0, 1fr);
+  container: board-run / inline-size;
+}
+.board-run-form > .final-actions-container {
+  margin-block-start: var(--space-1);
+}
+.board-run-member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-2);
+}
+.board-run-member label {
+  min-width: 0;
+  margin: 0;
+}
+@container board-run (width < 26rem) {
+  .board-run-member {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .board-run-member > label:first-child {
+    grid-column: 1 / -1;
+  }
 }
 .board-form input,
 .board-form textarea {
@@ -2980,10 +3132,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
   gap: 1rem;
   padding: 0.85rem 0;
   border-bottom: 1px solid var(--border);
-}
-.skill-actions {
-  display: flex;
-  gap: 0.5rem;
 }
 .disk-skills {
   margin-top: 2rem;
@@ -3091,11 +3239,6 @@ details[open] > .transcript-disclosure .transcript-chevron {
   margin: 0;
   padding: 0;
 }
-.plan-decision-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-}
 .plan-review-card {
   display: grid;
   gap: 0.625rem;
@@ -3172,8 +3315,14 @@ details[open] > .transcript-disclosure .transcript-chevron {
   margin-block: var(--space-3);
 }
 
-.ideas-progress > button {
-  justify-self: start;
+.scenario-progress-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.scenario-progress-line > button {
+  flex: none;
 }
 
 .ideas-document {

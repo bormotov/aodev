@@ -295,7 +295,7 @@ it("blocks duplicate actions while a submission is in flight", async () => {
   );
   await user.click(screen.getByRole("button", { name: ui.submitAnswers }));
   const busyButton = await screen.findByRole("button", {
-    name: ui.submittingAnswers,
+    name: ui.submitAnswers,
   });
   expect(busyButton).toBeDisabled();
   await user.click(busyButton);

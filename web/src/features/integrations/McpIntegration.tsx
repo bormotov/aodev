@@ -1,7 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Save, Trash2, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, type createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
+import {
+  ActionButton,
+  FormActions,
+  InlineActions,
+} from "../../components/actions";
 import { ConfirmDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, RelationshipList, type Status } from "../../components/ui";
@@ -534,30 +540,22 @@ export function McpIntegrationForm({
         <p className="session-meta">{mcpStatusText(status)}</p>
       )}
       {isEditing && (
-        <div className="mcp-actions">
+        <InlineActions>
           <Button
+            size="sm"
             disabled={!!actionBusy || saving}
             onClick={() => void runAction("test")}
           >
             {actionBusy === "test" ? ui.mcpTesting : ui.mcpTestConnection}
           </Button>
           <Button
+            size="sm"
             disabled={!!actionBusy || saving}
             onClick={() => void runAction("refresh")}
           >
             {actionBusy === "refresh" ? ui.mcpRefreshing : ui.mcpRefreshCatalog}
           </Button>
-          <Button
-            variant="danger"
-            disabled={deleteBusy}
-            onClick={() => {
-              setDeleteError("");
-              setDeleteOpen(true);
-            }}
-          >
-            {ui.mcpDeleteConnection}
-          </Button>
-        </div>
+        </InlineActions>
       )}
       {isEditing && (
         <dl className="mcp-status-details">
@@ -713,9 +711,11 @@ export function McpIntegrationForm({
                     </Button>
                   </div>
                 ))}
-                <Button size="sm" onClick={addEnvironmentRow}>
-                  {ui.mcpAddEnvironment}
-                </Button>
+                <InlineActions>
+                  <Button size="sm" onClick={addEnvironmentRow}>
+                    {ui.mcpAddEnvironment}
+                  </Button>
+                </InlineActions>
               </fieldset>
             </>
           ) : (
@@ -812,7 +812,7 @@ export function McpIntegrationForm({
                       </Button>
                     </>
                   )}
-                  <div className="mcp-actions">
+                  <InlineActions>
                     {currentAuthorizationStatus === "authorized" ? (
                       <Button
                         variant="danger"
@@ -836,7 +836,7 @@ export function McpIntegrationForm({
                             : ui.mcpAuthorize}
                       </Button>
                     )}
-                  </div>
+                  </InlineActions>
                 </section>
               )}
             </>
@@ -877,18 +877,42 @@ export function McpIntegrationForm({
             onChange={(event) => setSkillBody(event.target.value)}
           />
         </label>
-        <div className="page-actions">
-          <Button type="submit" variant="primary" disabled={saving}>
+        <FormActions
+          optOut={
+            !integration &&
+            onCancelCreate && (
+              <ActionButton icon={<X size={16} />} onClick={onCancelCreate}>
+                {ui.cancel}
+              </ActionButton>
+            )
+          }
+        >
+          <ActionButton
+            icon={<Save size={16} />}
+            type="submit"
+            variant="primary"
+            disabled={saving}
+          >
             {saving
               ? ui.saving
               : integration
                 ? ui.integrationSave
                 : ui.createMcpIntegration}
-          </Button>
-          {!integration && onCancelCreate && (
-            <Button onClick={onCancelCreate}>{ui.cancel}</Button>
+          </ActionButton>
+          {isEditing && (
+            <ActionButton
+              icon={<Trash2 size={16} />}
+              variant="danger"
+              disabled={deleteBusy}
+              onClick={() => {
+                setDeleteError("");
+                setDeleteOpen(true);
+              }}
+            >
+              {ui.mcpDeleteConnection}
+            </ActionButton>
           )}
-        </div>
+        </FormActions>
       </form>
       {isEditing && (
         <section className="mcp-tools">

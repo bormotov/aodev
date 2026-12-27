@@ -133,8 +133,15 @@ it("focuses Cancel in a labelled confirmation and confirms only on request", asy
 
   await user.keyboard("{Enter}");
   await screen.findByRole("dialog", { name: "Delete session?" });
-  await user.tab();
-  expect(screen.getByRole("button", { name: "Delete session" })).toHaveFocus();
+  const confirm = within(screen.getByRole("dialog")).getByRole("button", {
+    name: "Delete session",
+  });
+  expect(confirm).toHaveClass("btn-danger-fill");
+  expect(within(screen.getByRole("dialog")).getAllByRole("button")[0]).toBe(
+    confirm,
+  );
+  await user.tab({ shift: true });
+  expect(confirm).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(onConfirm).toHaveBeenCalledOnce();
   await waitFor(() => expect(trigger).toHaveFocus());

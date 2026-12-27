@@ -223,6 +223,12 @@ it("shows attributed progress, committed input and stages edits until Continue",
   const continueButton = within(staged).getByRole("button", {
     name: "Continue",
   });
+  expect(continueButton.closest(".final-actions")?.children).toHaveLength(1);
+  expect(
+    within(staged)
+      .getByRole("button", { name: "Add constraint" })
+      .closest(".inline-actions"),
+  ).toBeTruthy();
   await waitFor(() => expect(continueButton).toBeEnabled());
   expect(api.POST).not.toHaveBeenCalled();
   fireEvent.click(

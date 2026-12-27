@@ -2,8 +2,10 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import { FormActions, InlineActions } from "../../components/actions";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
+import { ChatStopButton } from "../chat/ChatActions";
 import type { ConnectionInfo } from "../connection/Connection";
 import {
   DebateIdeaList,
@@ -186,8 +188,10 @@ export function DebateProgress({
   };
   return (
     <>
-      <output>{summary}</output>
-      {running && onStop && <Button onClick={onStop}>{ui.stop}</Button>}
+      <div className="scenario-progress-line">
+        <output>{summary}</output>
+        {running && onStop && <ChatStopButton onClick={onStop} />}
+      </div>
       {scenario.status !== "completed" && (
         <>
           {debate.failures.length > 0 && (
@@ -274,7 +278,7 @@ export function DebateProgress({
                 <h4>{ui.debateConstraints}</h4>
                 {constraints.map((value, index) => (
                   // biome-ignore lint/suspicious/noArrayIndexKey: Users can add and remove ordered rows.
-                  <div className="form-actions" key={index}>
+                  <div className="debate-input-row" key={index}>
                     <input
                       aria-label={ui.debateConstraintInput(index + 1)}
                       value={value}
@@ -287,33 +291,39 @@ export function DebateProgress({
                         )
                       }
                     />
-                    <Button
-                      size="sm"
-                      aria-label={ui.debateRemoveConstraint}
-                      disabled={mutation.isPending}
-                      onClick={() =>
-                        setConstraints((current) =>
-                          current.filter((_, position) => position !== index),
-                        )
-                      }
-                    >
-                      {ui.debateRemove}
-                    </Button>
+                    <InlineActions>
+                      <Button
+                        size="sm"
+                        aria-label={ui.debateRemoveConstraint}
+                        disabled={mutation.isPending}
+                        onClick={() =>
+                          setConstraints((current) =>
+                            current.filter((_, position) => position !== index),
+                          )
+                        }
+                      >
+                        {ui.debateRemove}
+                      </Button>
+                    </InlineActions>
                   </div>
                 ))}
-                <Button
-                  size="sm"
-                  disabled={mutation.isPending}
-                  onClick={() => setConstraints((current) => [...current, ""])}
-                >
-                  {ui.debateAddConstraint}
-                </Button>
+                <InlineActions>
+                  <Button
+                    size="sm"
+                    disabled={mutation.isPending}
+                    onClick={() =>
+                      setConstraints((current) => [...current, ""])
+                    }
+                  >
+                    {ui.debateAddConstraint}
+                  </Button>
+                </InlineActions>
               </section>
               <section aria-label={ui.debateQuestions}>
                 <h4>{ui.debateQuestions}</h4>
                 {questions.map((value, index) => (
                   // biome-ignore lint/suspicious/noArrayIndexKey: Users can add and remove ordered rows.
-                  <div className="form-actions" key={index}>
+                  <div className="debate-input-row" key={index}>
                     <input
                       aria-label={ui.debateQuestionInput(index + 1)}
                       value={value}
@@ -326,29 +336,34 @@ export function DebateProgress({
                         )
                       }
                     />
-                    <Button
-                      size="sm"
-                      aria-label={ui.debateRemoveQuestion}
-                      disabled={mutation.isPending}
-                      onClick={() =>
-                        setQuestions((current) =>
-                          current.filter((_, position) => position !== index),
-                        )
-                      }
-                    >
-                      {ui.debateRemove}
-                    </Button>
+                    <InlineActions>
+                      <Button
+                        size="sm"
+                        aria-label={ui.debateRemoveQuestion}
+                        disabled={mutation.isPending}
+                        onClick={() =>
+                          setQuestions((current) =>
+                            current.filter((_, position) => position !== index),
+                          )
+                        }
+                      >
+                        {ui.debateRemove}
+                      </Button>
+                    </InlineActions>
                   </div>
                 ))}
-                <Button
-                  size="sm"
-                  disabled={mutation.isPending}
-                  onClick={() => setQuestions((current) => [...current, ""])}
-                >
-                  {ui.debateAddQuestion}
-                </Button>
+                <InlineActions>
+                  <Button
+                    size="sm"
+                    disabled={mutation.isPending}
+                    onClick={() => setQuestions((current) => [...current, ""])}
+                  >
+                    {ui.debateAddQuestion}
+                  </Button>
+                </InlineActions>
               </section>
-              <div className="form-actions">
+              {submitError && <p role="alert">{submitError}</p>}
+              <FormActions>
                 <Button
                   variant="primary"
                   disabled={!valid || mutation.isPending}
@@ -356,8 +371,7 @@ export function DebateProgress({
                 >
                   {ui.debateContinue}
                 </Button>
-              </div>
-              {submitError && <p role="alert">{submitError}</p>}
+              </FormActions>
             </section>
           )}
           {submitError && !waiting && <p role="alert">{submitError}</p>}

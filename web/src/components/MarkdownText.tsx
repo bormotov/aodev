@@ -24,6 +24,7 @@ export const safeMarkdownComponents: Components = {
   pre: ({ children }) => (
     <div className="code-block">
       <button
+        title={ui.copyCode}
         type="button"
         onClick={(event) => {
           void navigator.clipboard.writeText(

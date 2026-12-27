@@ -46,14 +46,14 @@ function Harness({
   card = request,
   busy = false,
   error = "",
-  branching = false,
+  onSubmitBranch,
 }: {
   onSubmit: (answers: unknown) => void;
   onDismiss: () => void;
   card?: UserInputRequest;
   busy?: boolean;
   error?: string;
-  branching?: boolean;
+  onSubmitBranch?: (answers: unknown) => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   return (
@@ -68,7 +68,7 @@ function Harness({
       busy={busy}
       error={error}
       sourceLabel="Writer"
-      branching={branching}
+      onSubmitBranch={onSubmitBranch}
     />
   );
 }
@@ -116,7 +116,8 @@ it("is operable with the keyboard", async () => {
   expect(textField).toHaveValue("staging please");
   // The second question is answered through its option controls.
   await user.click(screen.getByRole("checkbox", { name: /Unit tests/ }));
-  await user.click(screen.getByRole("button", { name: "Submit answers" }));
+  textField.focus();
+  await user.keyboard("{Enter}");
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(onSubmit).toHaveBeenCalledWith([
     { question_id: "q-environment", text: "staging please" },
@@ -155,30 +156,56 @@ it("blocks an incomplete submission with an explanation", async () => {
   );
 });
 
-it("keeps both actions and the controls disabled while a submission is in flight", () => {
-  render(<Harness onSubmit={() => {}} onDismiss={() => {}} busy />);
-  expect(screen.getByRole("button", { name: "Submitting…" })).toBeDisabled();
+it("keeps all actions and the controls disabled while a submission is in flight", () => {
+  render(
+    <Harness
+      onSubmit={() => {}}
+      onSubmitBranch={() => {}}
+      onDismiss={() => {}}
+      busy
+    />,
+  );
+  expect(screen.getByRole("button", { name: "Submit answers" })).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Submit answers in new branch" }),
+  ).toBeDisabled();
   expect(screen.getByRole("button", { name: "Dismiss" })).toBeDisabled();
   expect(screen.getAllByRole("radio")[0]).toBeDisabled();
 });
 
-it("keeps the branch choice separate from question selection", async () => {
+it.each([
+  "{Enter}",
+  " ",
+])("branches complete answers only on explicit keyboard activation with %s", async (key) => {
   const user = userEvent.setup();
   const onSubmit = vi.fn();
-  render(<Harness onSubmit={onSubmit} onDismiss={() => {}} branching />);
-  const branch = screen.getByRole("switch", { name: "New session" });
-  expect(screen.getAllByRole("checkbox")).toHaveLength(4);
-  await user.click(branch);
+  const onSubmitBranch = vi.fn();
+  const onDismiss = vi.fn();
+  render(
+    <Harness
+      onSubmit={onSubmit}
+      onSubmitBranch={onSubmitBranch}
+      onDismiss={onDismiss}
+    />,
+  );
+  const branch = screen.getByRole("button", {
+    name: "Submit answers in new branch",
+  });
+  expect(branch).toHaveAttribute("title", "Submit answers in new branch");
+  branch.focus();
+  await user.keyboard(key);
+  expect(screen.getByRole("alert")).toHaveTextContent("Answer every question");
+  expect(onSubmitBranch).not.toHaveBeenCalled();
   await user.click(screen.getByRole("radio", { name: /Staging/ }));
   await user.click(screen.getByRole("checkbox", { name: /Unit tests/ }));
-  await user.click(screen.getByRole("button", { name: "Submit answers" }));
-  expect(onSubmit).toHaveBeenCalledWith(
-    [
-      { question_id: "q-environment", option_ids: ["opt-staging"] },
-      { question_id: "q-checks", option_ids: ["opt-unit"] },
-    ],
-    true,
-  );
+  branch.focus();
+  await user.keyboard(key);
+  expect(onSubmitBranch).toHaveBeenCalledExactlyOnceWith([
+    { question_id: "q-environment", option_ids: ["opt-staging"] },
+    { question_id: "q-checks", option_ids: ["opt-unit"] },
+  ]);
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(onDismiss).not.toHaveBeenCalled();
 });
 
 it("shows a reported failure without clearing the draft", async () => {
