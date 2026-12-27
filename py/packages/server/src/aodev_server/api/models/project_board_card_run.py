@@ -14,12 +14,16 @@ class ProjectBoardTaskType(Enum):
     feature = "feature"
     improvement = "improvement"
     ideas = "ideas"
+    review = "review"
 
 
 class Phase(Enum):
     proposal = "proposal"
     grouping = "grouping"
     scoring = "scoring"
+    review = "review"
+    revision = "revision"
+    decision = "decision"
     publication = "publication"
 
 
@@ -28,6 +32,68 @@ class Status(Enum):
     completed = "completed"
     failed = "failed"
     cancelled = "cancelled"
+
+
+class ReviewMember(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    membership_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str
+
+
+class Classification(Enum):
+    blocking = "blocking"
+    suggestion = "suggestion"
+
+
+class ReviewReply(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    text: str = Field(..., pattern="\\S")
+
+
+class Outcome(Enum):
+    resolved = "resolved"
+    accepted_risk = "accepted_risk"
+
+
+class ReviewDecision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    outcome: Outcome
+    actor_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    actor_name: str
+    round: int = Field(..., ge=1, le=10)
+
+
+class ReviewThread(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: ReviewMember
+    round: int = Field(..., ge=1, le=10)
+    classification: Classification
+    text: str = Field(..., pattern="\\S")
+    replies: list[ReviewReply]
+    decision: ReviewDecision | None = None
+
+
+class ReviewProgress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    holder: ReviewMember
+    round: int = Field(..., ge=1, le=10)
+    max_rounds: int = Field(..., ge=1, le=10)
+    draft: str = Field(..., pattern="\\S")
+    threads: list[ReviewThread]
+    failures: list[str]
 
 
 class ScenarioProgress(BaseModel):
@@ -40,6 +106,7 @@ class ScenarioProgress(BaseModel):
     total_steps: int = Field(..., ge=1)
     failure_count: int = Field(..., ge=0)
     status: Status
+    review: ReviewProgress | None = None
     result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 

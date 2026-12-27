@@ -208,6 +208,75 @@ export async function startBoardRun(
   return result.data;
 }
 
+export async function closeBoardReviewComment(
+  api: Api,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+  launchId: string,
+  commentId: string,
+) {
+  const result = await api.POST(
+    `${boardPath}/cards/{card_id}/runs/{launch_id}/comments/{comment_id}/close`,
+    {
+      params: {
+        path: {
+          workspace_id: workspaceId,
+          project_id: projectId,
+          card_id: cardId,
+          launch_id: launchId,
+          comment_id: commentId,
+        },
+      },
+    },
+  );
+  if (!result.data) throw new ApiError(result.response.status, result.error);
+  return result.data;
+}
+
+export function useReviewRunLocation(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string | null,
+  projectId: string | null | undefined,
+  sessionId: string,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: [
+      "review-run-location",
+      baseUrl,
+      workspaceId,
+      projectId,
+      sessionId,
+    ],
+    enabled: Boolean(enabled && workspaceId && projectId),
+    queryFn: async () => {
+      if (!workspaceId || !projectId) return null;
+      const path = { workspace_id: workspaceId, project_id: projectId };
+      const board = await api.GET(boardPath, { params: { path } });
+      if (!board.data) {
+        if (board.response.status === 404) return null;
+        throw new ApiError(board.response.status, board.error);
+      }
+      for (const card of board.data.cards) {
+        const runs = await api.GET(`${boardPath}/cards/{card_id}/runs`, {
+          params: { path: { ...path, card_id: card.id } },
+        });
+        if (!runs.data) {
+          if (runs.response.status === 404) continue;
+          throw new ApiError(runs.response.status, runs.error);
+        }
+        const match = runs.data.items.find(
+          (run) => run.session_id === sessionId && run.task_type === "review",
+        );
+        if (match) return { cardId: card.id, launchId: match.launch_id };
+      }
+      return null;
+    },
+  });
+}
+
 export function useBoardMutation(
   api: Api,
   baseUrl: string,

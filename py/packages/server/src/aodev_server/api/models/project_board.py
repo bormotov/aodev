@@ -51,6 +51,7 @@ class TaskType(Enum):
     feature = "feature"
     improvement = "improvement"
     ideas = "ideas"
+    review = "review"
 
 
 class ProjectBoardCard(BaseModel):

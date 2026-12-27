@@ -54,13 +54,14 @@ function openspecEvent(
 }
 
 /**
- * Keeps the session panel's project tabs fresh from durable session events.
+ * Keeps the session panel's project tabs and the session snapshot fresh from
+ * durable session events.
  *
  * One stream dispatches each frame to the invalidator for its type, so the
- * board and OpenSpec tabs share a subscription. The stream replays retained
- * rows after reconnect, and a fresh or reconnected stream also refetches once,
- * so a change made while the connection was down is not missed when replay has
- * expired.
+ * board, OpenSpec and chat progress share a subscription. The stream replays
+ * retained rows after reconnect, and a fresh or reconnected stream also
+ * refetches once, so a change made while the connection was down is not missed
+ * when replay has expired.
  */
 export function useSessionPanelEvents({
   connection,
@@ -90,9 +91,12 @@ export function useSessionPanelEvents({
       void cache.invalidateQueries({
         queryKey: openspecKey(connection.baseUrl, workspaceId, projectId),
       });
+    const refreshSession = () =>
+      void cache.invalidateQueries({ queryKey: ["session", sessionId] });
     const refresh = () => {
       refreshBoard();
       refreshOpenSpec();
+      refreshSession();
     };
     void streamEvents({
       url: `${connection.baseUrl}/sessions/${encodeURIComponent(sessionId)}/events`,
@@ -111,7 +115,10 @@ export function useSessionPanelEvents({
               if (oldest) received.delete(oldest);
             }
           }
-          if (board) refreshBoard();
+          if (board) {
+            refreshBoard();
+            refreshSession();
+          }
           if (openspec) refreshOpenSpec();
         }
         return false;

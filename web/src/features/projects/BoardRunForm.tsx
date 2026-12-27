@@ -85,8 +85,16 @@ export function BoardRunForm({
         : [],
     ),
   );
+  const [holderKey, setHolderKey] = useState<string | null>(
+    () =>
+      session.session_participants.find(
+        (item) => item.kind === "agent" && item.agent_id,
+      )?.id ?? null,
+  );
   const ideas = taskType === "ideas";
+  const review = taskType === "review";
   const [limit, setLimit] = useState("3");
+  const [rounds, setRounds] = useState("3");
   const [inputResultId, setInputResultId] = useState("");
   const results = useBoardResults(
     api,
@@ -95,16 +103,27 @@ export function BoardRunForm({
     !!resultScope,
   );
   const limitNumber = Number(limit);
+  const roundsNumber = Number(rounds);
+  const holderIndex = members.findIndex((member) => member.key === holderKey);
   const inputAvailable =
     !inputResultId ||
     Boolean(results.data?.items.some((item) => item.id === inputResultId));
   const attempt = useRef<{ key: string; id: string } | null>(null);
+  const memberName = (member: Member, index: number) =>
+    member.display_name ??
+    active.find((agent) => agent.id === member.agent_id)?.name ??
+    `Member ${index + 1}`;
   const valid =
-    members.length >= (ideas ? 2 : 1) &&
+    members.length >= (ideas || review ? 2 : 1) &&
     (!ideas ||
       (Number.isInteger(limitNumber) &&
         limitNumber >= 1 &&
         limitNumber <= 10)) &&
+    (!review ||
+      (holderIndex >= 0 &&
+        Number.isInteger(roundsNumber) &&
+        roundsNumber >= 1 &&
+        roundsNumber <= 10)) &&
     inputAvailable &&
     members.length <= 4 &&
     members.every((member) => {
@@ -129,6 +148,8 @@ export function BoardRunForm({
       taskType,
       members,
       ideas ? limitNumber : null,
+      review ? holderIndex : null,
+      review ? roundsNumber : null,
       inputResultId,
     ]);
     if (attempt.current?.key !== key) {
@@ -159,12 +180,15 @@ export function BoardRunForm({
             task_type: taskType,
             ...attachment,
             ...(ideas ? { max_proposals: limitNumber } : {}),
-            agent_participants: members.map((member) => ({
+            ...(review
+              ? { holder_index: holderIndex, max_rounds: roundsNumber }
+              : {}),
+            agent_participants: members.map((member, index) => ({
               agent_id: member.agent_id,
               display_name:
                 member.display_name ??
                 active.find((agent) => agent.id === member.agent_id)?.name ??
-                "Agent",
+                `Member ${index + 1}`,
               ...(member.session_role_ids?.length
                 ? { session_role_ids: member.session_role_ids }
                 : {}),
@@ -213,12 +237,7 @@ export function BoardRunForm({
               <label>
                 {ui.agentName}
                 <input
-                  value={
-                    member.display_name ??
-                    active.find((agent) => agent.id === member.agent_id)
-                      ?.name ??
-                    "Agent"
-                  }
+                  value={memberName(member, index)}
                   disabled={pending}
                   onChange={(event) =>
                     setMembers((current) =>
@@ -234,16 +253,48 @@ export function BoardRunForm({
               <Button
                 size="sm"
                 disabled={pending || members.length <= 1}
-                onClick={() =>
+                onClick={() => {
                   setMembers((current) =>
                     current.filter((_, position) => position !== index),
-                  )
-                }
+                  );
+                  if (member.key === holderKey) setHolderKey(null);
+                }}
               >
                 {ui.removeBoardRunAgent}
               </Button>
             </div>
           ))}
+          {review && (
+            <>
+              <label>
+                {ui.reviewHolder}
+                <select
+                  value={holderKey ?? ""}
+                  disabled={pending}
+                  onChange={(event) => setHolderKey(event.target.value || null)}
+                >
+                  <option value="">{ui.reviewSelectHolder}</option>
+                  {members.map((member, index) => (
+                    <option key={member.key} value={member.key}>
+                      {memberName(member, index)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                {ui.reviewRoundLimit}
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  step={1}
+                  value={rounds}
+                  disabled={pending}
+                  onChange={(event) => setRounds(event.target.value)}
+                />
+              </label>
+            </>
+          )}
           {ideas && (
             <label>
               {ui.ideasProposalLimit}

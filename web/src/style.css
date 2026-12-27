@@ -3169,6 +3169,65 @@ details[open] > .transcript-disclosure .transcript-chevron {
   overflow-wrap: anywhere;
 }
 
+.review-document,
+.review-document section,
+.review-thread {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.review-document h3,
+.review-document h2 {
+  margin: 0;
+}
+
+.review-meta,
+.review-thread-meta,
+.review-reply-round,
+.review-risk-hint {
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+
+.review-draft {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.review-threads,
+.review-replies {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+}
+
+.review-threads {
+  list-style: none;
+}
+
+.review-replies {
+  padding-left: var(--space-4);
+  list-style: disc;
+}
+
+.review-thread {
+  border-left: 2px solid var(--border);
+  padding-left: var(--space-3);
+}
+
+.review-thread p {
+  margin: 0;
+}
+
+.review-thread-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .board-form select {
   min-width: 0;
   max-width: 100%;

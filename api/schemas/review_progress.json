@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/review_progress.json",
+  "title": "ReviewProgress",
+  "type": "object",
+  "properties": {
+    "holder": {
+      "$ref": "https://aodev.dev/schemas/review_member.json"
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "max_rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "draft": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "threads": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/review_thread.json"
+      }
+    },
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "holder",
+    "round",
+    "max_rounds",
+    "draft",
+    "threads",
+    "failures"
+  ],
+  "additionalProperties": false
+}

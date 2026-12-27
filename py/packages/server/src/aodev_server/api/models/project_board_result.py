@@ -3,11 +3,63 @@
 
 from __future__ import annotations
 
+from enum import Enum
+
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
+
+
+class Kind(Enum):
+    ideas = "ideas"
+    review = "review"
 
 
 class UnscoredOptionId(RootModel[str]):
     root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class OpenDisagreementId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class AcceptedRiskId(RootModel[str]):
+    root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class ReviewMember(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    membership_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str
+
+
+class Classification(Enum):
+    blocking = "blocking"
+    suggestion = "suggestion"
+
+
+class ReviewReply(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    text: str = Field(..., pattern="\\S")
+
+
+class Outcome(Enum):
+    resolved = "resolved"
+    accepted_risk = "accepted_risk"
+
+
+class ReviewDecision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    outcome: Outcome
+    actor_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    actor_name: str
+    round: int = Field(..., ge=1, le=10)
 
 
 class Author(BaseModel):
@@ -35,6 +87,31 @@ class Option(BaseModel):
     objections: list[str]
 
 
+class ReviewThread(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: ReviewMember
+    round: int = Field(..., ge=1, le=10)
+    classification: Classification
+    text: str = Field(..., pattern="\\S")
+    replies: list[ReviewReply]
+    decision: ReviewDecision | None = None
+
+
+class ReviewResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    holder: ReviewMember
+    rounds: int = Field(..., ge=1, le=10)
+    draft: str = Field(..., pattern="\\S")
+    threads: list[ReviewThread]
+    open_disagreement_ids: list[OpenDisagreementId]
+    accepted_risk_ids: list[AcceptedRiskId]
+
+
 class ProjectBoardResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -44,6 +121,8 @@ class ProjectBoardResult(BaseModel):
     launch_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     created_at: AwareDatetime
     title: str | None = None
+    kind: Kind | None = Field(None, description="Omission identifies a legacy Ideas result.")
+    review: ReviewResult | None = None
     options: list[Option]
     failures: list[str]
     unscored_option_ids: list[UnscoredOptionId]

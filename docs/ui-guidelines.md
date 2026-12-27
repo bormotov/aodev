@@ -19,7 +19,10 @@ Project board task types and Run controls appear only when the server advertises
 reviewable participant selection initialized from the current session, with explicit Add and
 Remove controls and a visible one-to-four member bound. Explain a blank card description beside
 the disabled Run action. Keep retry errors and stale type conflicts beside the dialog controls;
-history links must identify unavailable chats without presenting dead links.
+history links must identify unavailable chats without presenting dead links. Gate Ideas on
+`scenario-runs-ideas` and Review on `scenario-runs-review`; omit Review controls and fields on
+Ideas-only servers. For Review, keep the holder and round-limit controls beside the participant
+picker, require a holder after removals and keep the attachment as reference material.
 | Backend settings | System Backends tab: the list selects the backend and the detail shows its settings |
 | Session ID | Conversation Details with a copy action, plus Copy session ID in the header menu |
 | Reusable Skill names, descriptions and Markdown instructions | Skills management page; Agent attachment selector; current agent values in conversation Details |
@@ -104,3 +107,18 @@ until the run settles. Display ranked options in the order supplied by the
 server. Show authors beside each option and preserve the distinction between
 an unscored option and a score. Place original proposals in a disclosure when
 options were grouped.
+
+## Review runs
+
+Show round and limit, phase, step counts, failures, current draft, threaded
+comments and Stop together while Review runs; disable the composer until the
+run settles. Offer Close only on open blocking threads of an active run whose
+card location resolved, and keep the risk-acceptance explanation beside the
+action. On a closure conflict, explain the change and refresh progress from the
+session. Read result kind from the result data: render Review only when its
+review object or kind is present, and keep absent-kind results as Ideas. Show
+the final draft, failures, holder and rounds used, separating open
+disagreements, accepted risks and other or resolved comments with author,
+replies, decision actor and round attribution. Keep Review results readable
+when only one result capability is advertised, and allow completed results to
+be reused as project attachments.

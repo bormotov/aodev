@@ -228,3 +228,98 @@ def test_conformance_ask_user_emits_deterministic_questions() -> None:
 
     resumed = asyncio.run(resume_chunks())
     assert resumed and all(type(c).__name__ == "Done" for c in resumed)
+
+
+def _review_chunks(monkeypatch, instruction: str, data: dict):
+    import json
+
+    import aodev_server.conformance_backend as conformance_backend
+
+    monkeypatch.setattr(conformance_backend, "REVIEW_REVISION_HOLD_SECONDS", 0)
+    backend = ConformanceBackend()
+    request = CompletionRequest(
+        messages=(
+            UserMessage(id="i-1", content=(TextPart(instruction),)),
+            UserMessage(id="m-1", content=(TextPart(json.dumps(data)),)),
+        )
+    )
+
+    async def collect():
+        return [chunk async for chunk in backend.stream(request)]
+
+    return "".join(chunk.text for chunk in asyncio.run(collect()) if isinstance(chunk, TextDelta))
+
+
+def test_conformance_review_publication_scripts_each_phase(monkeypatch) -> None:
+    import json
+
+    comments = json.loads(
+        _review_chunks(
+            monkeypatch,
+            "You are Reviewer, a reviewer. Read the current draft and return comments.",
+            {"draft": "Conformance Review publication.", "round": 1, "max_rounds": 1},
+        )
+    )
+    assert [item["classification"] for item in comments] == ["blocking", "blocking"]
+    assert all(set(item) == {"classification", "text"} for item in comments)
+    draft = json.loads(
+        _review_chunks(
+            monkeypatch,
+            "You are Holder, the draft holder. Read the draft and comments.",
+            {
+                "draft": "Conformance Review publication.",
+                "new_comments": [{"id": "c-1"}, {"id": "c-2"}],
+                "carried_blockers": [],
+            },
+        )
+    )
+    assert draft["draft"] == "Conformance Review revised."
+    assert [reply["comment_id"] for reply in draft["replies"]] == ["c-1", "c-2"]
+    decisions = json.loads(
+        _review_chunks(
+            monkeypatch,
+            "You are Reviewer, the author of the listed blockers. Check the revision.",
+            {"draft": "Conformance Review revised.", "blockers": [{"id": "c-2"}]},
+        )
+    )
+    assert decisions == [{"comment_id": "c-2", "decision": "keep"}]
+
+
+def test_conformance_review_reference_scripts_require_attachment(monkeypatch) -> None:
+    import json
+
+    instruction = "You are Reviewer, a reviewer. Read the current draft and return comments."
+    ideas_draft = {"draft": "Conformance Review with Ideas reference.", "round": 1}
+    with pytest.raises(BackendError):
+        _review_chunks(monkeypatch, instruction, ideas_draft)
+    assert (
+        _review_chunks(
+            monkeypatch,
+            instruction,
+            {**ideas_draft, "reference": {"options": [{"id": "o-1"}]}},
+        )
+        == "[]"
+    )
+    review_draft = {"draft": "Conformance Review with published reference.", "round": 1}
+    with pytest.raises(BackendError):
+        _review_chunks(monkeypatch, instruction, review_draft)
+    assert (
+        _review_chunks(
+            monkeypatch,
+            instruction,
+            {
+                **review_draft,
+                "reference": {
+                    "kind": "review",
+                    "review": {"draft": "Conformance Review revised."},
+                },
+            },
+        )
+        == "[]"
+    )
+    assert (
+        json.loads(
+            _review_chunks(monkeypatch, instruction, {"draft": "Unknown draft.", "round": 1})
+        )
+        == []
+    )

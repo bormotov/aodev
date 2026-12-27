@@ -21,6 +21,7 @@ export function BoardCardContent({
   move,
   runEnabled = false,
   ideasEnabled = false,
+  reviewEnabled = false,
   runs = [],
   onTypeChange,
   onRun,
@@ -33,6 +34,7 @@ export function BoardCardContent({
   board: Board;
   pending: boolean;
   ideasEnabled?: boolean;
+  reviewEnabled?: boolean;
   move: (cardId: string, action: CardAction) => void;
   runEnabled?: boolean;
   runs?: History;
@@ -42,12 +44,13 @@ export function BoardCardContent({
   onRun?: () => void;
   sessionHref?: (id: string) => string;
   runForm?: ReactNode;
-  renderResult?: (id: string) => ReactNode;
+  renderResult?: (id: string, taskType?: TaskType) => ReactNode;
 }) {
   const taskType: TaskType = card.task_type ?? "task";
   const knownType =
     ["task", "bug", "feature", "improvement"].includes(taskType) ||
-    (ideasEnabled && taskType === "ideas");
+    (ideasEnabled && taskType === "ideas") ||
+    (reviewEnabled && taskType === "review");
   const actions = board.transitions.filter(
     ({ source_column_id, action }) =>
       source_column_id === card.column_id &&
@@ -83,6 +86,7 @@ export function BoardCardContent({
               "feature",
               "improvement",
               ...(ideasEnabled ? ["ideas"] : []),
+              ...(reviewEnabled ? ["review"] : []),
             ].map((type) => (
               <option key={type} value={type}>
                 {ui.boardTaskType(type)}
@@ -133,7 +137,7 @@ export function BoardCardContent({
                 {run.scenario_status && (
                   <> · {ui.boardTaskType(run.scenario_status)}</>
                 )}
-                {run.result_id && renderResult?.(run.result_id)}
+                {run.result_id && renderResult?.(run.result_id, run.task_type)}
               </li>
             ))}
           </ul>

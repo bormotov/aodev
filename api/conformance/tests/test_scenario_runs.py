@@ -129,12 +129,19 @@ def test_ideas_launch_validation_and_replay(
 
         if progress["status"] == "running":
             busy = client.post(f"/sessions/{session_id}/turns", json={"text": "Queue another task"})
-            assert busy.status_code == 409, busy.text
-            assert busy.json()["code"] in {"answers_pending", "session_busy"}
+            if busy.status_code == 202:
+                # A fast Ideas run can end between polling and submitting the ordinary turn.
+                current = assert_json(client.get(f"/sessions/{session_id}"), 200, "session")
+                assert current["scenario"]["status"] in {"completed", "failed", "cancelled"}
+                next_message = busy.json()["user_message_id"]
+                client.post(f"/sessions/{session_id}/messages/{next_message}/cancel")
+            else:
+                assert busy.status_code == 409, busy.text
+                assert busy.json()["code"] in {"answers_pending", "session_busy"}
             message_path = f"/sessions/{session_id}/messages/{progress['message_id']}/cancel"
             stopped = assert_json(client.post(message_path), 200, "session")
             repeated_stop = assert_json(client.post(message_path), 200, "session")
-            assert stopped["scenario"]["status"] in {"cancelled", "completed"}
+            assert stopped["scenario"]["status"] in {"cancelled", "completed", "failed"}
             assert repeated_stop["scenario"]["status"] == stopped["scenario"]["status"]
 
         changed = {**launch, "max_proposals": 3}

@@ -89,6 +89,9 @@ class Phase(Enum):
     proposal = "proposal"
     grouping = "grouping"
     scoring = "scoring"
+    review = "review"
+    revision = "revision"
+    decision = "decision"
     publication = "publication"
 
 
@@ -99,17 +102,41 @@ class Status1(Enum):
     cancelled = "cancelled"
 
 
-class ScenarioProgress(BaseModel):
+class ReviewMember(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    phase: Phase
-    completed_steps: int = Field(..., ge=0)
-    total_steps: int = Field(..., ge=1)
-    failure_count: int = Field(..., ge=0)
-    status: Status1
-    result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    membership_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str
+
+
+class Classification(Enum):
+    blocking = "blocking"
+    suggestion = "suggestion"
+
+
+class ReviewReply(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    text: str = Field(..., pattern="\\S")
+
+
+class Outcome(Enum):
+    resolved = "resolved"
+    accepted_risk = "accepted_risk"
+
+
+class ReviewDecision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    outcome: Outcome
+    actor_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    actor_name: str
+    round: int = Field(..., ge=1, le=10)
 
 
 class Participant(BaseModel):
@@ -233,6 +260,45 @@ class Agent(BaseModel):
             "Current full Skill values attached to the agent. Present when skills is advertised."
         ),
     )
+
+
+class ReviewThread(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: ReviewMember
+    round: int = Field(..., ge=1, le=10)
+    classification: Classification
+    text: str = Field(..., pattern="\\S")
+    replies: list[ReviewReply]
+    decision: ReviewDecision | None = None
+
+
+class ReviewProgress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    holder: ReviewMember
+    round: int = Field(..., ge=1, le=10)
+    max_rounds: int = Field(..., ge=1, le=10)
+    draft: str = Field(..., pattern="\\S")
+    threads: list[ReviewThread]
+    failures: list[str]
+
+
+class ScenarioProgress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    phase: Phase
+    completed_steps: int = Field(..., ge=0)
+    total_steps: int = Field(..., ge=1)
+    failure_count: int = Field(..., ge=0)
+    status: Status1
+    review: ReviewProgress | None = None
+    result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class Session(BaseModel):
@@ -365,5 +431,5 @@ class Session(BaseModel):
     lineage: SessionLineage | None = None
     assignment: DelegatedAssignment | None = None
     scenario: ScenarioProgress | None = Field(
-        None, description=("Current Ideas scenario progress. Present with scenario-runs-ideas.")
+        None, description=("Current Ideas or Review scenario progress, when present.")
     )

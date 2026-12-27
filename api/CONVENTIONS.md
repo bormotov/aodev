@@ -96,6 +96,8 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `project_board_result_not_found` | 404 | The result is missing, incomplete, inaccessible or owned by another project |
 | `project_board_creation_conflict` | 409 | The creation identifier was used with different input |
 | `project_board_run_conflict` | 409 | A launch identifier was reused with different input |
+| `project_board_review_comment_not_found` | 404 | The Review thread is missing or inaccessible |
+| `project_board_review_comment_conflict` | 409 | The thread cannot accept this closure in its current state |
 | `project_board_task_type_conflict` | 409 | The card task type changed after launch review |
 | `project_board_move_conflict` | 409 | The action is unavailable in the card's current column |
 | `openspec_unavailable` | 404 | The selected project has not enabled OpenSpec support |
@@ -144,6 +146,20 @@ nonblank description becomes the exact first user message. Replaying the same la
 input returns the original session; changed input conflicts. GET on the same path returns newest-
 first history and marks deleted sessions unavailable. Successful edits and launches publish one
 `board.updated` event.
+
+Ideas and Review require two to four memberships. Review requires
+`scenario-runs-review`, which depends on both `scenario-runs-ideas` and
+`project-board-runs`. Select the holder with the zero-based `holder_index` in
+the ordered roster. Review's `max_rounds` accepts integers 1–10 and defaults
+to 3. Replay compares the selected index and effective limit. The description
+is the first draft. An attached `input_result_id` supplies a separate reference.
+
+Use POST `/board/cards/{card_id}/runs/{launch_id}/comments/{comment_id}/close`
+with a human credential and an empty request body. The first successful human
+closure records accepted risk and one `board.updated` event. A replay returns
+the committed decision. An author resolution or a run that ended before the
+closure returns a conflict. Completed Review results have `kind: review` and
+a `review` detail object. A missing kind identifies a legacy Ideas result.
 
 A matching creation retry returns `201`, the same `Location` and the card's
 current state. Use a new creation identifier for each intended card, including

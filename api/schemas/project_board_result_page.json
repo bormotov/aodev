@@ -15,6 +15,7 @@
           "card_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
           "launch_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
           "created_at": {"type": "string", "format": "date-time"},
+          "kind": {"type": "string", "enum": ["ideas", "review"], "description": "Omission identifies a legacy Ideas result."},
           "title": {"type": "string"}
         },
         "additionalProperties": false

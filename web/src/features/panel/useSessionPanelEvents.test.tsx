@@ -59,7 +59,7 @@ function setup() {
   return { cache, invalidate, options: stream.mock.calls[0][0] };
 }
 
-it("invalidates the board on a board event for this session", async () => {
+it("invalidates the board and session on a board event for this session", async () => {
   const { invalidate, options } = setup();
   const key = boardKey(connection.baseUrl, "workspace-a", "p1");
   await act(async () => {
@@ -74,6 +74,7 @@ it("invalidates the board on a board event for this session", async () => {
     });
   });
   expect(invalidate).toHaveBeenCalledWith({ queryKey: key });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["session", "s1"] });
 });
 
 it("invalidates OpenSpec reads on an openspec event for this session", async () => {
@@ -94,6 +95,9 @@ it("invalidates OpenSpec reads on an openspec event for this session", async () 
   expect(invalidate).not.toHaveBeenCalledWith({
     queryKey: boardKey(connection.baseUrl, "workspace-a", "p1"),
   });
+  expect(invalidate).not.toHaveBeenCalledWith({
+    queryKey: ["session", "s1"],
+  });
 });
 
 it("ignores another session and refreshes after reconnect and expiry", async () => {
@@ -113,8 +117,10 @@ it("ignores another session and refreshes after reconnect and expiry", async () 
   expect(invalidate).not.toHaveBeenCalled();
   await act(async () => options.onOpen());
   expect(invalidate).toHaveBeenCalledWith({ queryKey: key });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["session", "s1"] });
   await expect(options.onExpired()).resolves.toBe("reconnect");
   invalidate.mockClear();
   await act(async () => options.onOpen());
   expect(invalidate).toHaveBeenCalledWith({ queryKey: key });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["session", "s1"] });
 });

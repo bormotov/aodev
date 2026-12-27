@@ -12,7 +12,7 @@ import {
 } from "../projects/BoardCardContent";
 import { CreateCardForm, RenameColumnForm } from "../projects/BoardForms";
 import { BoardRunForm } from "../projects/BoardRunForm";
-import { IdeasResultDisclosure } from "../projects/IdeasResult";
+import { ScenarioResultDisclosure } from "../projects/ScenarioResult";
 import {
   boardAccessError,
   boardKey,
@@ -90,6 +90,9 @@ export function BoardTab({
   const runEnabled = connection.capabilities.includes("project-board-runs");
   const ideasEnabled =
     runEnabled && connection.capabilities.includes("scenario-runs-ideas");
+  const reviewEnabled =
+    runEnabled && connection.capabilities.includes("scenario-runs-review");
+  const resultsEnabled = ideasEnabled || reviewEnabled;
   const runs = useBoardRuns(
     api,
     connection.baseUrl,
@@ -208,15 +211,22 @@ export function BoardTab({
                 href={cardHref(card.id)}
                 runEnabled={runEnabled}
                 ideasEnabled={ideasEnabled}
+                reviewEnabled={reviewEnabled}
                 runs={runs.data?.items}
                 renderResult={
-                  ideasEnabled
-                    ? (id) => (
-                        <IdeasResultDisclosure
+                  resultsEnabled
+                    ? (id, taskType) => (
+                        <ScenarioResultDisclosure
                           api={api}
                           workspaceId={workspaceId}
                           projectId={projectId}
                           resultId={id}
+                          kindHint={taskType === "review" ? "review" : "ideas"}
+                          summary={
+                            taskType === "review"
+                              ? ui.reviewResult
+                              : ui.ideasResult
+                          }
                         />
                       )
                     : undefined
@@ -235,7 +245,7 @@ export function BoardTab({
                     <BoardRunForm
                       api={api}
                       resultScope={
-                        ideasEnabled ? { workspaceId, projectId } : undefined
+                        resultsEnabled ? { workspaceId, projectId } : undefined
                       }
                       session={session}
                       description={card.description}
@@ -263,7 +273,7 @@ export function BoardTab({
                           .catch((error: unknown) => {
                             setRunPending(false);
                             setRunError(error);
-                            if (ideasEnabled) {
+                            if (resultsEnabled) {
                               void cache.invalidateQueries({
                                 queryKey: [
                                   "board-results",
@@ -305,6 +315,7 @@ export function BoardTab({
             <CreateCardForm
               taskTypes={runEnabled}
               ideasEnabled={ideasEnabled}
+              reviewEnabled={reviewEnabled}
               pending={mutation.isPending}
               cancel={closeEditor}
               save={(body) =>

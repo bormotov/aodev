@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "add-review-scenario",
+  "from": "3.14.0",
+  "to": "3.15.0",
+  "level": "minor",
+  "rationale": "Adds the Review scenario as a backward-compatible project-board capability.",
+  "archived_at": "2026-12-27T00:16:19.433995Z"
+}

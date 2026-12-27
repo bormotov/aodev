@@ -285,15 +285,20 @@ def session_to_dto(
             key: value for key, value in asdict(session.assignment).items() if value is not None
         }
     if session.scenario is not None:
-        fields["scenario"] = session_models.ScenarioProgress(
-            message_id=session.scenario.message_id,
-            phase=session.scenario.phase.value,
-            completed_steps=session.scenario.completed_steps,
-            total_steps=session.scenario.total_steps,
-            failure_count=session.scenario.failure_count,
-            status=session.scenario.status.value,
-            result_id=session.scenario.result_id,
-        )
+        scenario_fields: dict[str, Any] = {
+            "message_id": session.scenario.message_id,
+            "phase": session.scenario.phase.value,
+            "completed_steps": session.scenario.completed_steps,
+            "total_steps": session.scenario.total_steps,
+            "failure_count": session.scenario.failure_count,
+            "status": session.scenario.status.value,
+            "result_id": session.scenario.result_id,
+        }
+        if session.scenario.review is not None:
+            scenario_fields["review"] = session_models.ReviewProgress.model_validate(
+                session.scenario.review.to_dict()
+            )
+        fields["scenario"] = session_models.ScenarioProgress(**scenario_fields)
     if waiting_for_user is not None:
         fields["waiting_for_user"] = waiting_for_user
     if include_panel:

@@ -18,8 +18,11 @@
       "items": {"$ref": "https://aodev.dev/schemas/session_create.json#/$defs/AgentParticipantCreate"}
     },
     "max_proposals": {"type": "integer", "minimum": 1, "maximum": 10},
+    "holder_index": {"type": "integer", "minimum": 0, "maximum": 3, "description": "Review only. Zero-based position in the confirmed roster."},
+    "max_rounds": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Review only. Defaults to 3 when omitted."},
     "input_result_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
   },
+  "allOf": [{"if": {"properties": {"task_type": {"const": "review"}}, "required": ["task_type"]}, "then": {"required": ["holder_index", "agent_participants"], "not": {"required": ["max_proposals"]}}, "else": {"not": {"anyOf": [{"required": ["holder_index"]}, {"required": ["max_rounds"]}]}}}],
   "oneOf": [
     {"required": ["agent_id"], "not": {"required": ["agent_participants"]}},
     {"required": ["agent_participants"], "not": {"required": ["agent_id"]}}

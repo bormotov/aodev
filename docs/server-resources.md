@@ -122,8 +122,8 @@
   tool call. The bundled board Skills are offered on demand when their tools are available.
 - Project board runs: servers that also support agent sessions and group chats advertise
   `project-board-runs`. Cards default to `task` and accept `task`, `bug`, `feature`,
-  `improvement` or `ideas` when scenario-runs-ideas is also available
-  at creation or through card PATCH. An authenticated human can POST a run with a launch ID, the
+  `improvement`, `ideas` when scenario-runs-ideas is also available, or `review` when
+  scenario-runs-review is also available at creation or through card PATCH. An authenticated human can POST a run with a launch ID, the
   expected current type and one agent or two to four named agent memberships. The server reads the
   card description and project, rejects disabled boards, blank descriptions and stale type choices,
   then atomically creates a fresh session, its initial user message and turn, history link and one
@@ -145,6 +145,18 @@
   access check; foreign and unavailable references have the same error response. Intermediate
   proposals, group assignments and ballots are private. See `scenario-runs-ideas` in the OpenAPI
   contract for the result document fields.
+- Review scenario runs: servers with the complete Ideas, Review and result store advertise
+  `scenario-runs-review` alongside `scenario-runs-ideas` and `project-board-runs`. Review cards
+  launch two to four memberships with `holder_index` selecting the single draft holder by
+  roster position and optional `max_rounds` from 1 to 10 (default 3). The description is draft
+  zero and any attached result is separate reference material. Reviewers comment on the draft,
+  the holder revises and answers each comment, and each author membership decides its own open
+  blockers. Rounds repeat automatically while blockers remain and the limit permits. A human
+  can close an open blocker as accepted risk through the project board close operation; chat
+  exposes progress, validated threads, replies, failures and Stop throughout. Stop or restart
+  terminates the run without publishing. Completed documents are immutable `review` results
+  with open disagreements separated from accepted risks and remain available for later
+  attachment after source chat deletion.
 
 ## Session panel
 

@@ -53,6 +53,31 @@ later run with `input_result_id`. The attachment is independent of source sessio
 An unknown, incomplete, inaccessible or foreign result must return
 `project_board_result_not_found` without creating a run.
 
+## Review scenario conformance
+
+Use a disposable server with a bearer token, an active workspace and
+`scenario-runs-review`, `scenario-runs-ideas` and `project-board-runs`.
+Run `uv run --package aodev-conformance pytest api/conformance/tests/test_review_scenario.py -rs`
+with the same base URL and token as the configured project profile. Launch
+validation exercises any available backend. Set `CONFORMANCE_REVIEW_BACKEND_ID`
+to the ID of a configured deterministic backend to enable the scripted cases.
+Both memberships use that backend and have distinct display names.
+
+Configure the backend to return the following responses by draft and phase.
+
+| Initial description | Script |
+|---|---|
+| `Conformance Ideas reference.` | Return valid Ideas proposals, grouping and scores so a reference is published. |
+| `Conformance Review with Ideas reference.` | Require the Ideas result as a separate attachment and submit an empty review. |
+| `Conformance Review publication.` | Submit two blocking comments. Hold the revision response long enough for the test client to poll and close the first blocker. Return `Conformance Review revised.` with an answer to both comments. Keep the remaining blocker open during the author check. |
+| `Conformance Review stopped.` | Submit two blockers and hold the revision response for the Stop request. Return the revision if the backend receives no cancellation. |
+| `Conformance Review with published reference.` | Require the published Review result as a separate attachment and submit an empty review. |
+
+A 10-second delay during scripted revision leaves time for the HTTP closure
+and cancellation assertions. Keep other phases immediate so polls complete
+within 30 seconds. Use a valid ordinary reply for the follow-up after Stop.
+The fixture creates and cleans up its own project, sessions and agent.
+
 `just up` and `just dev` accept `--no-open`, `--port`, repeatable `--config`, `--db` and server arguments after `--`; `up` also accepts `--rebuild`. Set `AODEV_VITE_PORT` to change the Vite port.
 
 ## Conformance profiles

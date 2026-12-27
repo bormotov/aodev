@@ -2923,3 +2923,540 @@ it("falls back to the raw name for a legacy system tool call and result", async 
   const resultRow = await screen.findByTitle("Tool result");
   expect(resultRow.textContent).toContain("system_list_models");
 });
+
+const reviewConnection = {
+  ...connection,
+  capabilities: [
+    "sessions",
+    "projects",
+    "project-kanban-board",
+    "session-panel",
+    "scenario-runs-review",
+  ],
+  active_workspace_id: "workspace-a",
+  panel: { open: false, tab: "board" },
+};
+const reviewBoardPath =
+  "/workspaces/{workspace_id}/projects/{project_id}/board";
+const reviewProjectPath = "/workspaces/{workspace_id}/projects/{project_id}";
+const reviewThreads = [
+  {
+    id: "open-blocker",
+    author: {
+      membership_id: "reviewer-1",
+      agent_id: "helper",
+      name: "Reviewer One",
+    },
+    round: 1,
+    classification: "blocking",
+    text: "Fix the fallback plan.",
+    replies: [{ round: 1, text: "Added fallback steps." }],
+  },
+  {
+    id: "accepted-blocker",
+    author: {
+      membership_id: "reviewer-2",
+      agent_id: "helper",
+      name: "Reviewer Two",
+    },
+    round: 2,
+    classification: "blocking",
+    text: "Tighten timeouts.",
+    replies: [{ round: 2, text: "Kept the current timeout." }],
+    decision: {
+      outcome: "accepted_risk",
+      actor_id: "local-human",
+      actor_name: "User",
+      round: 2,
+    },
+  },
+  {
+    id: "suggestion",
+    author: {
+      membership_id: "reviewer-2",
+      agent_id: "helper",
+      name: "Reviewer Two",
+    },
+    round: 2,
+    classification: "suggestion",
+    text: "Rename the heading.",
+    replies: [{ round: 2, text: "Renamed it." }],
+    decision: {
+      outcome: "resolved",
+      actor_id: "reviewer-2",
+      actor_name: "Reviewer Two",
+      round: 2,
+    },
+  },
+];
+
+function reviewScenario(
+  overrides: Record<string, unknown> = {},
+  reviewOverrides: Record<string, unknown> = {},
+) {
+  return {
+    message_id: "message-1",
+    phase: "revision",
+    completed_steps: 2,
+    total_steps: 4,
+    failure_count: 1,
+    status: "running",
+    result_id: null,
+    review: {
+      holder: {
+        membership_id: "holder",
+        agent_id: "helper",
+        name: "Holder",
+      },
+      round: 1,
+      max_rounds: 3,
+      draft: "Current draft text.",
+      threads: reviewThreads,
+      failures: ["Reviewer One missed a reply."],
+      ...reviewOverrides,
+    },
+    ...overrides,
+  };
+}
+
+function reviewSession(scenario: Record<string, unknown> = reviewScenario()) {
+  return {
+    id: "s1",
+    title: "Review chat",
+    active_turn_id: null,
+    project_id: "p1",
+    session_participants: [
+      { kind: "user", id: "local-human" },
+      {
+        kind: "agent",
+        id: "holder",
+        agent_id: "helper",
+        display_name: "Holder",
+      },
+      {
+        kind: "agent",
+        id: "reviewer-1",
+        agent_id: "helper",
+        display_name: "Reviewer One",
+      },
+      {
+        kind: "agent",
+        id: "reviewer-2",
+        agent_id: "helper",
+        display_name: "Reviewer Two",
+      },
+    ],
+    scenario,
+  };
+}
+
+function reviewBoard() {
+  return {
+    project_id: "p1",
+    columns: [],
+    cards: [
+      {
+        id: "card-1",
+        column_id: "back",
+        title: "Review card",
+        description: "Current draft text.",
+        taker: null,
+        task_type: "review",
+      },
+    ],
+    transitions: [],
+  };
+}
+
+function mockReviewChat({
+  session,
+  result,
+  onBoardRead,
+  onSessionRead,
+}: {
+  session: () => Record<string, unknown>;
+  result?: Record<string, unknown>;
+  onBoardRead?: () => void;
+  onSessionRead?: () => void;
+}) {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path === "/sessions/{session_id}") {
+      onSessionRead?.();
+      return { data: session() };
+    }
+    if (path === reviewProjectPath) {
+      return {
+        data: {
+          id: "p1",
+          workspace_id: "workspace-a",
+          name: "Review project",
+          directory: null,
+          board_enabled: true,
+        },
+      };
+    }
+    if (path === reviewBoardPath) {
+      onBoardRead?.();
+      return { data: reviewBoard() };
+    }
+    if (path.endsWith("/board/cards/{card_id}/runs")) {
+      return {
+        data: {
+          items: [
+            {
+              launch_id: "launch-1",
+              session_id: "s1",
+              task_type: "review",
+              created_at: "2026-01-01T00:00:00Z",
+              available: true,
+              scenario_status: "running",
+            },
+          ],
+        },
+      };
+    }
+    if (path.endsWith("/board/results/{result_id}")) {
+      return { data: result };
+    }
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    if (path.endsWith("/commands/invocations"))
+      return { data: { items: [], next_cursor: null } };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return { data: { id: "t1", status: "finished" } };
+  });
+}
+
+it("shows Review progress, draft, failures, replies and blocker controls in chat", async () => {
+  mockReviewChat({ session: () => reviewSession() });
+  renderChat(reviewConnection);
+
+  const region = await screen.findByRole("region", { name: "Review result" });
+  expect(
+    within(region).getByText(
+      "Review · round 1 of 3 · Revision · 2/4 steps · 1 failures",
+    ),
+  ).toBeVisible();
+  expect(within(region).getByText("Current draft text.")).toBeVisible();
+  const failures = within(region).getByRole("region", { name: "Failures" });
+  expect(
+    within(failures).getByText("Reviewer One missed a reply."),
+  ).toBeVisible();
+  const comments = within(region).getByRole("region", { name: "Comments" });
+  expect(
+    within(comments).getByText("Reviewer One").closest(".review-thread-meta"),
+  ).toHaveTextContent("Reviewer One · Blocking · Round 1");
+  expect(within(comments).getByText("Fix the fallback plan.")).toBeVisible();
+  expect(within(comments).getByText("Added fallback steps.")).toBeVisible();
+  expect(
+    within(comments).getByText("Accepted risk by User · round 2"),
+  ).toBeVisible();
+  expect(
+    within(comments).getByText("Resolved by Reviewer Two · round 2"),
+  ).toBeVisible();
+  expect(
+    within(comments).getByText(
+      "Closing accepts the risk and records your decision.",
+    ),
+  ).toBeVisible();
+  const closeButtons = within(comments).getAllByRole("button", {
+    name: "Close",
+  });
+  expect(closeButtons).toHaveLength(1);
+  await waitFor(() => expect(closeButtons[0]).toBeEnabled());
+  expect(within(region).getByRole("button", { name: "Stop" })).toBeEnabled();
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeDisabled();
+});
+
+it("closes an open blocker through its card run and refreshes the session", async () => {
+  let sessionReads = 0;
+  mockReviewChat({
+    session: () => {
+      sessionReads += 1;
+      return reviewSession();
+    },
+  });
+  mocks.post.mockResolvedValue({
+    data: reviewSession(
+      reviewScenario(
+        {},
+        {
+          threads: reviewThreads.filter(
+            (thread) => thread.id !== "open-blocker",
+          ),
+        },
+      ),
+    ),
+  });
+  renderChat(reviewConnection);
+  const comments = await screen.findByRole("region", { name: "Comments" });
+  const close = within(comments).getByRole("button", { name: "Close" });
+  await waitFor(() => expect(close).toBeEnabled());
+  const readsBeforeClose = sessionReads;
+  fireEvent.click(close);
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith(
+      `${reviewBoardPath}/cards/{card_id}/runs/{launch_id}/comments/{comment_id}/close`,
+      {
+        params: {
+          path: {
+            workspace_id: "workspace-a",
+            project_id: "p1",
+            card_id: "card-1",
+            launch_id: "launch-1",
+            comment_id: "open-blocker",
+          },
+        },
+      },
+    ),
+  );
+  await waitFor(() => expect(sessionReads).toBeGreaterThan(readsBeforeClose));
+});
+
+it("explains a closure conflict and refreshes the changed blocker", async () => {
+  let conflict = false;
+  let sessionReads = 0;
+  let boardReads = 0;
+  mockReviewChat({
+    session: () => {
+      sessionReads += 1;
+      return reviewSession(
+        reviewScenario(
+          {},
+          conflict
+            ? {
+                round: 2,
+                draft: "Refreshed draft after conflict.",
+                threads: reviewThreads.slice(1),
+              }
+            : {},
+        ),
+      );
+    },
+    onBoardRead: () => {
+      boardReads += 1;
+    },
+  });
+  mocks.post.mockResolvedValue({
+    data: undefined,
+    response: { ok: false, status: 409 },
+    error: {
+      type: "about:blank",
+      title: "Conflict",
+      status: 409,
+      detail: "The blocker changed.",
+      code: "project_board_review_comment_conflict",
+    },
+  });
+  renderChat(reviewConnection);
+  const comments = await screen.findByRole("region", { name: "Comments" });
+  const close = within(comments).getByRole("button", { name: "Close" });
+  await waitFor(() => expect(close).toBeEnabled());
+  const readsBeforeConflict = sessionReads;
+  const boardsBeforeConflict = boardReads;
+  conflict = true;
+  fireEvent.click(close);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The blocker changed before it could be accepted. The review was refreshed.",
+  );
+  await waitFor(() =>
+    expect(sessionReads).toBeGreaterThan(readsBeforeConflict),
+  );
+  expect(
+    await screen.findByText("Refreshed draft after conflict."),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  expect(boardReads).toBe(boardsBeforeConflict);
+});
+
+it("stops a Review run from the transcript and releases the composer", async () => {
+  let scenario: Record<string, unknown> = reviewScenario();
+  mockReviewChat({ session: () => reviewSession(scenario) });
+  const cancelled = reviewSession(
+    reviewScenario({ status: "cancelled", completed_steps: 2 }),
+  );
+  mocks.post.mockResolvedValue({ data: cancelled });
+  renderChat(reviewConnection);
+  const region = await screen.findByRole("region", { name: "Review result" });
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeDisabled();
+  scenario = cancelled.scenario;
+  fireEvent.click(within(region).getByRole("button", { name: "Stop" }));
+  await waitFor(() =>
+    expect(mocks.post).toHaveBeenCalledWith(
+      "/sessions/{session_id}/messages/{message_id}/cancel",
+      {
+        params: {
+          path: { session_id: "s1", message_id: "message-1" },
+        },
+      },
+    ),
+  );
+  expect(await screen.findByText("Review run stopped.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeEnabled(),
+  );
+});
+
+it("refreshes Review progress after a session stream reconnect", async () => {
+  let current = reviewSession();
+  let streamOptions: {
+    onOpen?: () => void;
+    onFrame?: (frame: unknown) => boolean;
+  } = {};
+  mocks.sessionStream.mockImplementation(
+    async (options: typeof streamOptions) => {
+      streamOptions = options;
+    },
+  );
+  mockReviewChat({ session: () => current });
+  renderChat(reviewConnection);
+  expect(
+    await screen.findByText(
+      "Review · round 1 of 3 · Revision · 2/4 steps · 1 failures",
+    ),
+  ).toBeVisible();
+  await waitFor(() => expect(streamOptions.onOpen).toBeDefined());
+  current = reviewSession(
+    reviewScenario(
+      {},
+      {
+        round: 2,
+        draft: "Draft after reconnect.",
+        threads: reviewThreads.slice(1),
+      },
+    ),
+  );
+  act(() => streamOptions.onOpen?.());
+  expect(await screen.findByText("Draft after reconnect.")).toBeVisible();
+  expect(
+    screen.getByText(
+      "Review · round 2 of 3 · Revision · 2/4 steps · 1 failures",
+    ),
+  ).toBeVisible();
+});
+
+it("renders a completed Review result in chat without active controls", async () => {
+  mockReviewChat({
+    session: () =>
+      reviewSession(
+        reviewScenario({
+          status: "completed",
+          phase: "publication",
+          completed_steps: 4,
+          result_id: "review-result",
+        }),
+      ),
+    result: {
+      id: "review-result",
+      card_id: "card-1",
+      launch_id: "launch-1",
+      created_at: "2026-01-01T00:00:00Z",
+      kind: "review",
+      failures: [],
+      options: [],
+      unscored_option_ids: [],
+      review: {
+        holder: {
+          membership_id: "holder",
+          agent_id: "helper",
+          name: "Holder",
+        },
+        rounds: 2,
+        draft: "Published review draft.",
+        open_disagreement_ids: ["open-blocker"],
+        accepted_risk_ids: ["accepted-blocker"],
+        threads: reviewThreads,
+      },
+    },
+  });
+  renderChat(reviewConnection);
+  const region = await screen.findByRole("region", { name: "Review result" });
+  expect(
+    await within(region).findByText("Published review draft."),
+  ).toBeVisible();
+  expect(
+    within(region).getByRole("region", { name: "Open disagreements" }),
+  ).toHaveTextContent("Fix the fallback plan.");
+  expect(
+    within(region).getByRole("region", { name: "Accepted risks" }),
+  ).toHaveTextContent("Tighten timeouts.");
+  expect(within(region).queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(within(region).queryByRole("button", { name: "Close" })).toBeNull();
+});
+
+it("shows a failed Review without a result or active controls", async () => {
+  mockReviewChat({
+    session: () =>
+      reviewSession(
+        reviewScenario({
+          status: "failed",
+          completed_steps: 1,
+          result_id: null,
+        }),
+      ),
+  });
+  renderChat(reviewConnection);
+  expect(
+    await screen.findByText("Review failed before publishing a result."),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  expect(
+    screen.queryByRole("region", { name: "Open disagreements" }),
+  ).toBeNull();
+});
+
+it("keeps Ideas results unchanged for Ideas-only servers", async () => {
+  const ideasConnection = {
+    ...connection,
+    capabilities: ["sessions", "projects", "scenario-runs-ideas"],
+    active_workspace_id: "workspace-a",
+  };
+  mockReviewChat({
+    session: () =>
+      reviewSession({
+        message_id: "message-1",
+        phase: "publication",
+        completed_steps: 3,
+        total_steps: 3,
+        failure_count: 0,
+        status: "completed",
+        result_id: "ideas-result",
+      }),
+    result: {
+      id: "ideas-result",
+      card_id: "card-1",
+      launch_id: "launch-1",
+      created_at: "2026-01-01T00:00:00Z",
+      failures: [],
+      unscored_option_ids: [],
+      options: [
+        {
+          id: "pilot",
+          text: "Pilot the rollout",
+          rank: 1,
+          vote_count: 2,
+          mean: 4,
+          minimum: 3,
+          maximum: 5,
+          originals: [],
+          authors: [
+            { membership_id: "reviewer-1", agent_id: "helper", name: "Morgan" },
+          ],
+          objections: [],
+        },
+      ],
+    },
+  });
+  renderChat(ideasConnection);
+  expect(
+    await screen.findByRole("heading", { name: "#1 · Pilot the rollout" }),
+  ).toBeVisible();
+  expect(screen.getByText("Morgan")).toBeVisible();
+  expect(
+    screen.queryByRole("region", { name: "Open disagreements" }),
+  ).toBeNull();
+  expect(screen.queryByRole("region", { name: "Accepted risks" })).toBeNull();
+});

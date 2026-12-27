@@ -3,7 +3,14 @@
 
 from __future__ import annotations
 
+from enum import Enum
+
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+
+class Kind(Enum):
+    ideas = "ideas"
+    review = "review"
 
 
 class Item(BaseModel):
@@ -14,6 +21,7 @@ class Item(BaseModel):
     card_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     launch_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     created_at: AwareDatetime
+    kind: Kind | None = Field(None, description="Omission identifies a legacy Ideas result.")
     title: str | None = None
 
 

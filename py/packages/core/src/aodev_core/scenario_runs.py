@@ -6,11 +6,16 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
 
+from aodev_core.review import ReviewProgress
+
 
 class ScenarioPhase(StrEnum):
     PROPOSAL = "proposal"
     GROUPING = "grouping"
     SCORING = "scoring"
+    REVIEW = "review"
+    REVISION = "revision"
+    DECISION = "decision"
     PUBLICATION = "publication"
 
 
@@ -110,6 +115,7 @@ class ScenarioProgress:
     failure_count: int
     status: ScenarioStatus
     result_id: str | None = None
+    review: ReviewProgress | None = None
 
     def __post_init__(self) -> None:
         if not self.message_id.strip():

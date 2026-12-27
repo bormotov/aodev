@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/review_result.json",
+  "title": "ReviewResult",
+  "type": "object",
+  "properties": {
+    "holder": {
+      "$ref": "https://aodev.dev/schemas/review_member.json"
+    },
+    "rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "draft": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "threads": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/review_thread.json"
+      }
+    },
+    "open_disagreement_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true
+    },
+    "accepted_risk_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "holder",
+    "rounds",
+    "draft",
+    "threads",
+    "open_disagreement_ids",
+    "accepted_risk_ids"
+  ],
+  "additionalProperties": false
+}

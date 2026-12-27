@@ -91,11 +91,13 @@ function setup(
     cardId,
     runs = false,
     ideas = false,
+    review = false,
   }: {
     cached?: boolean;
     cardId?: string;
     runs?: boolean;
     ideas?: boolean;
+    review?: boolean;
   } = {},
 ) {
   const fetch = vi.fn(async (request: Request) =>
@@ -127,7 +129,8 @@ function setup(
                 capabilities: [
                   ...connection.capabilities,
                   "project-board-runs",
-                  ...(ideas ? ["scenario-runs-ideas"] : []),
+                  ...(ideas || review ? ["scenario-runs-ideas"] : []),
+                  ...(review ? ["scenario-runs-review"] : []),
                 ],
               }
             : connection
@@ -519,4 +522,238 @@ it("validates Ideas inputs and preserves the launch ID across a retry", async ()
     max_proposals: 2,
     input_result_id: "result-1",
   });
+});
+
+it("offers Review controls only when the capability is advertised", async () => {
+  const board = structuredClone(initial);
+  const handler = async (request: Request) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/runs")) return Response.json({ items: [] });
+    if (url.pathname.endsWith("/cards/notes"))
+      return Response.json(board.cards[0]);
+    if (request.method === "GET") return Response.json(board);
+    throw new Error(`Unexpected ${request.method} ${url.pathname}`);
+  };
+  setup(handler, { cardId: "notes", runs: true, ideas: true });
+  await screen.findByRole("heading", { name: "Write notes" });
+  expect(screen.queryByRole("option", { name: "Review" })).toBeNull();
+  cleanup();
+  setup(handler, { cardId: "notes", runs: true, ideas: true, review: true });
+  await screen.findByRole("heading", { name: "Write notes" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Type" }), {
+    target: { value: "review" },
+  });
+  expect(screen.getByRole("option", { name: "Review" })).toBeInTheDocument();
+  cleanup();
+  setup(handler, { runs: true, ideas: true, review: true });
+  await screen.findByRole("heading", { name: "Research board" });
+  fireEvent.click(screen.getByRole("button", { name: "New card" }));
+  expect(screen.getByRole("option", { name: "Review" })).toBeInTheDocument();
+});
+
+it("validates Review inputs, holder removal, repeated agents, limits and retries", async () => {
+  const board = structuredClone(initial);
+  board.cards[0].task_type = "review";
+  const launches: components["schemas"]["ProjectBoardCardRunCreate"][] = [];
+  setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/results")) {
+        return Response.json({
+          items: [
+            {
+              id: "result-1",
+              launch_id: "launch-source",
+              card_id: "other",
+              created_at: "2026-01-01T00:00:00Z",
+              kind: "review",
+            },
+          ],
+        });
+      }
+      if (url.pathname === "/v1/agents") {
+        return Response.json({ items: [{ id: "helper", name: "Blender" }] });
+      }
+      if (url.pathname.endsWith("/runs")) {
+        if (request.method === "POST") {
+          launches.push(await request.json());
+          return Response.json({ title: "Temporary error" }, { status: 503 });
+        }
+        return Response.json({ items: [] });
+      }
+      if (url.pathname.endsWith("/cards/notes"))
+        return Response.json(board.cards[0]);
+      return Response.json(board);
+    },
+    { cardId: "notes", runs: true, review: true },
+  );
+  await screen.findByRole("heading", { name: "Write notes" });
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  const form = within(screen.getByRole("region", { name: "Run" }));
+  const run = await form.findByRole("button", { name: "Run" });
+  expect(run).toBeDisabled();
+  const add = await form.findByRole("button", { name: "Add agent" });
+  fireEvent.click(add);
+  fireEvent.click(add);
+  const names = form.getAllByLabelText("Name");
+  fireEvent.change(names[1], { target: { value: "Second" } });
+  fireEvent.change(names[2], { target: { value: "Third" } });
+  const holder = form.getByLabelText("Draft holder");
+  const second = within(holder).getByRole("option", { name: "Second" });
+  fireEvent.change(holder, {
+    target: { value: (second as HTMLOptionElement).value },
+  });
+  await waitFor(() => expect(run).toBeEnabled());
+
+  fireEvent.click(form.getAllByRole("button", { name: "Remove agent" })[1]);
+  expect(run).toBeDisabled();
+  fireEvent.change(holder, {
+    target: {
+      value: (
+        within(holder).getByRole("option", {
+          name: "Third",
+        }) as HTMLOptionElement
+      ).value,
+    },
+  });
+  await waitFor(() => expect(run).toBeEnabled());
+  expect(form.getAllByLabelText("Agent")[0]).toHaveValue("helper");
+  expect(form.getAllByLabelText("Agent")[1]).toHaveValue("helper");
+
+  const rounds = form.getByLabelText("Round limit (1–10)");
+  fireEvent.change(rounds, { target: { value: "0" } });
+  expect(run).toBeDisabled();
+  fireEvent.change(rounds, { target: { value: "11" } });
+  expect(run).toBeDisabled();
+  fireEvent.change(rounds, { target: { value: "1" } });
+  await waitFor(() => expect(run).toBeEnabled());
+  await form.findByRole("option", { name: /launch-source/ });
+  fireEvent.change(form.getByLabelText("Attach a project result"), {
+    target: { value: "result-1" },
+  });
+
+  fireEvent.click(run);
+  await waitFor(() => expect(launches).toHaveLength(1));
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
+  await waitFor(() => expect(launches).toHaveLength(2));
+  expect(launches[0]).toEqual(launches[1]);
+  expect(launches[0]).toMatchObject({
+    task_type: "review",
+    holder_index: 1,
+    max_rounds: 1,
+    input_result_id: "result-1",
+    agent_participants: [
+      { agent_id: "helper", display_name: "Blender" },
+      { agent_id: "helper", display_name: "Third" },
+    ],
+  });
+  expect(launches[0]).not.toHaveProperty("max_proposals");
+
+  fireEvent.change(rounds, { target: { value: "2" } });
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
+  await waitFor(() => expect(launches).toHaveLength(3));
+  expect(launches[2].launch_id).not.toBe(launches[0].launch_id);
+  expect(launches[2]).toMatchObject({ max_rounds: 2, holder_index: 1 });
+});
+
+it("renders Review results from card history", async () => {
+  const board = structuredClone(initial);
+  board.cards[0].task_type = "review";
+  const reviewResult: components["schemas"]["ProjectBoardResult"] = {
+    id: "review-result",
+    card_id: "notes",
+    launch_id: "review-launch",
+    created_at: "2026-01-01T00:00:00Z",
+    kind: "review",
+    failures: ["Reviewer missed a reply."],
+    options: [],
+    unscored_option_ids: [],
+    review: {
+      holder: { membership_id: "m2", agent_id: "helper", name: "Holder" },
+      rounds: 2,
+      draft: "Final reviewed draft.",
+      open_disagreement_ids: ["thread-two"],
+      accepted_risk_ids: ["thread-one"],
+      threads: [
+        {
+          id: "thread-one",
+          author: { membership_id: "m1", agent_id: "helper", name: "Reviewer" },
+          round: 1,
+          classification: "blocking",
+          text: "First blocker",
+          replies: [{ round: 1, text: "Addressed first" }],
+          decision: {
+            outcome: "accepted_risk",
+            actor_id: "local-human",
+            actor_name: "User",
+            round: 1,
+          },
+        },
+        {
+          id: "thread-two",
+          author: { membership_id: "m1", agent_id: "helper", name: "Reviewer" },
+          round: 2,
+          classification: "blocking",
+          text: "Second blocker",
+          replies: [{ round: 2, text: "Partly addressed" }],
+        },
+        {
+          id: "thread-three",
+          author: { membership_id: "m1", agent_id: "helper", name: "Reviewer" },
+          round: 2,
+          classification: "suggestion",
+          text: "Polish",
+          replies: [{ round: 2, text: "Polished" }],
+          decision: {
+            outcome: "resolved",
+            actor_id: "m1",
+            actor_name: "Reviewer",
+            round: 2,
+          },
+        },
+      ],
+    },
+  };
+  setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/runs")) {
+        return Response.json({
+          items: [
+            {
+              launch_id: "review-launch",
+              session_id: "s1",
+              task_type: "review",
+              created_at: "2026-01-01T00:00:00Z",
+              available: true,
+              scenario_status: "completed",
+              result_id: "review-result",
+            },
+          ],
+        });
+      }
+      if (url.pathname.endsWith("/results/review-result"))
+        return Response.json(reviewResult);
+      if (url.pathname.endsWith("/cards/notes"))
+        return Response.json(board.cards[0]);
+      return Response.json(board);
+    },
+    { cardId: "notes", runs: true, review: true },
+  );
+  await screen.findByRole("heading", { name: "Write notes" });
+  fireEvent.click(await screen.findByText("Review result"));
+  const disagreements = await screen.findByRole("region", {
+    name: "Open disagreements",
+  });
+  expect(within(disagreements).getByText("Second blocker")).toBeVisible();
+  expect(within(disagreements).queryByText("First blocker")).toBeNull();
+  const risks = screen.getByRole("region", { name: "Accepted risks" });
+  expect(within(risks).getByText("First blocker")).toBeVisible();
+  expect(
+    within(risks).getByText("Accepted risk by User · round 1"),
+  ).toBeVisible();
+  expect(screen.getByText("Final reviewed draft.")).toBeVisible();
+  expect(screen.getByText("Reviewer missed a reply.")).toBeVisible();
 });

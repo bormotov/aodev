@@ -132,3 +132,33 @@ The new chat shows the current phase, completed steps and failures. Stop ends
 the scenario. The result displays tied ranks, unscored options, authors,
 vote counts, score ranges and objections. Open a result from card history
 even if its original chat has been deleted.
+
+## Review runs
+
+Servers that advertise `scenario-runs-review` alongside `scenario-runs-ideas`
+and `project-board-runs` add Review to the board's card types and run picker.
+Ideas-only servers keep Ideas controls and do not send Review fields. The Run
+picker requires two to four participants, a draft holder selected by roster
+position (including repeated agent IDs with distinct names) and an integer
+round limit from 1 to 10, default 3. Launch requires a nonblank card
+description, which starts as the entire draft; an attached project result is
+reference material only. Cards that store both task types render the result in
+history even when the original chat is unavailable.
+
+While a Review is active, the conversation shows the current round and limit,
+phase, settled and total steps, failures, the current draft, threaded comments
+with replies and decisions, and Stop. The composer stays unavailable until the
+run settles. Each open blocking thread offers Close only when the run is active
+and its card/run location resolves; the inline explanation says that closing
+accepts the risk and records the user's decision. Closing refreshes the session
+and progress; a conflict explains that the blocker changed and refreshes the
+view. A reconnect or `board.updated` event refetches the session snapshot so
+round changes and terminal states appear without a manual reload.
+
+A completed Review result displays its final draft, failures, holder and rounds
+used, with open disagreements, accepted risks and other suggestions or resolved
+comments separated. Each comment shows its author, classification, round,
+replies and any decision actor and round. A result without Review data and
+without a `kind` remains an Ideas result. Result rendering works with either
+result capability, and a completed result remains reusable as a project
+attachment for later runs.

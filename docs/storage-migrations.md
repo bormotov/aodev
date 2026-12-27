@@ -350,3 +350,18 @@ alongside the matching version-45 code, or use the corresponding original
 version backup and code if the upgrade began earlier. Keep the credential
 key for that database. Settings edits after the backup, including execution
 timeout overrides, are absent from the restored database.
+
+## Session database version 47
+
+Version 47 rebuilds the board card and run tables to add Review and its phases.
+The migration preserves card creation types, run digests, input snapshots,
+indexes, foreign keys, disabled boards and published Ideas documents. Existing
+runs acquire no Review state. New reviews store membership snapshots, the
+current draft and phase data, and blocker decisions in project-owned tables.
+Project deletion cascades through these records. Published results and run
+history survive source chat deletion.
+
+To roll back, stop the server and restore the verified `<session-db>.bak-46`
+with matching version 46 code. For upgrades from an earlier version, restore its
+original-version backup and matching code. Later Review launches, decisions,
+published documents and other session changes are absent from the restored database.

@@ -43,7 +43,7 @@ export function IdeasResultDisclosure(
   );
 }
 
-function IdeasDocument({
+export function IdeasDocument({
   result,
 }: {
   result: components["schemas"]["ProjectBoardResult"];

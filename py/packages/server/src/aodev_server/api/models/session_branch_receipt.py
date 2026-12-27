@@ -89,6 +89,9 @@ class Phase(Enum):
     proposal = "proposal"
     grouping = "grouping"
     scoring = "scoring"
+    review = "review"
+    revision = "revision"
+    decision = "decision"
     publication = "publication"
 
 
@@ -99,17 +102,41 @@ class Status1(Enum):
     cancelled = "cancelled"
 
 
-class ScenarioProgress(BaseModel):
+class ReviewMember(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    phase: Phase
-    completed_steps: int = Field(..., ge=0)
-    total_steps: int = Field(..., ge=1)
-    failure_count: int = Field(..., ge=0)
-    status: Status1
-    result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    membership_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str
+
+
+class Classification(Enum):
+    blocking = "blocking"
+    suggestion = "suggestion"
+
+
+class ReviewReply(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    round: int = Field(..., ge=1, le=10)
+    text: str = Field(..., pattern="\\S")
+
+
+class Outcome(Enum):
+    resolved = "resolved"
+    accepted_risk = "accepted_risk"
+
+
+class ReviewDecision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    outcome: Outcome
+    actor_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    actor_name: str
+    round: int = Field(..., ge=1, le=10)
 
 
 class Participant(BaseModel):
@@ -445,138 +472,17 @@ class Agent(BaseModel):
     )
 
 
-class Session(BaseModel):
+class ReviewThread(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    id: str = Field(..., description="Opaque session identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
-    agent_id: str | None = Field(
-        None,
-        description=(
-            "Persisted agent identifier. Present when the agents capability is advertised."
-        ),
-        pattern="^[A-Za-z0-9_-]{1,128}$",
-    )
-    agent: Agent | None = Field(
-        None,
-        description=(
-            "Current configuration of the referenced agent, or null when no agent can be resolved."
-        ),
-    )
-    title: str = Field(..., description="User-facing session title.")
-    active_turn_id: str | None = Field(
-        None,
-        description=("Id of the currently active turn, if any."),
-        pattern="^[A-Za-z0-9_-]{1,128}$",
-    )
-    waiting_for_user: bool | None = Field(
-        None,
-        description=(
-            "True while a structured input re"
-            "quest awaits the intended user o"
-            "n the active turn. Present when "
-            "the user-input capability is adv"
-            "ertised."
-        ),
-    )
-    created_at: AwareDatetime = Field(..., description="Session creation time, RFC 3339 UTC.")
-    updated_at: AwareDatetime = Field(..., description="Last update time, RFC 3339 UTC.")
-    message_count: int = Field(..., description="Number of messages in the session history.", ge=0)
-    participants: list[Participant]
-    session_participants: list[SessionParticipant] = Field(
-        ...,
-        description=(
-            "The fixed memberships of this ch"
-            "at: exactly one user and one to "
-            "four ordered agents, recorded at"
-            " creation and independent of his"
-            "tory paging. Membership IDs are "
-            "opaque and confer no permissions"
-            "."
-        ),
-        max_length=5,
-        min_length=2,
-    )
-    project_id: str | None = Field(
-        None,
-        description=("Stored project membership, or null. Present when projects is advertised."),
-        pattern="^[A-Za-z0-9_-]{1,128}$",
-    )
-    agent_role_ids: list[AgentRoleId] | None = Field(
-        None,
-        description=(
-            "Current global role IDs assigned"
-            " to the session's agent. Present"
-            " when session-roles is advertise"
-            "d. Empty when the agent has no r"
-            "ole."
-        ),
-    )
-    session_role_ids: list[SessionRoleId] | None = Field(
-        None,
-        description=(
-            "Stored session role IDs in first"
-            " occurrence order. Present when "
-            "session-roles is advertised. Ind"
-            "ependent of the agent's current "
-            "roles."
-        ),
-    )
-    recipient_ids: list[RecipientId] | None = Field(
-        None, description=("Last accepted recipient selection for the next ordinary group message.")
-    )
-    mentions_enabled: bool | None = Field(
-        None,
-        description=(
-            "Present with group-chat-mentions"
-            "; true when this session has at "
-            "least two eligible agent partici"
-            "pants."
-        ),
-    )
-    pending_turns: list[PendingTurn] | None = Field(
-        None, description=("Queued selected turns in execution order, excluding the active turn.")
-    )
-    cancelled_turns: list[CancelledQueuedTurn] | None = Field(
-        None,
-        description=(
-            "Group turns cancelled before dis"
-            "patch, readable by message and p"
-            "articipant and never eligible to"
-            " run."
-        ),
-    )
-    unavailable_session_role_ids: list[UnavailableSessionRoleId] | None = Field(
-        None,
-        description=(
-            "Subset of session_role_ids that "
-            "no longer resolves to an active "
-            "role (missing or archived). Pres"
-            "ent when session-roles is advert"
-            "ised. These references are ignor"
-            "ed for turns but retained for re"
-            "storation."
-        ),
-    )
-    panel: Panel | None = Field(
-        None, description=("Stored session panel state. Present when session-panel is advertised.")
-    )
-    branch_boundary: str | None = Field(
-        None,
-        description=(
-            "Opaque current input boundary, p"
-            "resent with session-branching. I"
-            "t may change whenever the curren"
-            "t input point changes."
-        ),
-        max_length=256,
-        min_length=1,
-    )
-    lineage: SessionLineage | None = None
-    assignment: DelegatedAssignment | None = None
-    scenario: ScenarioProgress | None = Field(
-        None, description=("Current Ideas scenario progress. Present with scenario-runs-ideas.")
-    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    author: ReviewMember
+    round: int = Field(..., ge=1, le=10)
+    classification: Classification
+    text: str = Field(..., pattern="\\S")
+    replies: list[ReviewReply]
+    decision: ReviewDecision | None = None
 
 
 class Turn(BaseModel):
@@ -789,6 +695,166 @@ class AssistantMessage(BaseModel):
             "xt contains a recognized @user m"
             "ention."
         ),
+    )
+
+
+class ReviewProgress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    holder: ReviewMember
+    round: int = Field(..., ge=1, le=10)
+    max_rounds: int = Field(..., ge=1, le=10)
+    draft: str = Field(..., pattern="\\S")
+    threads: list[ReviewThread]
+    failures: list[str]
+
+
+class ScenarioProgress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    message_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    phase: Phase
+    completed_steps: int = Field(..., ge=0)
+    total_steps: int = Field(..., ge=1)
+    failure_count: int = Field(..., ge=0)
+    status: Status1
+    review: ReviewProgress | None = None
+    result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class Session(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., description="Opaque session identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_id: str | None = Field(
+        None,
+        description=(
+            "Persisted agent identifier. Present when the agents capability is advertised."
+        ),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    agent: Agent | None = Field(
+        None,
+        description=(
+            "Current configuration of the referenced agent, or null when no agent can be resolved."
+        ),
+    )
+    title: str = Field(..., description="User-facing session title.")
+    active_turn_id: str | None = Field(
+        None,
+        description=("Id of the currently active turn, if any."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    waiting_for_user: bool | None = Field(
+        None,
+        description=(
+            "True while a structured input re"
+            "quest awaits the intended user o"
+            "n the active turn. Present when "
+            "the user-input capability is adv"
+            "ertised."
+        ),
+    )
+    created_at: AwareDatetime = Field(..., description="Session creation time, RFC 3339 UTC.")
+    updated_at: AwareDatetime = Field(..., description="Last update time, RFC 3339 UTC.")
+    message_count: int = Field(..., description="Number of messages in the session history.", ge=0)
+    participants: list[Participant]
+    session_participants: list[SessionParticipant] = Field(
+        ...,
+        description=(
+            "The fixed memberships of this ch"
+            "at: exactly one user and one to "
+            "four ordered agents, recorded at"
+            " creation and independent of his"
+            "tory paging. Membership IDs are "
+            "opaque and confer no permissions"
+            "."
+        ),
+        max_length=5,
+        min_length=2,
+    )
+    project_id: str | None = Field(
+        None,
+        description=("Stored project membership, or null. Present when projects is advertised."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    agent_role_ids: list[AgentRoleId] | None = Field(
+        None,
+        description=(
+            "Current global role IDs assigned"
+            " to the session's agent. Present"
+            " when session-roles is advertise"
+            "d. Empty when the agent has no r"
+            "ole."
+        ),
+    )
+    session_role_ids: list[SessionRoleId] | None = Field(
+        None,
+        description=(
+            "Stored session role IDs in first"
+            " occurrence order. Present when "
+            "session-roles is advertised. Ind"
+            "ependent of the agent's current "
+            "roles."
+        ),
+    )
+    recipient_ids: list[RecipientId] | None = Field(
+        None, description=("Last accepted recipient selection for the next ordinary group message.")
+    )
+    mentions_enabled: bool | None = Field(
+        None,
+        description=(
+            "Present with group-chat-mentions"
+            "; true when this session has at "
+            "least two eligible agent partici"
+            "pants."
+        ),
+    )
+    pending_turns: list[PendingTurn] | None = Field(
+        None, description=("Queued selected turns in execution order, excluding the active turn.")
+    )
+    cancelled_turns: list[CancelledQueuedTurn] | None = Field(
+        None,
+        description=(
+            "Group turns cancelled before dis"
+            "patch, readable by message and p"
+            "articipant and never eligible to"
+            " run."
+        ),
+    )
+    unavailable_session_role_ids: list[UnavailableSessionRoleId] | None = Field(
+        None,
+        description=(
+            "Subset of session_role_ids that "
+            "no longer resolves to an active "
+            "role (missing or archived). Pres"
+            "ent when session-roles is advert"
+            "ised. These references are ignor"
+            "ed for turns but retained for re"
+            "storation."
+        ),
+    )
+    panel: Panel | None = Field(
+        None, description=("Stored session panel state. Present when session-panel is advertised.")
+    )
+    branch_boundary: str | None = Field(
+        None,
+        description=(
+            "Opaque current input boundary, p"
+            "resent with session-branching. I"
+            "t may change whenever the curren"
+            "t input point changes."
+        ),
+        max_length=256,
+        min_length=1,
+    )
+    lineage: SessionLineage | None = None
+    assignment: DelegatedAssignment | None = None
+    scenario: ScenarioProgress | None = Field(
+        None, description=("Current Ideas or Review scenario progress, when present.")
     )
 
 

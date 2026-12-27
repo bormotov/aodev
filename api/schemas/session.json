@@ -208,7 +208,7 @@
     },
     "scenario": {
       "$ref": "https://aodev.dev/schemas/scenario_progress.json",
-      "description": "Current Ideas scenario progress. Present with scenario-runs-ideas."
+      "description": "Current Ideas or Review scenario progress, when present."
     }
   },
   "additionalProperties": false,

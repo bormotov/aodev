@@ -64,6 +64,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "project-kanban-board",
         "project-board-runs",
         "scenario-runs-ideas",
+        "scenario-runs-review",
         "session-panel",
         "session-backend-errors",
         "openspec",

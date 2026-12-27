@@ -18,6 +18,7 @@ class ProjectBoardTaskType(Enum):
     feature = "feature"
     improvement = "improvement"
     ideas = "ideas"
+    review = "review"
 
 
 class AgentParticipantCreate(BaseModel):
@@ -179,6 +180,12 @@ class ProjectBoardCardRunCreate1(BaseModel):
         None, max_length=4, min_length=2
     )
     max_proposals: int | None = Field(None, ge=1, le=10)
+    holder_index: int | None = Field(
+        None, description=("Review only. Zero-based position in the confirmed roster."), ge=0, le=3
+    )
+    max_rounds: int | None = Field(
+        None, description=("Review only. Defaults to 3 when omitted."), ge=1, le=10
+    )
     input_result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
@@ -192,6 +199,12 @@ class ProjectBoardCardRunCreate2(BaseModel):
     session_role_ids: list[SessionRoleId] | None = None
     agent_participants: list[AgentParticipantCreate] = Field(..., max_length=4, min_length=2)
     max_proposals: int | None = Field(None, ge=1, le=10)
+    holder_index: int | None = Field(
+        None, description=("Review only. Zero-based position in the confirmed roster."), ge=0, le=3
+    )
+    max_rounds: int | None = Field(
+        None, description=("Review only. Defaults to 3 when omitted."), ge=1, le=10
+    )
     input_result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 

@@ -83,6 +83,18 @@ REPEAT_COPIES = 8
 REPEAT_CHUNK = 64
 REPEAT_TAIL = "\ncontinuing after the loop."
 
+# Review scenario scripts from docs/testing.md. Each script is selected by the
+# draft and phase, never by hidden state, so HTTP conformance can run any case
+# in isolation. Revision is held long enough for a test client to close a
+# blocker or cancel the run while the holder is thinking.
+REVIEW_IDEAS_REFERENCE = "Conformance Ideas reference."
+REVIEW_WITH_IDEAS_REFERENCE = "Conformance Review with Ideas reference."
+REVIEW_PUBLICATION = "Conformance Review publication."
+REVIEW_REVISED = "Conformance Review revised."
+REVIEW_STOPPED = "Conformance Review stopped."
+REVIEW_WITH_PUBLISHED_REFERENCE = "Conformance Review with published reference."
+REVIEW_REVISION_HOLD_SECONDS = 10.0
+
 # Deterministic structured input fixture: one single-choice and one
 # multiple-choice question with stable text and labels. The harness allocates
 # the opaque question and option identifiers itself.
@@ -147,6 +159,94 @@ def _done() -> Done:
     return Done(model=_STUB_MODEL, finish_reason="stop", usage=_STUB_USAGE)
 
 
+def _require_review_reference(data: dict, expected: str) -> None:
+    reference = data.get("reference")
+    if not isinstance(reference, dict):
+        raise BackendError(
+            kind=BackendErrorKind.SERVER_ERROR,
+            detail="conformance Review script requires its attached reference",
+        )
+    if expected == "ideas":
+        if reference.get("kind") == "review" or not reference.get("options"):
+            raise BackendError(
+                kind=BackendErrorKind.SERVER_ERROR,
+                detail="conformance Review script requires the Ideas reference",
+            )
+    else:
+        review = reference.get("review")
+        if (
+            reference.get("kind") != "review"
+            or not isinstance(review, dict)
+            or review.get("draft") != REVIEW_REVISED
+        ):
+            raise BackendError(
+                kind=BackendErrorKind.SERVER_ERROR,
+                detail="conformance Review script requires the published Review reference",
+            )
+
+
+async def _review_response(instruction: str, data: dict) -> str | None:
+    """Return the scripted Review phase response for a documented draft."""
+    draft = data.get("draft")
+    if ", a reviewer." in instruction:
+        if draft == REVIEW_WITH_IDEAS_REFERENCE:
+            _require_review_reference(data, "ideas")
+            return "[]"
+        if draft == REVIEW_WITH_PUBLISHED_REFERENCE:
+            _require_review_reference(data, "review")
+            return "[]"
+        if draft == REVIEW_PUBLICATION:
+            return json.dumps(
+                [
+                    {"classification": "blocking", "text": "First blocker"},
+                    {"classification": "blocking", "text": "Second blocker"},
+                ]
+            )
+        if draft == REVIEW_STOPPED:
+            return json.dumps(
+                [
+                    {"classification": "blocking", "text": "Stopped first blocker"},
+                    {"classification": "blocking", "text": "Stopped second blocker"},
+                ]
+            )
+        return "[]"
+    if ", the draft holder." in instruction:
+        assigned = [*data.get("new_comments", []), *data.get("carried_blockers", [])]
+        if draft in {REVIEW_PUBLICATION, REVIEW_STOPPED}:
+            await asyncio.sleep(REVIEW_REVISION_HOLD_SECONDS)
+            revised = (
+                REVIEW_REVISED
+                if draft == REVIEW_PUBLICATION
+                else "Conformance Review stopped revision."
+            )
+        else:
+            revised = (
+                draft
+                if isinstance(draft, str) and draft.strip()
+                else "Conformance Review revised draft."
+            )
+        return json.dumps(
+            {
+                "draft": revised,
+                "replies": [
+                    {
+                        "comment_id": thread["id"],
+                        "text": "Addressed in the revision.",
+                    }
+                    for thread in assigned
+                ],
+            }
+        )
+    if ", the author of the listed blockers." in instruction:
+        return json.dumps(
+            [
+                {"comment_id": thread["id"], "decision": "keep"}
+                for thread in data.get("blockers", [])
+            ]
+        )
+    return None
+
+
 class ConformanceBackend:
     """Deterministic backend for conformance testing."""
 
@@ -177,6 +277,14 @@ class ConformanceBackend:
         text = last.text
         if len(request.messages) == 2 and request.conversation_id is None:
             instruction = request.messages[0].text
+            data = json.loads(text)
+            if (
+                instruction.startswith("You are ")
+                and (review_answer := await _review_response(instruction, data)) is not None
+            ):
+                yield TextDelta(review_answer)
+                yield _done()
+                return
             if instruction.startswith(
                 (
                     "Return a JSON array with one to ",
@@ -184,7 +292,6 @@ class ConformanceBackend:
                     "Return a JSON array with one object per option ",
                 )
             ):
-                data = json.loads(text)
                 if data.get("brief") == SLOW_MESSAGE:
                     await asyncio.Event().wait()
                 if "proposals" in data:

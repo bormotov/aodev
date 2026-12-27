@@ -103,11 +103,14 @@ from aodev_core.kanban import (
     BoardCreationConflict,
     BoardMoveConflict,
     BoardResultNotFound,
+    BoardReviewCommentConflict,
+    BoardReviewCommentNotFound,
     BoardRunConflict,
     BoardRunLaunch,
     BoardTaskType,
     BoardTaskTypeConflict,
     BoardUnavailable,
+    ProjectBoardReviewStore,
     ProjectBoardStore,
 )
 from aodev_core.memory import (
@@ -226,6 +229,7 @@ from aodev_server.api.models.project_board_card_run_create import (
 from aodev_server.api.models.project_board_column_patch import ProjectBoardColumnPatch
 from aodev_server.api.models.project_create import ProjectCreate
 from aodev_server.api.models.project_patch import ProjectPatch
+from aodev_server.api.models.review_thread import ReviewThread as ReviewThreadDto
 from aodev_server.api.models.session_branch_input import SessionBranchInput
 from aodev_server.api.models.skill_create import SkillCreate
 from aodev_server.api.models.skill_install_confirm import SkillInstallConfirm
@@ -1131,7 +1135,7 @@ def create_app(
         if board_runs_supported:
             capabilities.append("project-board-runs")
         if scenario_runs_supported:
-            capabilities.append("scenario-runs-ideas")
+            capabilities.extend(("scenario-runs-ideas", "scenario-runs-review"))
         if openspec_store is not None:
             capabilities.append("openspec")
         if session_panel_supported:
@@ -3613,6 +3617,16 @@ def create_app(
         BoardMoveConflict: (409, "project_board_move_conflict", "Card action is unavailable"),
         BoardRunConflict: (409, "project_board_run_conflict", "Card launch conflict"),
         BoardResultNotFound: (404, "project_board_result_not_found", "Result unavailable"),
+        BoardReviewCommentNotFound: (
+            404,
+            "project_board_review_comment_not_found",
+            "Review comment not found",
+        ),
+        BoardReviewCommentConflict: (
+            409,
+            "project_board_review_comment_conflict",
+            "Review comment decision conflict",
+        ),
         BoardTaskTypeConflict: (409, "project_board_task_type_conflict", "Card type changed"),
         AgentNotFound: (404, "agent_not_found", "Agent not found"),
         AgentArchived: (409, "agent_archived", "Agent is archived"),
@@ -3679,6 +3693,10 @@ def create_app(
         task_type = (
             BoardTaskType(payload.task_type.value) if payload.task_type else BoardTaskType.TASK
         )
+        if task_type is BoardTaskType.REVIEW and not scenario_runs_supported:
+            return _agent_validation_problem(
+                request, "review task type requires scenario-runs-review", ["task_type"]
+            )
         if task_type is BoardTaskType.IDEAS and not scenario_runs_supported:
             return _agent_validation_problem(
                 request, "ideas task type requires scenario-runs-ideas", ["task_type"]
@@ -3714,6 +3732,10 @@ def create_app(
         payload = await _parse_board_body(request, ProjectBoardCardPatch)
         if isinstance(payload, JSONResponse):
             return payload
+        if payload.task_type.value == BoardTaskType.REVIEW.value and not scenario_runs_supported:
+            return _agent_validation_problem(
+                request, "review task type requires scenario-runs-review", ["task_type"]
+            )
         if payload.task_type.value == BoardTaskType.IDEAS.value and not scenario_runs_supported:
             return _agent_validation_problem(
                 request, "ideas task type requires scenario-runs-ideas", ["task_type"]
@@ -3763,6 +3785,20 @@ def create_app(
         if isinstance(payload, JSONResponse):
             return payload
         body = payload.root
+        review_settings = sorted(body.model_fields_set & {"holder_index", "max_rounds"})
+        is_review = body.task_type.value == BoardTaskType.REVIEW.value
+        if (is_review or review_settings) and not scenario_runs_supported:
+            return _agent_validation_problem(
+                request,
+                "Review launch requires scenario-runs-review",
+                review_settings or ["task_type"],
+            )
+        if review_settings and not is_review:
+            return _agent_validation_problem(
+                request,
+                "holder and round limit are only valid for Review launches",
+                review_settings,
+            )
         if (
             body.task_type.value == BoardTaskType.IDEAS.value
             or body.max_proposals is not None
@@ -3773,6 +3809,27 @@ def create_app(
                 "scenario launch fields require scenario-runs-ideas",
                 ["task_type", "input_result_id"],
             )
+        if is_review:
+            if isinstance(body, ProjectBoardCardRunCreate1):
+                return _agent_validation_problem(
+                    request,
+                    "Review requires two to four agent participants",
+                    ["agent_participants"],
+                )
+            if "holder_index" not in body.model_fields_set or body.holder_index is None:
+                return _agent_validation_problem(
+                    request, "Review requires holder_index", ["holder_index"]
+                )
+            if "max_rounds" in body.model_fields_set and body.max_rounds is None:
+                return _agent_validation_problem(
+                    request, "max_rounds must be an integer from one to ten", ["max_rounds"]
+                )
+            if "max_proposals" in body.model_fields_set:
+                return _agent_validation_problem(
+                    request,
+                    "proposal limit is only valid for Ideas launches",
+                    ["max_proposals"],
+                )
         if isinstance(body, ProjectBoardCardRunCreate1):
             role_ids = tuple(item.root for item in (body.session_role_ids or ()))
             if role_ids and (role_api is None or not role_api.ready):
@@ -3821,6 +3878,8 @@ def create_app(
                 members,
                 body.max_proposals,
                 body.input_result_id,
+                holder_index=body.holder_index,
+                max_rounds=body.max_rounds,
             )
             admission = await boards.create_board_run(
                 ws, project, request.path_params["card_id"], launch
@@ -3844,6 +3903,23 @@ def create_app(
             status=201,
             headers={"Location": f"/v1/sessions/{admission.session_id}"},
         )
+
+    async def close_board_review_comment(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        assert isinstance(boards, ProjectBoardReviewStore)
+        actor = _viewer_author()
+        thread = await boards.close_board_review_comment(
+            ws,
+            project,
+            request.path_params["card_id"],
+            request.path_params["launch_id"],
+            request.path_params["comment_id"],
+            actor,
+            "User",
+        )
+        dto = ReviewThreadDto.model_validate(thread.to_dict())
+        return _json_response(request, dto.model_dump(mode="json", exclude_none=True))
 
     async def list_board_results(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
@@ -5940,6 +6016,11 @@ def create_app(
                             board + "/results/{result_id}",
                             _board_route(get_board_result),
                             methods=["GET"],
+                        ),
+                        Route(
+                            card + "/runs/{launch_id}/comments/{comment_id}/close",
+                            _board_route(close_board_review_comment),
+                            methods=["POST"],
                         ),
                     ]
                 )

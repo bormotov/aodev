@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/review_thread.json",
+  "title": "ReviewThread",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "author": {
+      "$ref": "https://aodev.dev/schemas/review_member.json"
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "classification": {
+      "type": "string",
+      "enum": [
+        "blocking",
+        "suggestion"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "replies": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/review_reply.json"
+      }
+    },
+    "decision": {
+      "$ref": "https://aodev.dev/schemas/review_decision.json"
+    }
+  },
+  "required": [
+    "id",
+    "author",
+    "round",
+    "classification",
+    "text",
+    "replies"
+  ],
+  "additionalProperties": false
+}

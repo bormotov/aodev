@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from aodev_core.domain import Author, Session, SessionAgentMemberConfig, Turn
+from aodev_core.review import ReviewThread
 from aodev_core.scenario_runs import ScenarioPhase, ScenarioProgress, ScenarioStatus
 
 
@@ -34,6 +35,7 @@ class BoardTaskType(StrEnum):
     FEATURE = "feature"
     IMPROVEMENT = "improvement"
     IDEAS = "ideas"
+    REVIEW = "review"
 
 
 _WORKFLOW = {
@@ -68,6 +70,14 @@ class BoardRunConflict(RuntimeError):
 
 class BoardResultNotFound(LookupError):
     """A completed result is unavailable in the selected project."""
+
+
+class BoardReviewCommentNotFound(LookupError):
+    """A Review comment is unavailable in the selected run."""
+
+
+class BoardReviewCommentConflict(RuntimeError):
+    """The requested human decision is incompatible with the committed state."""
 
 
 class BoardTaskTypeConflict(RuntimeError):
@@ -116,6 +126,8 @@ class BoardRunLaunch:
     participants: tuple[SessionAgentMemberConfig, ...]
     max_proposals: int | None = None
     input_result_id: str | None = None
+    holder_index: int | None = None
+    max_rounds: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.launch_id, str) or not self.launch_id.strip():
@@ -132,6 +144,8 @@ class BoardRunLaunch:
             raise ValueError("launch participants must be session agent member configs")
         if self.task_type is BoardTaskType.IDEAS and not 2 <= len(self.participants) <= 4:
             raise ValueError("Ideas launch must contain between two and four agent memberships")
+        if self.task_type is BoardTaskType.REVIEW and not 2 <= len(self.participants) <= 4:
+            raise ValueError("Review launch must contain between two and four agent memberships")
         if not 1 <= len(self.participants) <= 4:
             raise ValueError("launch must contain between one and four agent memberships")
         names = tuple(member.display_name.casefold() for member in self.participants)
@@ -148,6 +162,17 @@ class BoardRunLaunch:
                 raise ValueError("Ideas proposal limit must be an integer from one to ten")
         elif self.max_proposals is not None:
             raise ValueError("proposal limit is only valid for Ideas launches")
+        if self.task_type is BoardTaskType.REVIEW:
+            if type(self.holder_index) is not int or not 0 <= self.holder_index < len(
+                self.participants
+            ):
+                raise ValueError("Review requires the holder index in the confirmed roster")
+            if self.max_rounds is None:
+                object.__setattr__(self, "max_rounds", 3)
+            elif type(self.max_rounds) is not int or not 1 <= self.max_rounds <= 10:
+                raise ValueError("Review round limit must be an integer from one to ten")
+        elif self.holder_index is not None or self.max_rounds is not None:
+            raise ValueError("holder and round limit are only valid for Review launches")
         if self.input_result_id is not None and (
             not isinstance(self.input_result_id, str) or not self.input_result_id.strip()
         ):
@@ -193,6 +218,14 @@ class BoardRunAdmission:
     replayed: bool
     input_result_id: str | None = None
     input_result_document: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BoardReviewTurn:
+    turn: Turn
+    progress: ScenarioProgress
+    assigned: tuple[ReviewThread, ...]
+    input_result_document: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,3 +330,32 @@ class ProjectBoardStore(Protocol):
     async def finish_board_card(
         self, workspace_id: str, project_id: str, card_id: str
     ) -> BoardCard: ...
+
+
+@runtime_checkable
+class ProjectBoardReviewStore(ProjectBoardStore, Protocol):
+    async def get_board_review_turn(self, session_id: str) -> BoardReviewTurn | None: ...
+
+    async def settle_board_review_turn(
+        self,
+        session_id: str,
+        turn_id: str,
+        round_number: int,
+        phase: ScenarioPhase,
+        response: object,
+    ) -> ScenarioProgress | None: ...
+
+    async def close_board_review_comment(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        launch_id: str,
+        comment_id: str,
+        actor: Author,
+        actor_name: str,
+    ) -> ReviewThread: ...
+
+    async def publish_board_review_result(
+        self, session_id: str, round_number: int, result_id: str, created_at: str
+    ) -> bool: ...

@@ -49,5 +49,72 @@
     ],
     "failures": ["One proposal response was unavailable", "Scoring was unavailable"],
     "unscored_option_ids": ["option-unscored"]
+  },
+  "review": {
+    "id": "review-result-1",
+    "card_id": "review-card-1",
+    "launch_id": "review-launch-1",
+    "created_at": "2026-01-01T00:00:00Z",
+    "kind": "review",
+    "options": [],
+    "failures": [],
+    "unscored_option_ids": [],
+    "review": {
+      "holder": {
+        "membership_id": "holder-1",
+        "agent_id": "agent-1",
+        "name": "Holder"
+      },
+      "rounds": 1,
+      "draft": "Revised rollout plan.",
+      "threads": [
+        {
+          "id": "comment-1",
+          "author": {
+            "membership_id": "reviewer-1",
+            "agent_id": "agent-1",
+            "name": "Reviewer"
+          },
+          "round": 1,
+          "classification": "blocking",
+          "text": "Specify rollback criteria.",
+          "replies": [
+            {
+              "round": 1,
+              "text": "The issue is documented."
+            }
+          ]
+        },
+        {
+          "id": "comment-2",
+          "author": {
+            "membership_id": "reviewer-1",
+            "agent_id": "agent-1",
+            "name": "Reviewer"
+          },
+          "round": 1,
+          "classification": "blocking",
+          "text": "Confirm the maintenance window.",
+          "replies": [
+            {
+              "round": 1,
+              "text": "The issue is documented."
+            }
+          ],
+          "decision": {
+            "outcome": "accepted_risk",
+            "actor_id": "user-1",
+            "actor_name": "Operator",
+            "round": 1
+          }
+        }
+      ],
+      "open_disagreement_ids": [
+        "comment-1"
+      ],
+      "accepted_risk_ids": [
+        "comment-2"
+      ]
+    }
   }
 }

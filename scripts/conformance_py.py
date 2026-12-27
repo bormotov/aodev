@@ -1168,6 +1168,9 @@ def _run_config_seed_suite(base_url: str, port: str, env: dict[str, str]) -> int
 
 
 def _run_suite(base_url: str, port: str, env: dict[str, str]) -> int:
+    # The bundled fixture always exposes the deterministic conformance backend
+    # as ``conformance``; enable the scripted Review cases against it by default.
+    env.setdefault("CONFORMANCE_REVIEW_BACKEND_ID", "conformance")
     if env.get("CONFORMANCE_TOKEN"):
         command = ["python", __file__, "--serve-authenticated", port]
     else:

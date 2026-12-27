@@ -51,7 +51,8 @@ import type { ConnectionInfo } from "../connection/Connection";
 import { SessionPanel } from "../panel/SessionPanel";
 import { availablePanelTabs, panelTabAvailable } from "../panel/tabs";
 import { useSessionPanelEvents } from "../panel/useSessionPanelEvents";
-import { IdeasResult } from "../projects/IdeasResult";
+import { ReviewProgress } from "../projects/ReviewProgress";
+import { ScenarioResult } from "../projects/ScenarioResult";
 import { projectWorkspaceId, useProject } from "../projects/useProjects";
 import {
   formatLastActivity,
@@ -1250,10 +1251,14 @@ export function Chat({
   const ideasSupported = connection.capabilities.includes(
     "scenario-runs-ideas",
   );
+  const reviewSupported = connection.capabilities.includes(
+    "scenario-runs-review",
+  );
+  const scenarioSupported = ideasSupported || reviewSupported;
   const session = useQuery({
     queryKey: ["session", sessionId],
     refetchInterval: (query) => {
-      if (ideasSupported && query.state.data?.scenario?.status === "running")
+      if (scenarioSupported && query.state.data?.scenario?.status === "running")
         return 500;
       const participants = query.state.data?.session_participants ?? [];
       const isGroup =
@@ -1269,8 +1274,8 @@ export function Chat({
       return r.data;
     },
   });
-  const scenario = ideasSupported ? session.data?.scenario : undefined;
-  const ideasRunning = scenario?.status === "running";
+  const scenario = scenarioSupported ? session.data?.scenario : undefined;
+  const scenarioRunning = scenario?.status === "running";
   const assignment = session.data?.assignment;
   const agentMemberships = (session.data?.session_participants ?? []).filter(
     (participant) => participant.kind === "agent",
@@ -1301,7 +1306,7 @@ export function Chat({
       )
     : [];
   const composerEnabled =
-    !ideasRunning && (!turnId || groupSession) && (!sending || groupSession);
+    !scenarioRunning && (!turnId || groupSession) && (!sending || groupSession);
   const membershipIdsKey = JSON.stringify(
     agentMemberships.map((participant) => participant.id),
   );
@@ -1315,7 +1320,7 @@ export function Chat({
   const activeTurn = useQuery({
     queryKey: ["turn", sessionId, session.data?.active_turn_id],
     enabled:
-      !ideasRunning && groupSession && Boolean(session.data?.active_turn_id),
+      !scenarioRunning && groupSession && Boolean(session.data?.active_turn_id),
     queryFn: async () => {
       const turnId = session.data?.active_turn_id;
       if (!turnId) return undefined;
@@ -1489,9 +1494,9 @@ export function Chat({
     else if (session.data) onMissing?.("");
   }, [session.error, session.data, sessionId, onMissing]);
   useEffect(() => {
-    if (!ideasRunning && session.data?.active_turn_id && !turnId)
+    if (!scenarioRunning && session.data?.active_turn_id && !turnId)
       setTurnId(session.data.active_turn_id);
-  }, [session.data?.active_turn_id, turnId, ideasRunning]);
+  }, [session.data?.active_turn_id, turnId, scenarioRunning]);
   useEffect(() => {
     if (
       !groupSession ||
@@ -1722,7 +1727,7 @@ export function Chat({
     }
   }
   async function submitBranch(input: BranchDraft) {
-    if (ideasRunning) return;
+    if (scenarioRunning) return;
     if (sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
@@ -1779,7 +1784,7 @@ export function Chat({
     const text = textOverride ?? input;
     if (
       !text.trim() ||
-      ideasRunning ||
+      scenarioRunning ||
       turnId ||
       sendingRef.current ||
       (groupSession && selectedRecipients.length === 0)
@@ -1881,7 +1886,7 @@ export function Chat({
     }
   }
   async function stopAll() {
-    const messageId = ideasRunning
+    const messageId = scenarioRunning
       ? scenario?.message_id
       : (activeTurn.data?.user_message_id ?? pending?.id);
     if (!messageId) return;
@@ -2734,7 +2739,7 @@ export function Chat({
                         className="composer-action composer-action-icon"
                         onClick={() => void send()}
                         disabled={
-                          ideasRunning ||
+                          scenarioRunning ||
                           !input.trim() ||
                           sending ||
                           (groupSession && !selectedRecipients.length)
@@ -2942,38 +2947,53 @@ export function Chat({
         {scenario && (
           <section
             className="board-form ideas-progress"
-            aria-label={ui.ideasResult}
+            aria-label={scenario.review ? ui.reviewResult : ui.ideasResult}
           >
-            {scenario.status === "running" && (
+            {scenario.review ? (
+              <ReviewProgress
+                api={api}
+                connection={connection}
+                projectId={session.data?.project_id}
+                sessionId={sessionId}
+                scenario={scenario}
+                reviewSupported={reviewSupported}
+                onStop={() => void stopAll()}
+              />
+            ) : (
               <>
-                <output>
-                  {ui.ideasRunning(
-                    ui.boardTaskType(scenario.phase),
-                    scenario.completed_steps,
-                    scenario.total_steps,
-                    scenario.failure_count,
-                  )}
-                </output>
-                <Button onClick={() => void stopAll()}>{ui.stop}</Button>
+                {scenario.status === "running" && (
+                  <>
+                    <output>
+                      {ui.ideasRunning(
+                        ui.boardTaskType(scenario.phase),
+                        scenario.completed_steps,
+                        scenario.total_steps,
+                        scenario.failure_count,
+                      )}
+                    </output>
+                    <Button onClick={() => void stopAll()}>{ui.stop}</Button>
+                  </>
+                )}
+                {scenario.status === "failed" && (
+                  <output>
+                    {scenario.phase === "proposal" &&
+                    scenario.completed_steps === scenario.total_steps
+                      ? ui.ideasNoProposals
+                      : ui.ideasFailed}
+                  </output>
+                )}
+                {scenario.status === "cancelled" && (
+                  <output>{ui.ideasCancelled}</output>
+                )}
               </>
             )}
-            {scenario.status === "failed" && (
-              <output>
-                {scenario.phase === "proposal" &&
-                scenario.completed_steps === scenario.total_steps
-                  ? ui.ideasNoProposals
-                  : ui.ideasFailed}
-              </output>
-            )}
-            {scenario.status === "cancelled" && (
-              <output>{ui.ideasCancelled}</output>
-            )}
             {scenario.status === "completed" && scenario.result_id && (
-              <IdeasResult
+              <ScenarioResult
                 api={api}
                 workspaceId={projectWorkspaceId(connection)}
                 projectId={session.data?.project_id}
                 resultId={scenario.result_id}
+                kindHint={scenario.review ? "review" : "ideas"}
               />
             )}
           </section>

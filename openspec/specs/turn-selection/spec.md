@@ -24,7 +24,7 @@ Each ordinary user message SHALL address a nonempty set of agent membership IDs.
 - **THEN** only B answers and B becomes the default
 
 ### Requirement: Serial answers
-A group chat with multiple agent participants SHALL remain busy while processing one message, admitting each selected participant once in creation order unless stopped or interrupted. An individual turn failure or Stop current SHALL allow the next participant to start. Ideas SHALL run serial turns by phase with distinct IDs per participation. Busy and deferred delivery rules SHALL span phase transitions. Agent output MUST NOT schedule answers.
+For ordinary messages a group chat with multiple agent participants SHALL remain busy while processing one message, admitting each selected participant once in creation order unless stopped or interrupted. An individual turn failure or Stop current SHALL allow the next participant to start. Ideas and Review SHALL run serial turns by phase with distinct IDs per participation. Busy and deferred delivery rules SHALL span phase and round transitions. Agent output MUST NOT schedule answers.
 
 #### Scenario: Skip and continue
 - **WHEN** D, C and A are selected from A through D, A fails and the user cancels C
@@ -41,6 +41,11 @@ A group chat with multiple agent participants SHALL remain busy while processing
 #### Scenario: Ordinary follow-up
 - **WHEN** the user sends a new message after the scenario ends
 - **THEN** ordinary selection applies once per selected membership without another scoring phase
+
+#### Scenario: Repeated Review participation
+- **WHEN** a reviewer comments, checks the holder's revision and comments again in a second round
+- **THEN** all three turns have distinct IDs and the same initiating input
+- **AND** ordinary messages receive 409 answers_pending between rounds while user blocker decisions and Stop remain available
 
 ### Requirement: Wait and stop
 An approval or structured input wait SHALL hold the current place until resolved or terminated. Stop all SHALL close its pending approvals, cancel the current execution, retain its partial visible answer marked cancelled and mark all waiting turns for that message cancelled without starting them.

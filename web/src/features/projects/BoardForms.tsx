@@ -7,11 +7,13 @@ export function CreateCardForm({
   pending,
   taskTypes = false,
   ideasEnabled = false,
+  reviewEnabled = false,
   cancel,
   save,
 }: {
   pending: boolean;
   ideasEnabled?: boolean;
+  reviewEnabled?: boolean;
   taskTypes?: boolean;
   cancel: () => void;
   save: (body: components["schemas"]["ProjectBoardCardCreate"]) => void;
@@ -93,6 +95,7 @@ export function CreateCardForm({
               "feature",
               "improvement",
               ...(ideasEnabled ? ["ideas"] : []),
+              ...(reviewEnabled ? ["review"] : []),
             ].map((type) => (
               <option key={type} value={type}>
                 {ui.boardTaskType(type)}
