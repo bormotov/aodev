@@ -358,6 +358,28 @@ class ProjectBoardStore(Protocol):
         self, workspace_id: str, project_id: str, card_id: str, task_type: BoardTaskType
     ) -> BoardCard: ...
 
+    async def create_board_card(
+        self,
+        workspace_id: str,
+        project_id: str,
+        *,
+        creation_id: str,
+        title: str,
+        description: str | None = None,
+        task_type: BoardTaskType = BoardTaskType.TASK,
+    ) -> BoardCard: ...
+
+    async def take_board_card(
+        self, workspace_id: str, project_id: str, card_id: str, taker: BoardTaker
+    ) -> BoardCard: ...
+
+    async def finish_board_card(
+        self, workspace_id: str, project_id: str, card_id: str
+    ) -> BoardCard: ...
+
+
+@runtime_checkable
+class ProjectBoardRunStore(ProjectBoardStore, Protocol):
     async def list_board_card_runs(
         self, workspace_id: str, project_id: str, card_id: str
     ) -> tuple[BoardRunHistoryRef, ...]: ...
@@ -391,28 +413,9 @@ class ProjectBoardStore(Protocol):
 
     async def terminate_board_run(self, session_id: str, status: ScenarioStatus) -> bool: ...
 
-    async def create_board_card(
-        self,
-        workspace_id: str,
-        project_id: str,
-        *,
-        creation_id: str,
-        title: str,
-        description: str | None = None,
-        task_type: BoardTaskType = BoardTaskType.TASK,
-    ) -> BoardCard: ...
-
-    async def take_board_card(
-        self, workspace_id: str, project_id: str, card_id: str, taker: BoardTaker
-    ) -> BoardCard: ...
-
-    async def finish_board_card(
-        self, workspace_id: str, project_id: str, card_id: str
-    ) -> BoardCard: ...
-
 
 @runtime_checkable
-class ProjectBoardReviewStore(ProjectBoardStore, Protocol):
+class ProjectBoardReviewStore(ProjectBoardRunStore, Protocol):
     async def get_board_review_turn(self, session_id: str) -> BoardReviewTurn | None: ...
 
     async def settle_board_review_turn(
@@ -441,7 +444,7 @@ class ProjectBoardReviewStore(ProjectBoardStore, Protocol):
 
 
 @runtime_checkable
-class ProjectBoardDebateStore(ProjectBoardStore, Protocol):
+class ProjectBoardDebateStore(ProjectBoardRunStore, Protocol):
     async def get_board_debate_turn(self, session_id: str) -> BoardDebateTurn | None: ...
 
     async def settle_board_debate_turn(

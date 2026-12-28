@@ -167,10 +167,16 @@ class NativeToolExecutor:
     # -- loop side -----------------------------------------------------
 
     async def execute(
-        self, call: ToolCall, resolved: tuple[Tool, Author] | Exception
+        self,
+        call: ToolCall,
+        resolved: tuple[Tool, Author] | Exception,
+        *,
+        reviewed_result: ToolResult | None = None,
     ) -> ToolResult:
         """Run the resolved tool (or return a lookup diagnostic) and release its caller."""
-        if isinstance(resolved, Exception):
+        if reviewed_result is not None:
+            result = reviewed_result
+        elif isinstance(resolved, Exception):
             result = tool_failure_result(call, resolved, native_executor_author())
         else:
             tool, author = resolved

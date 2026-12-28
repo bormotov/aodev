@@ -8,7 +8,15 @@ import hashlib
 import json
 import os
 import sqlite3
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, replace
@@ -31,6 +39,17 @@ from aodev_core.authors import (
     builtin_tool_author,
     local_human_author,
     unknown_author,
+)
+from aodev_core.board_edits import (
+    BoardEditChange,
+    BoardEditField,
+    BoardEditOutcome,
+    BoardEditPreview,
+    BoardEditReceipt,
+    BoardEditResolution,
+    BoardEditReview,
+    StaleBoardEdit,
+    validate_board_edit_decision,
 )
 from aodev_core.catalog_order import name_id_page
 from aodev_core.change_plans import (
@@ -252,12 +271,20 @@ SCENARIO_RUNS_SCHEMA_VERSION = 45
 MCP_CALL_TIMEOUT_SCHEMA_VERSION = 46
 REVIEW_SCHEMA_VERSION = 47
 DEBATE_SCHEMA_VERSION = 48
-SCHEMA_VERSION = DEBATE_SCHEMA_VERSION
+BOARD_EDIT_SCHEMA_VERSION = 49
+SCHEMA_VERSION = BOARD_EDIT_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT *
     FROM project_board_cards
     WHERE project_id = ?
+"""
+_BOARD_APPROVAL_SELECT = """
+    SELECT request.*, edit.workspace_id, edit.project_id, edit.card_id, edit.revision,
+           edit.intended_user_kind, edit.intended_user_id, edit.preview_json,
+           edit.edit_outcome, edit.receipt_json
+    FROM tool_approval_requests AS request
+    LEFT JOIN project_board_edit_requests AS edit ON edit.request_id = request.id
 """
 _COMMAND_PROVENANCE = """
     (SELECT json_object('invocation_id', invocation.id, 'name', invocation.name,
@@ -1806,6 +1833,32 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             FOREIGN KEY (project_id, card_id, launch_id)
                 REFERENCES project_board_debate(project_id, card_id, launch_id) ON DELETE CASCADE
         );
+        """,
+    ),
+    (
+        BOARD_EDIT_SCHEMA_VERSION,
+        """
+        ALTER TABLE project_board_cards ADD COLUMN revision INTEGER NOT NULL DEFAULT 1
+            CHECK (revision >= 1);
+        ALTER TABLE project_board_cards ADD COLUMN creation_title TEXT NOT NULL DEFAULT '';
+        ALTER TABLE project_board_cards ADD COLUMN creation_description TEXT;
+        UPDATE project_board_cards SET creation_title = title, creation_description = description;
+
+        CREATE TABLE project_board_edit_requests (
+            request_id TEXT PRIMARY KEY REFERENCES tool_approval_requests(id) ON DELETE CASCADE,
+            workspace_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision >= 1),
+            intended_user_kind TEXT NOT NULL,
+            intended_user_id TEXT NOT NULL,
+            preview_json TEXT NOT NULL CHECK (json_valid(preview_json)),
+            edit_outcome TEXT CHECK (edit_outcome IN ('applied', 'denied', 'stale')),
+            receipt_json TEXT CHECK (receipt_json IS NULL OR json_valid(receipt_json))
+        );
+        CREATE INDEX project_board_edit_requests_card_revision
+            ON project_board_edit_requests(project_id, card_id, revision)
+            WHERE edit_outcome IS NULL;
         """,
     ),
 )
@@ -4268,6 +4321,8 @@ class SqliteSessionStore:
                 (project_id,),
             )
             if cursor.rowcount:
+                if SCHEMA_VERSION >= BOARD_EDIT_SCHEMA_VERSION:
+                    await self._close_board_edit_requests(conn, project_id)
                 await self._record_board_event(conn, project_id)
             return
         cursor = await conn.execute(
@@ -4435,10 +4490,13 @@ class SqliteSessionStore:
             await self._require_enabled_board(conn, workspace_id, project_id)
             card = await self._require_board_card(conn, project_id, card_id)
             updated = replace(card, task_type=BoardTaskType(task_type))
+            if updated == card:
+                return card
             await conn.execute(
                 "UPDATE project_board_cards SET task_type = ? WHERE project_id = ? AND id = ?",
                 (updated.task_type.value, project_id, card_id),
             )
+            await self._advance_board_card_revision(conn, project_id, card_id)
             await self._record_board_event(conn, project_id)
             return updated
 
@@ -5923,8 +5981,12 @@ class SqliteSessionStore:
                     else BoardTaskType.TASK.value
                 )
                 if (
-                    card.title,
-                    card.description,
+                    existing["creation_title"]
+                    if "creation_title" in existing.keys()
+                    else card.title,
+                    existing["creation_description"]
+                    if "creation_description" in existing.keys()
+                    else card.description,
                     creation_task_type,
                 ) != (title, description, BoardTaskType(task_type).value):
                     raise BoardCreationConflict(
@@ -5939,7 +6001,28 @@ class SqliteSessionStore:
                 description,
                 task_type=BoardTaskType(task_type),
             )
-            if SCHEMA_VERSION >= PROJECT_BOARD_RUNS_SCHEMA_VERSION:
+            if SCHEMA_VERSION >= BOARD_EDIT_SCHEMA_VERSION:
+                await conn.execute(
+                    """
+                    INSERT INTO project_board_cards
+                        (project_id, id, column_id, creation_id, title, description,
+                         task_type, creation_task_type, creation_title, creation_description)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        project_id,
+                        card.id,
+                        card.column_id,
+                        creation_id,
+                        card.title,
+                        card.description,
+                        card.task_type,
+                        card.task_type,
+                        card.title,
+                        card.description,
+                    ),
+                )
+            elif SCHEMA_VERSION >= PROJECT_BOARD_RUNS_SCHEMA_VERSION:
                 await conn.execute(
                     """
                     INSERT INTO project_board_cards
@@ -6017,6 +6100,7 @@ class SqliteSessionStore:
                     card_id,
                 ),
             )
+            await self._advance_board_card_revision(conn, project_id, card_id)
             await self._record_board_event(conn, project_id)
             return updated
 
@@ -6796,6 +6880,28 @@ class SqliteSessionStore:
 
     @staticmethod
     def _tool_approval_request_from_row(row: aiosqlite.Row) -> ToolApprovalRequest:
+        preview = None
+        receipt = None
+        outcome = None
+        if "preview_json" in row.keys() and row["preview_json"] is not None:
+            data = json.loads(row["preview_json"])
+            data["changes"] = tuple(
+                BoardEditChange(
+                    BoardEditField(change["field"]),
+                    change["before"],
+                    change["after"],
+                    change["diff"],
+                )
+                for change in data["changes"]
+            )
+            preview = BoardEditPreview(**data)
+            if row["edit_outcome"] is not None:
+                outcome = BoardEditOutcome(row["edit_outcome"])
+            if row["receipt_json"] is not None:
+                values = json.loads(row["receipt_json"])
+                if values["taker"] is not None:
+                    values["taker"] = Author(**values["taker"])
+                receipt = BoardEditReceipt(row["id"], row["tool_call_id"], BoardCard(**values))
         return ToolApprovalRequest(
             id=row["id"],
             session_id=row["session_id"],
@@ -6810,37 +6916,48 @@ class SqliteSessionStore:
             approval_id=row["approval_id"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            preview=preview,
+            edit_outcome=outcome,
+            edit_receipt=receipt,
         )
 
     async def create_tool_approval_request(self, request: ToolApprovalRequest) -> None:
+        if request.preview is not None:
+            raise ValueError("board edit requests require reviewed admission")
         async with self._agent_transaction() as conn:
-            turn = await (
-                await conn.execute(
-                    "SELECT session_id, status FROM turns WHERE id = ?", (request.turn_id,)
-                )
-            ).fetchone()
-            if turn is None or turn["session_id"] != request.session_id:
-                raise SessionNotFound(request.session_id)
-            if turn["status"] != "running":
-                raise SessionConflict(request.session_id)
+            await self._insert_tool_approval_request(conn, request)
+
+    @staticmethod
+    async def _insert_tool_approval_request(
+        conn: aiosqlite.Connection, request: ToolApprovalRequest
+    ) -> None:
+        turn = await (
             await conn.execute(
-                """INSERT INTO tool_approval_requests
-                   (id, session_id, turn_id, participant_id, tool_call_id, tool_id,
-                    tool_name, eligible_for_reuse, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
-                (
-                    request.id,
-                    request.session_id,
-                    request.turn_id,
-                    request.participant_id,
-                    request.tool_call_id,
-                    request.tool_id,
-                    request.tool_name,
-                    int(request.eligible_for_reuse),
-                    request.created_at,
-                    request.updated_at or request.created_at,
-                ),
+                "SELECT session_id, status FROM turns WHERE id = ?", (request.turn_id,)
             )
+        ).fetchone()
+        if turn is None or turn["session_id"] != request.session_id:
+            raise SessionNotFound(request.session_id)
+        if turn["status"] != "running":
+            raise SessionConflict(request.session_id)
+        await conn.execute(
+            """INSERT INTO tool_approval_requests
+               (id, session_id, turn_id, participant_id, tool_call_id, tool_id,
+                tool_name, eligible_for_reuse, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+            (
+                request.id,
+                request.session_id,
+                request.turn_id,
+                request.participant_id,
+                request.tool_call_id,
+                request.tool_id,
+                request.tool_name,
+                int(request.eligible_for_reuse),
+                request.created_at,
+                request.updated_at or request.created_at,
+            ),
+        )
 
     async def get_tool_approval_request(
         self, session_id: str, request_id: str
@@ -6853,7 +6970,7 @@ class SqliteSessionStore:
                 raise SessionNotFound(session_id)
             row = await (
                 await conn.execute(
-                    "SELECT * FROM tool_approval_requests WHERE session_id = ? AND id = ?",
+                    self._approval_select() + " WHERE request.session_id = ? AND request.id = ?",
                     (session_id, request_id),
                 )
             ).fetchone()
@@ -6870,9 +6987,9 @@ class SqliteSessionStore:
                 raise SessionNotFound(session_id)
             rows = await (
                 await conn.execute(
-                    """SELECT * FROM tool_approval_requests
-                       WHERE session_id = ? AND status = 'pending'
-                       ORDER BY created_at, id""",
+                    self._approval_select()
+                    + " WHERE request.session_id = ? AND request.status = 'pending'"
+                    + " ORDER BY request.created_at, request.id",
                     (session_id,),
                 )
             ).fetchall()
@@ -6889,7 +7006,7 @@ class SqliteSessionStore:
         async with self._agent_transaction() as conn:
             row = await (
                 await conn.execute(
-                    "SELECT * FROM tool_approval_requests WHERE session_id = ? AND id = ?",
+                    self._approval_select() + " WHERE request.session_id = ? AND request.id = ?",
                     (session_id, request_id),
                 )
             ).fetchone()
@@ -6901,6 +7018,8 @@ class SqliteSessionStore:
                     raise SessionNotFound(session_id)
                 return None
             request = self._tool_approval_request_from_row(row)
+            if request.preview is not None:
+                raise ValueError("board edit requests require an exact review decision")
             if request.status is not ToolApprovalRequestStatus.pending:
                 if (
                     request.status is ToolApprovalRequestStatus.answered
@@ -6955,6 +7074,294 @@ class SqliteSessionStore:
                 )
             ).fetchone()
             return self._tool_approval_request_from_row(updated), True
+
+    @staticmethod
+    def _approval_select() -> str:
+        if SCHEMA_VERSION >= BOARD_EDIT_SCHEMA_VERSION:
+            return _BOARD_APPROVAL_SELECT
+        return "SELECT request.* FROM tool_approval_requests AS request"
+
+    async def _board_card_with_revision(
+        self, conn: aiosqlite.Connection, project_id: str, card_id: str
+    ) -> tuple[BoardCard, int]:
+        async with conn.execute(_BOARD_CARD_SELECT + " AND id = ?", (project_id, card_id)) as rows:
+            row = await rows.fetchone()
+        if row is None:
+            raise BoardCardNotFound("card does not belong to the project board")
+        return self._row_to_board_card(row), int(row["revision"])
+
+    async def get_board_card_revision(
+        self, workspace_id: str, project_id: str, card_id: str
+    ) -> tuple[BoardCard, int]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            return await self._board_card_with_revision(conn, project_id, card_id)
+
+    async def _advance_board_card_revision(
+        self, conn: aiosqlite.Connection, project_id: str, card_id: str
+    ) -> None:
+        if SCHEMA_VERSION < BOARD_EDIT_SCHEMA_VERSION:
+            return
+        cursor = await conn.execute(
+            """UPDATE project_board_cards SET revision = revision + 1
+               WHERE project_id = ? AND id = ? RETURNING revision""",
+            (project_id, card_id),
+        )
+        row = await cursor.fetchone()
+        assert row is not None
+        await self._close_board_edit_requests(conn, project_id, card_id, row["revision"] - 1)
+
+    async def _close_board_edit_requests(
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card_id: str | None = None,
+        revision: int | None = None,
+        *,
+        updated_at: str | None = None,
+    ) -> tuple[ToolApprovalRequest, ...]:
+        scoped = "SELECT request_id FROM project_board_edit_requests WHERE project_id = ?"
+        parameters: tuple[object, ...] = (project_id,)
+        if card_id is not None:
+            scoped += " AND card_id = ? AND revision = ? AND edit_outcome IS NULL"
+            parameters += (card_id, revision)
+        async with conn.execute(
+            f"""UPDATE tool_approval_requests SET status = 'failed', updated_at = ?
+                WHERE status = 'pending' AND id IN ({scoped}) RETURNING id""",
+            (updated_at or self._clock.now().isoformat(), *parameters),
+        ) as cursor:
+            ids = tuple(row["id"] for row in await cursor.fetchall())
+        if not ids:
+            return ()
+        # The scoped update above determines the exact set of affected reviews.
+        placeholders = ", ".join("?" for _ in ids)
+        if card_id is not None:
+            await conn.execute(
+                f"UPDATE project_board_edit_requests SET edit_outcome = 'stale'"
+                f" WHERE request_id IN ({placeholders})",
+                ids,
+            )
+        async with conn.execute(
+            _BOARD_APPROVAL_SELECT + f" WHERE request.id IN ({placeholders})", ids
+        ) as cursor:
+            return tuple(
+                self._tool_approval_request_from_row(row) for row in await cursor.fetchall()
+            )
+
+    async def create_board_edit_request(
+        self,
+        request: ToolApprovalRequest,
+        workspace_id: str,
+        intended_user: Author,
+        preview: BoardEditPreview,
+    ) -> None:
+        if request.eligible_for_reuse:
+            raise ValueError("board edit requests cannot be reused")
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, preview.project_id)
+            async with conn.execute(
+                "SELECT project_id FROM sessions WHERE id = ?", (request.session_id,)
+            ) as rows:
+                session = await rows.fetchone()
+            if session is None or session["project_id"] != preview.project_id:
+                raise SessionNotFound(request.session_id)
+            card, revision = await self._board_card_with_revision(
+                conn, preview.project_id, preview.card_id
+            )
+            preview.apply(card, revision)
+            await self._insert_tool_approval_request(conn, request)
+            await conn.execute(
+                """INSERT INTO project_board_edit_requests (
+                    request_id, workspace_id, project_id, card_id, revision, intended_user_kind,
+                    intended_user_id, preview_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    request.id,
+                    workspace_id,
+                    preview.project_id,
+                    preview.card_id,
+                    revision,
+                    intended_user.kind,
+                    intended_user.id,
+                    json.dumps(asdict(preview), ensure_ascii=False),
+                ),
+            )
+
+    async def resolve_board_edit_request(
+        self,
+        session_id: str,
+        request_id: str,
+        user: Author,
+        decision: str,
+        preview_id: str | None,
+        updated_at: str,
+        allowed_types: Collection[BoardTaskType],
+    ) -> BoardEditResolution | None:
+        async with self._agent_transaction() as conn:
+            async with conn.execute(
+                _BOARD_APPROVAL_SELECT + " WHERE request.session_id = ? AND request.id = ?",
+                (session_id, request_id),
+            ) as rows:
+                row = await rows.fetchone()
+            if (
+                row is None
+                or row["preview_json"] is None
+                or (row["intended_user_kind"], row["intended_user_id"]) != (user.kind, user.id)
+            ):
+                return None
+            request = self._tool_approval_request_from_row(row)
+            if request.status is not ToolApprovalRequestStatus.pending:
+                if (
+                    request.status is not ToolApprovalRequestStatus.answered
+                    or request.decision != decision
+                ):
+                    raise ToolApprovalDecisionConflict(request.status.value)
+                assert request.preview is not None and request.edit_outcome is not None
+                validate_board_edit_decision(request.preview, decision, preview_id)
+                return BoardEditResolution(
+                    request, request.edit_outcome, request.edit_receipt, False
+                )
+
+            assert request.preview is not None
+            validate_board_edit_decision(request.preview, decision, preview_id)
+            resolution = await self._settle_board_edit_request(
+                conn, request, row["workspace_id"], decision, updated_at, allowed_types
+            )
+            if resolution.outcome in (BoardEditOutcome.applied, BoardEditOutcome.denied):
+                return resolution
+        raise ToolApprovalDecisionConflict("review no longer actionable")
+
+    async def _settle_board_edit_request(
+        self,
+        conn: aiosqlite.Connection,
+        request: ToolApprovalRequest,
+        workspace_id: str,
+        decision: str,
+        updated_at: str,
+        allowed_types: Collection[BoardTaskType],
+    ) -> BoardEditResolution:
+        preview = request.preview
+        assert preview is not None
+        async with conn.execute(
+            """SELECT 1 FROM turns JOIN sessions ON sessions.id = turns.session_id
+               WHERE turns.id = ? AND turns.status = 'running' AND sessions.project_id = ?""",
+            (request.turn_id, preview.project_id),
+        ) as cursor:
+            active = await cursor.fetchone()
+        receipt = None
+        try:
+            if active is None:
+                raise BoardUnavailable("session no longer has a running turn in the project")
+            await self._require_enabled_board(conn, workspace_id, preview.project_id)
+            outcome = BoardEditOutcome.denied
+            if decision == "allow_once":
+                card, revision = await self._board_card_with_revision(
+                    conn, preview.project_id, preview.card_id
+                )
+                updated = preview.apply(card, revision)
+                if updated.task_type != card.task_type and updated.task_type not in allowed_types:
+                    raise BoardUnavailable("reviewed type is unavailable")
+                result = await conn.execute(
+                    """UPDATE project_board_cards
+                       SET title = ?, description = ?, task_type = ?, revision = revision + 1
+                       WHERE project_id = ? AND id = ? AND revision = ?""",
+                    (
+                        updated.title,
+                        updated.description,
+                        updated.task_type,
+                        preview.project_id,
+                        preview.card_id,
+                        revision,
+                    ),
+                )
+                if result.rowcount != 1:
+                    raise StaleBoardEdit("the reviewed card has changed")
+                receipt = BoardEditReceipt(request.id, request.tool_call_id, updated)
+                outcome = BoardEditOutcome.applied
+        except StaleBoardEdit:
+            outcome = BoardEditOutcome.stale
+        except (ProjectNotFound, BoardUnavailable, BoardCardNotFound):
+            outcome = BoardEditOutcome.failed
+        status = (
+            ToolApprovalRequestStatus.answered
+            if outcome in (BoardEditOutcome.applied, BoardEditOutcome.denied)
+            else ToolApprovalRequestStatus.failed
+        )
+        saved_decision = decision if status is ToolApprovalRequestStatus.answered else None
+        await conn.execute(
+            """UPDATE tool_approval_requests SET status = ?, decision = ?, updated_at = ?
+               WHERE id = ?""",
+            (status, saved_decision, updated_at, request.id),
+        )
+        await conn.execute(
+            """UPDATE project_board_edit_requests SET edit_outcome = ?, receipt_json = ?
+               WHERE request_id = ?""",
+            (
+                outcome if outcome is not BoardEditOutcome.failed else None,
+                json.dumps(asdict(receipt.card), ensure_ascii=False)
+                if receipt is not None
+                else None,
+                request.id,
+            ),
+        )
+        invalidated = ()
+        if receipt is not None:
+            await self._record_board_event(conn, preview.project_id)
+            invalidated = await self._close_board_edit_requests(
+                conn, preview.project_id, preview.card_id, preview.revision, updated_at=updated_at
+            )
+        saved = replace(
+            request,
+            status=status,
+            decision=saved_decision,
+            updated_at=updated_at,
+            edit_outcome=outcome,
+            edit_receipt=receipt,
+        )
+        return BoardEditResolution(saved, outcome, receipt, True, invalidated)
+
+    async def list_board_edit_reviews(
+        self, session_id: str, limit: int, cursor: str | None
+    ) -> Page[BoardEditReview]:
+        if not 1 <= limit <= 200:
+            raise ValueError("review page limit must be between 1 and 200")
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            query = (
+                _BOARD_APPROVAL_SELECT + " WHERE request.session_id = ?"
+                " AND edit.request_id IS NOT NULL AND request.status <> 'pending'"
+            )
+            parameters: tuple[object, ...] = (session_id,)
+            if cursor is not None:
+                async with conn.execute(
+                    query + " AND request.id = ?", (session_id, cursor)
+                ) as rows:
+                    anchor = await rows.fetchone()
+                if anchor is None:
+                    raise ValueError("invalid board edit review cursor")
+                query += " AND (request.updated_at, request.id) < (?, ?)"
+                parameters += (anchor["updated_at"], anchor["id"])
+            query += " ORDER BY request.updated_at DESC, request.id DESC LIMIT ?"
+            async with conn.execute(query, (*parameters, limit + 1)) as rows:
+                records = await rows.fetchall()
+        reviews = []
+        for row in records[:limit]:
+            item = self._tool_approval_request_from_row(row)
+            outcome = item.board_edit_outcome
+            assert item.preview is not None and item.updated_at is not None and outcome is not None
+            reviews.append(
+                BoardEditReview(
+                    item.id,
+                    item.turn_id,
+                    item.participant_id,
+                    item.tool_call_id,
+                    item.preview,
+                    item.updated_at,
+                    outcome,
+                )
+            )
+        return Page(tuple(reviews), reviews[-1].request_id if len(records) > limit else None)
 
     async def close_tool_approval_requests(
         self, turn_id: str, status: ToolApprovalRequestStatus, updated_at: str

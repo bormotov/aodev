@@ -13,6 +13,7 @@
     "tool_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$", "description": "Canonical registered tool identity including its integration instance."},
     "tool_name": {"type": "string", "minLength": 1, "description": "Display name only; not used for identity matching."},
     "eligible_for_reuse": {"type": "boolean", "description": "False for destructive or arbitrary-command tools."},
+    "preview": {"$ref": "https://aodev.dev/schemas/board_edit_preview.json"},
     "status": {"type": "string", "enum": ["pending", "answered", "cancelled", "failed", "expired"]}
   },
   "additionalProperties": false

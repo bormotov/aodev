@@ -137,6 +137,7 @@
       "$ref": "tool_approval_request.json",
       "description": "Runtime-issued approval request (tool_approval events only)."
     },
+    "edit_outcome": {"type": "string", "enum": ["applied", "denied", "stale", "cancelled", "failed", "expired"]},
     "approval_outcome": {
       "type": "string",
       "enum": ["allow_once", "allow_in_session", "denied", "cancelled", "failed", "expired"],
@@ -158,7 +159,7 @@
     {"if": {"properties": {"type": {"enum": ["user_input.requested", "user_input.resolved"]}}}, "then": {"required": ["request"]}, "else": {"properties": {"request": false}}},
     {"if": {"properties": {"type": {"const": "user_input.resolved"}}}, "then": {"required": ["outcome"]}, "else": {"properties": {"outcome": false}}},
     {"if": {"properties": {"type": {"enum": ["tool_approval.requested", "tool_approval.resolved"]}}}, "then": {"required": ["approval_request"]}, "else": {"properties": {"approval_request": false}}},
-    {"if": {"properties": {"type": {"const": "tool_approval.resolved"}}}, "then": {"required": ["approval_outcome"]}, "else": {"properties": {"approval_outcome": false}}}
+    {"if": {"properties": {"type": {"const": "tool_approval.resolved"}}}, "then": {"required": ["approval_outcome"]}, "else": {"properties": {"approval_outcome": false, "edit_outcome": false}}}
   ],
   "additionalProperties": false
 }

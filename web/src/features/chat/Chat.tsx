@@ -63,6 +63,12 @@ import {
   formatLastActivity,
   formatMessageCount,
 } from "../sessions/sessionFormat";
+import { BoardEditHistoryCard, BoardEditPendingCard } from "./BoardEditReview";
+import {
+  type BoardEditEntry,
+  buildBoardEditPlan,
+  isBoardEditApproval,
+} from "./boardEdits";
 import { ChatStopButton, ChatSubmissionActions } from "./ChatActions";
 import { isSlashCommand, useCommandPicker } from "./CommandPicker";
 import {
@@ -81,6 +87,7 @@ import {
   type TurnState,
 } from "./turnReducer";
 import { useSessionCommands } from "./useSessionCommands";
+import { useToolApprovals } from "./useToolApprovals";
 import { useTranscriptScroll } from "./useTranscriptScroll";
 import { useUserInput } from "./useUserInput";
 
@@ -395,6 +402,7 @@ export function TranscriptMessage({
   message,
   questions,
   questionNodes,
+  approvalNodes,
   sourceLabel,
   showAuthorHeading = true,
   authorLabel,
@@ -415,6 +423,11 @@ export function TranscriptMessage({
    * nothing, so a pending call never shows raw arguments next to its form.
    */
   questionNodes?: Map<string, ReactNode | null>;
+  /**
+   * Dedicated review nodes keyed by tool call id. A present slot replaces the
+   * generic tool-call rendering, including for pending and historical edits.
+   */
+  approvalNodes?: Map<string, ReactNode | null>;
   /** Participant label attributed on rendered question cards. */
   sourceLabel?: string;
   /** Whether to render the author heading. Grouped contributions show it once. */
@@ -542,6 +555,8 @@ export function TranscriptMessage({
                 />
               ) : questionNodes?.has(call.id) ? (
                 questionNodes.get(call.id)
+              ) : approvalNodes?.has(call.id) ? (
+                approvalNodes.get(call.id)
               ) : (
                 <TranscriptToolCall
                   name={call.name}
@@ -1429,9 +1444,24 @@ export function Chat({
   });
   const toolApprovalsEnabled =
     connection.capabilities.includes("tool-approvals") && !assignment;
-  const [pendingApprovalRequests, setPendingApprovalRequests] = useState<
-    components["schemas"]["ToolApprovalRequest"][]
-  >([]);
+  const boardEditEnabled =
+    toolApprovalsEnabled &&
+    connection.capabilities.includes("project-board-edit-approval");
+  const {
+    pending: pendingApprovalRequests,
+    reviews: boardEditReviews,
+    busy: approvalBusy,
+    errors: approvalErrors,
+    historyError: boardEditHistoryError,
+    reconcile: reconcileToolApprovals,
+    answer: answerToolApproval,
+    onEvent: onToolApprovalEvent,
+  } = useToolApprovals({
+    api,
+    sessionId,
+    enabled: toolApprovalsEnabled,
+    boardEditEnabled,
+  });
   const approvalsQuery = useQuery({
     queryKey: ["tool-approvals", sessionId],
     enabled: toolApprovalsEnabled,
@@ -1442,42 +1472,6 @@ export function Chat({
       return result.data?.items ?? [];
     },
   });
-  const discoverToolApprovals = useCallback(async () => {
-    if (!toolApprovalsEnabled) return;
-    const result = await api.GET(
-      "/sessions/{session_id}/tool-approval-requests",
-      {
-        params: { path: { session_id: sessionId } },
-      },
-    );
-    if (result.data) setPendingApprovalRequests(result.data.items);
-  }, [api, sessionId, toolApprovalsEnabled]);
-  useEffect(() => {
-    void discoverToolApprovals();
-  }, [discoverToolApprovals]);
-  const answerToolApproval = useCallback(
-    async (
-      requestId: string,
-      decision: components["schemas"]["ToolApprovalAnswer"]["decision"],
-    ) => {
-      const result = await api.POST(
-        "/sessions/{session_id}/tool-approvals/{request_id}/answer",
-        {
-          params: { path: { session_id: sessionId, request_id: requestId } },
-          body: { decision },
-        },
-      );
-      if (result.data) {
-        setPendingApprovalRequests((items) =>
-          items.filter((item) => item.id !== requestId),
-        );
-        await approvalsQuery.refetch();
-        return;
-      }
-      await discoverToolApprovals();
-    },
-    [api, approvalsQuery, discoverToolApprovals, sessionId],
-  );
   const revokeToolApproval = useCallback(
     async (approvalId: string) => {
       await api.DELETE("/sessions/{session_id}/tool-approvals/{approval_id}", {
@@ -1597,7 +1591,7 @@ export function Chat({
         if (refreshPending) {
           await Promise.all([
             discoverUserInput(),
-            discoverToolApprovals(),
+            reconcileToolApprovals(),
             approvalsQuery.refetch(),
             cache.invalidateQueries({ queryKey: ["messages", sessionId] }),
             cache.invalidateQueries({ queryKey: ["session", sessionId] }),
@@ -1621,8 +1615,9 @@ export function Chat({
           event.type === "tool_approval.requested" ||
           event.type === "tool_approval.resolved"
         ) {
-          void discoverToolApprovals();
-          void approvalsQuery.refetch();
+          onToolApprovalEvent(event);
+          if (event.type === "tool_approval.resolved")
+            void approvalsQuery.refetch();
         }
         if (event.type === "turn.failed" && event.turn)
           rememberLiveFailure(event.turn);
@@ -1636,7 +1631,7 @@ export function Chat({
         return terminal;
       },
       onExpired: async () => {
-        await Promise.all([discoverToolApprovals(), approvalsQuery.refetch()]);
+        await Promise.all([reconcileToolApprovals(), approvalsQuery.refetch()]);
         if (!userInputEnabled) {
           // Servers without structured input keep the terminal polling path.
           await pollUntilTerminal(false);
@@ -1676,7 +1671,8 @@ export function Chat({
     userInputEnabled,
     onUserInputEvent,
     discoverUserInput,
-    discoverToolApprovals,
+    reconcileToolApprovals,
+    onToolApprovalEvent,
     approvalsQuery.refetch,
   ]);
   async function removeSession(id: string, confirmation?: string) {
@@ -2118,7 +2114,12 @@ export function Chat({
       .filter((participant) => participant.kind === "agent")
       .map((participant) => [
         participant.id,
-        participant.display_name || participant.id,
+        participant.display_name ||
+          (participant.agent_id
+            ? participantLabelsMap.get(participant.agent_id)
+            : undefined) ||
+          participant.agent_id ||
+          participant.id,
       ]),
   );
   const interactiveRequest = userInput.pendingRequest;
@@ -2179,6 +2180,71 @@ export function Chat({
       resultCallLabels,
     };
   }, [entries]);
+  const boardEditEntries = useMemo<BoardEditEntry[]>(() => {
+    const byRequest = new Map<string, BoardEditEntry>();
+    for (const request of pendingApprovalRequests) {
+      if (!isBoardEditApproval(request)) continue;
+      byRequest.set(request.id, { kind: "pending", request });
+    }
+    // A terminal review always supersedes an earlier pending copy.
+    for (const review of boardEditReviews) {
+      byRequest.set(review.request_id, { kind: "terminal", review });
+    }
+    return [...byRequest.values()];
+  }, [pendingApprovalRequests, boardEditReviews]);
+  const boardEditPlan = useMemo(
+    () =>
+      buildBoardEditPlan(
+        entries.map(({ message }) => message),
+        boardEditEntries,
+      ),
+    [entries, boardEditEntries],
+  );
+  function boardEditParticipant(participantId: string): string {
+    return (
+      membershipLabelsMap.get(participantId) ??
+      participantLabelsMap.get(participantId) ??
+      participantId
+    );
+  }
+  function boardEditNode(entry: BoardEditEntry): ReactNode {
+    if (entry.kind === "pending") {
+      const request = entry.request;
+      return (
+        <BoardEditPendingCard
+          key={`pending:${request.id}`}
+          request={request}
+          participantLabel={boardEditParticipant(request.participant_id)}
+          busy={Boolean(approvalBusy[request.id])}
+          error={approvalErrors[request.id] ?? ""}
+          onDecide={(decision) => answerToolApproval(request.id, decision)}
+        />
+      );
+    }
+    return (
+      <BoardEditHistoryCard
+        key={`terminal:${entry.review.request_id}`}
+        review={entry.review}
+        participantLabel={boardEditParticipant(entry.review.participant_id)}
+      />
+    );
+  }
+  function boardEditNodes(
+    message: Message,
+  ): Map<string, ReactNode | null> | undefined {
+    const slots = boardEditPlan.byMessage.get(message.id);
+    if (!slots || slots.size === 0) return undefined;
+    const nodes = new Map<string, ReactNode | null>();
+    for (const [callId, slotEntries] of slots) {
+      nodes.set(
+        callId,
+        slotEntries.length === 1
+          ? boardEditNode(slotEntries[0])
+          : slotEntries.map((entry) => boardEditNode(entry)),
+      );
+    }
+    return nodes;
+  }
   const interactiveNode = interactiveRequest ? (
     <QuestionFormCard
       key={interactiveRequest.id}
@@ -2824,49 +2890,63 @@ export function Chat({
         {[announcement, userInput.announcement].filter(Boolean).join(" ")}
       </span>
       {problem && <ProblemNotice problem={problem} />}
-      {pendingApprovalRequests.map((item) => (
-        <section
-          className="question-card"
-          aria-label="Tool approval request"
-          key={item.id}
-        >
-          <h2>Allow {item.tool_name}?</h2>
-          <p>
-            Requested by{" "}
-            {membershipLabelsMap.get(item.participant_id) ??
-              item.participant_id}
-            . This call is waiting for your decision.
-          </p>
-          <FormActions
-            optOut={
-              <ActionButton
-                icon={<X size={16} />}
-                onClick={() => void answerToolApproval(item.id, "deny")}
-              >
-                {ui.denyToolApproval}
-              </ActionButton>
-            }
+      {pendingApprovalRequests
+        .filter((item) => !isBoardEditApproval(item))
+        .map((item) => (
+          <section
+            className="question-card"
+            aria-label="Tool approval request"
+            key={item.id}
           >
-            <ActionButton
-              icon={<Check size={16} />}
-              variant="primary"
-              onClick={() => void answerToolApproval(item.id, "allow_once")}
+            <h2>Allow {item.tool_name}?</h2>
+            <p>
+              Requested by{" "}
+              {membershipLabelsMap.get(item.participant_id) ??
+                item.participant_id}
+              . This call is waiting for your decision.
+            </p>
+            <FormActions
+              optOut={
+                <ActionButton
+                  icon={<X size={16} />}
+                  onClick={() => void answerToolApproval(item.id, "deny")}
+                >
+                  {ui.denyToolApproval}
+                </ActionButton>
+              }
             >
-              {ui.allowToolOnce}
-            </ActionButton>
-            {item.eligible_for_reuse && (
               <ActionButton
-                icon={<CheckCheck size={16} />}
-                onClick={() =>
-                  void answerToolApproval(item.id, "allow_in_session")
-                }
+                icon={<Check size={16} />}
+                variant="primary"
+                onClick={() => void answerToolApproval(item.id, "allow_once")}
               >
-                {ui.allowToolInChat}
+                {ui.allowToolOnce}
               </ActionButton>
-            )}
-          </FormActions>
-        </section>
-      ))}
+              {item.eligible_for_reuse && (
+                <ActionButton
+                  icon={<CheckCheck size={16} />}
+                  onClick={() =>
+                    void answerToolApproval(item.id, "allow_in_session")
+                  }
+                >
+                  {ui.allowToolInChat}
+                </ActionButton>
+              )}
+            </FormActions>
+          </section>
+        ))}
+      {boardEditHistoryError && (
+        <p role="alert">
+          {boardEditHistoryError}{" "}
+          <button
+            title={ui.retry}
+            type="button"
+            onClick={() => void reconcileToolApprovals()}
+          >
+            {ui.retry}
+          </button>
+        </p>
+      )}
       {approvalsQuery.data?.length ? (
         <section aria-label="Active tool approvals">
           <h2>Active approvals</h2>
@@ -3099,6 +3179,7 @@ export function Chat({
                 mentionsEnabled={mentionsEnabled}
                 questions={questionPlan.byMessage.get(message.id)}
                 questionNodes={questionNodes(message)}
+                approvalNodes={boardEditNodes(message)}
                 sourceLabel={agentLabel || undefined}
                 showAuthorHeading={showHeading}
                 authorLabel={
@@ -3147,6 +3228,7 @@ export function Chat({
             }
           />
         ))}
+        {boardEditPlan.unplaced.map((entry) => boardEditNode(entry))}
         {!placement && interactiveNode}
         {draft.terminal?.status === "failed" &&
           draft.terminal.reason !== "backend_error" && (

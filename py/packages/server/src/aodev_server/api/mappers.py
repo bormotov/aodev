@@ -398,6 +398,7 @@ def tool_approval_request_to_json(request: ToolApprovalRequest) -> dict:
         "tool_name": request.tool_name,
         "eligible_for_reuse": request.eligible_for_reuse,
         "status": request.status.value,
+        **({"preview": asdict(request.preview)} if request.preview is not None else {}),
     }
 
 

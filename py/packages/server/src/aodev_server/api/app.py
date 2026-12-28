@@ -26,6 +26,7 @@ from typing import Any
 
 from aodev_core.agent_roles import AgentRoleSettings, AgentSettingValues
 from aodev_core.authors import local_human_author
+from aodev_core.board_edits import BoardEditStore
 from aodev_core.catalog_order import CatalogCursorNotFound, name_page
 from aodev_core.change_plans import ChangePlanStatus
 from aodev_core.command_history import (
@@ -119,6 +120,7 @@ from aodev_core.kanban import (
     BoardUnavailable,
     ProjectBoardDebateStore,
     ProjectBoardReviewStore,
+    ProjectBoardRunStore,
     ProjectBoardStore,
     recent_board_sessions,
 )
@@ -211,6 +213,7 @@ from aodev_server.api.mappers import (
 )
 from aodev_server.api.mcp_integrations import McpRoutes
 from aodev_server.api.models import command_invocation as command_invocation_models
+from aodev_server.api.models import event as event_models
 from aodev_server.api.models import inventory as inventory_models
 from aodev_server.api.models import session as session_models
 from aodev_server.api.models import session_create as session_create_models
@@ -284,7 +287,7 @@ from aodev_server.integrations import (
     IntegrationValidationError,
     IntegrationView,
 )
-from aodev_server.kanban_tools import board_payload
+from aodev_server.kanban_tools import board_payload, board_task_types
 from aodev_server.local_token import TokenError, read_token
 from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
@@ -508,7 +511,12 @@ def _turn_response(request: Request, turn: Turn) -> JSONResponse:
 
 def _sse_frame(event_type: str, event_id: int | str, data: Any) -> str:
     if hasattr(data, "model_dump"):
+        approval_request = (
+            data.approval_request if isinstance(data, event_models.TurnEvent) else None
+        )
         data = data.model_dump(mode="json", exclude_none=True)
+        if approval_request is not None and approval_request.preview is not None:
+            data["approval_request"]["preview"] = approval_request.preview.model_dump(mode="json")
     payload = (
         data
         if isinstance(data, str)
@@ -995,13 +1003,16 @@ def create_app(
     openspec_observer = OpenSpecChangeObserver(store) if openspec_store is not None else None
     panel_store = (
         store
-        if isinstance(store, SessionPanelStore) and isinstance(store, ProjectBoardStore)
+        if isinstance(store, SessionPanelStore)
+        and (board_store is not None or isinstance(store, ProjectBoardRunStore))
         else None
     )
     session_panel_supported = panel_store is not None
     agents_supported = isinstance(store, AgentStore)
     board_runs_supported = (
-        board_store is not None and agents_supported and isinstance(store, TurnAdmissionStore)
+        isinstance(board_store, ProjectBoardRunStore)
+        and agents_supported
+        and isinstance(store, TurnAdmissionStore)
     )
     board_state_store = (
         store
@@ -1018,9 +1029,19 @@ def create_app(
     scenario_runs_supported = (
         board_runs_supported and isinstance(store, SqliteSessionStore) and store is turn_store
     )
+    available_board_types = board_task_types(
+        runs=board_runs_supported, scenarios=scenario_runs_supported
+    )
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
     user_input_supported = isinstance(store, UserInputStore)
     tool_approval_supported = isinstance(store, ToolApprovalStore)
+    board_edits_supported = (
+        settings.auth_enabled
+        and board_store is not None
+        and tool_approval_supported
+        and isinstance(store, BoardEditStore)
+        and store is turn_store
+    )
     branch_store = store if isinstance(store, SqliteSessionStore) and store is turn_store else None
     delegation_supported = subagent_delegation_enabled and branch_store is not None
     integrations = integrations if skills_supported and integrations and integrations.ids else None
@@ -1209,6 +1230,8 @@ def create_app(
             capabilities.append("user-input")
         if tool_approval_supported:
             capabilities.append("tool-approvals")
+        if board_edits_supported:
+            capabilities.append("project-board-edit-approval")
         if branch_store is not None:
             capabilities.append("session-branching")
         if delegation_supported:
@@ -1247,6 +1270,8 @@ def create_app(
 
     runner = TurnRunner(
         store=store,
+        board_types=available_board_types,
+        board_edits_enabled=board_edits_supported,
         turn_store=turn_store,
         backends=backends,
         memory=memory_service,
@@ -3782,17 +3807,9 @@ def create_app(
         task_type = (
             BoardTaskType(payload.task_type.value) if payload.task_type else BoardTaskType.TASK
         )
-        if task_type is BoardTaskType.DEBATE and not scenario_runs_supported:
+        if task_type not in available_board_types:
             return _agent_validation_problem(
-                request, "debate task type requires scenario-runs-debate", ["task_type"]
-            )
-        if task_type is BoardTaskType.REVIEW and not scenario_runs_supported:
-            return _agent_validation_problem(
-                request, "review task type requires scenario-runs-review", ["task_type"]
-            )
-        if task_type is BoardTaskType.IDEAS and not scenario_runs_supported:
-            return _agent_validation_problem(
-                request, "ideas task type requires scenario-runs-ideas", ["task_type"]
+                request, f"{task_type} task type requires scenario-runs-{task_type}", ["task_type"]
             )
         card = await boards.create_board_card(
             ws,
@@ -3858,6 +3875,7 @@ def create_app(
     async def list_board_card_runs(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
     ) -> Response:
+        assert isinstance(boards, ProjectBoardRunStore)
         history = await boards.list_board_card_runs(ws, project, request.path_params["card_id"])
         viewer = _viewer_author()
         sessions = (
@@ -4017,6 +4035,7 @@ def create_app(
                 holder_index=body.holder_index,
                 max_rounds=body.max_rounds,
             )
+            assert isinstance(boards, ProjectBoardRunStore)
             admission = await boards.create_board_run(
                 ws, project, request.path_params["card_id"], launch
             )
@@ -5511,6 +5530,37 @@ def create_app(
         ]
         return _json_response(request, {"items": items})
 
+    async def list_board_edit_reviews(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        if not board_edits_supported or not isinstance(store, BoardEditStore):
+            return _session_not_found_problem(request, session_id)
+        try:
+            session = await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        if not await _can_access_session(_viewer_author(), session):
+            return _session_not_found_problem(request, session_id)
+        cursor = request.query_params.get("cursor")
+        if cursor is not None and _OPAQUE_ID.fullmatch(cursor) is None:
+            return _user_input_validation_problem(request, "invalid board edit review cursor")
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+            page = await store.list_board_edit_reviews(session_id, limit, cursor)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        except ValueError as exc:
+            return _user_input_validation_problem(request, str(exc))
+        return _json_response(
+            request,
+            {
+                "items": [
+                    {**asdict(review), "resolved_at": review.resolved_at.replace("+00:00", "Z")}
+                    for review in page.items
+                ],
+                "next_cursor": page.cursor,
+            },
+        )
+
     async def answer_tool_approval(request: Request) -> Response:
         if (blocked := await _reject_worker_input(request)) is not None:
             return blocked
@@ -5524,11 +5574,17 @@ def create_app(
             return _session_not_found_problem(request, session_id)
         try:
             body = ToolApprovalAnswer.model_validate(await request.json())
+            if "preview_id" in body.model_fields_set and body.preview_id is None:
+                raise ValueError("preview_id must be an opaque identifier")
         except Exception as exc:
             return _user_input_validation_problem(request, str(exc))
         try:
             resolution = await runner.answer_tool_approval(
-                session_id, request_id, body.decision.value
+                session_id,
+                request_id,
+                body.decision.value,
+                preview_id=body.preview_id,
+                user=_viewer_author(),
             )
         except ToolApprovalDecisionConflict as exc:
             code = (
@@ -5544,6 +5600,10 @@ def create_app(
                 code=code,
                 detail=str(exc),
             )
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        except ValueError as exc:
+            return _user_input_validation_problem(request, str(exc))
         if resolution is None:
             return _problem_response(
                 request,
@@ -5559,6 +5619,7 @@ def create_app(
                 "request_id": resolution.request_id,
                 "turn_id": resolution.turn_id,
                 "outcome": resolution.outcome,
+                **({"edit_outcome": resolution.edit_outcome} if resolution.edit_outcome else {}),
                 **(
                     {"approval_id": resolution.approval_id}
                     if resolution.approval_id is not None
@@ -6090,6 +6151,11 @@ def create_app(
             "/v1/sessions/{session_id}/user-input/{request_id}/dismiss",
             dismiss_user_input,
             methods=["POST"],
+        ),
+        Route(
+            "/v1/sessions/{session_id}/board-edit-reviews",
+            list_board_edit_reviews,
+            methods=["GET"],
         ),
         Route("/v1/sessions/{session_id}/tool-approvals", list_tool_approvals, methods=["GET"]),
         Route(

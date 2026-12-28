@@ -380,3 +380,18 @@ runs, including those waiting for Continue. To return to version 47, stop
 the service and restore the verified `<session-db>.bak-47` with matching code.
 Use the original-version backup when skipping versions. Preserve the upgraded
 database if you need its later Board results or session writes.
+
+## Session database version 49
+
+Version 49 gives existing cards revision 1 and records their stored title
+and nullable description as creation inputs. It preserves the original
+creation type, even for cards whose current type differs. Review records
+start empty and follow the retention of their owning session and approval
+request. The migration keeps the separate memory database untouched.
+
+The migration verifies the WAL-consistent backup of the original schema before
+writing. To roll back from a version 48 upgrade, stop the server and restore
+the verified `<session-db>.bak-48` with matching version 48 code. If the
+upgrade skipped versions, restore the backup and code for the starting version.
+The restored database excludes later card edits, approvals, launches and
+other session database writes.

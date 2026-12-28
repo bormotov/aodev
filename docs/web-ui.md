@@ -35,7 +35,8 @@ styling in `web/src/style.css`.
 - `just web-shots` writes deterministic review screenshots (conversation, chat commands, empty chat, System with
   its configuration snapshot, the Backends list, a selected backend, the Integrations catalog grouped into
   Native and MCP with selected native and MCP details, narrow viewport, Projects list and detail, project
-  boards, Board Run actions, project deletion confirmation, Skills management, Agent selection and
+  boards, Board Run actions, project deletion confirmation, Skills management, Agent selection,
+  inline board edit review with a long diff at desktop and narrow widths, and
   current attached Skill bodies across blue, brown and sand
   palettes in both themes) to the git-ignored `web/screenshots/`. It serves the built UI over fixed API
   fixtures with a fixed browser clock, locale and time zone so the images are reproducible. Use it for
@@ -87,6 +88,28 @@ Tab addresses restore the selected project and destination on reload. Sessions i
 memberships, message counts, activity and the same row menu as the sidebar. Sidebar filtering
 and pagination are independent. The project OpenSpec tab offers Refresh and change links.
 Chat actions are available from OpenSpec in the conversation panel.
+
+## Inline board edit review
+
+When the server advertises `project-board-edit-approval`, a pending `project_board_update`
+proposal renders as an inline form in chat at its assistant tool call, or at the end of the
+transcript when the call cannot be placed yet. It names the requesting participant, project,
+card and short reason, and shows the server-provided unified diff for changed fields only as
+literal text. Context, additions and removals keep their prefixes and use distinct non-color
+styling. `Apply changes` is the filled primary action first; `Reject` is the neutral last
+action. Keyboard and narrow layouts keep that order. There is no reusable `Allow in this chat`
+choice, composer text and Enter never decide an edit, and an incomplete or unknown preview
+shows `Reject` only rather than falling back to a generic approval button.
+
+Each answer binds the request and preview IDs and prevents duplicate submission while in
+flight. A lost or ambiguous response reconciles pending requests and terminal history before
+offering a retry, and the answer endpoint is never called twice for a committed decision.
+Terminal reviews show a labelled outcome and stay read-only. A review invalidated by another
+writer shows `Card changed — stale` with guidance to ask for a new proposal. After reload,
+completed reviews remain in transcript order with their comparison and outcome. Review history
+stays independent of ordinary tool approvals and is not requested on servers without the
+capability. The composer draft survives review updates and resolution, and group chats attribute
+each request to its own participant.
 
 ## Capability gates
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,6 +15,42 @@ class Status(Enum):
     cancelled = "cancelled"
     failed = "failed"
     expired = "expired"
+
+
+class FieldModel(Enum):
+    title = "title"
+    task_type = "task_type"
+    description = "description"
+
+
+class BoardEditChange(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    field: FieldModel
+    before: str | None
+    after: str | None
+    diff: str = Field(..., description="Literal unified diff for this field.")
+
+
+class BoardEditPreview(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["board_card_edit"]
+    preview_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_name: str
+    card_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    card_title: str
+    revision: int = Field(..., ge=1)
+    reason: str = Field(..., pattern="\\S")
+    changes: list[BoardEditChange] = Field(
+        ...,
+        description=("Changed fields in title, task_type, description order."),
+        max_length=3,
+        min_length=1,
+    )
 
 
 class ToolApprovalRequest(BaseModel):
@@ -35,6 +72,7 @@ class ToolApprovalRequest(BaseModel):
     eligible_for_reuse: bool = Field(
         ..., description=("False for destructive or arbitrary-command tools.")
     )
+    preview: BoardEditPreview | None = None
     status: Status
 
 

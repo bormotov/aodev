@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import aclosing
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 
 from loguru import logger
@@ -41,6 +41,7 @@ from aodev_core.domain import (
     ToolCallChunk,
     ToolMessage,
     ToolMode,
+    ToolResult,
     ToolSpec,
     UserMessage,
 )
@@ -52,6 +53,7 @@ from aodev_core.errors import (
     SessionNotFound,
     StorageError,
     ToolApprovalDenied,
+    ToolArgumentError,
     ToolNotFound,
 )
 from aodev_core.events import (
@@ -84,6 +86,8 @@ from aodev_core.memory_tools import session_memory_tools
 from aodev_core.mentions import has_user_mention
 from aodev_core.participant_context import LOAD_SKILL_AUTHOR, LogSnapshot, projection_bytes, view
 from aodev_core.protocols import (
+    BoardEditApprovalHandler,
+    BoardEditReviewTool,
     Clock,
     IdGenerator,
     InferenceBackend,
@@ -684,7 +688,22 @@ class AgentLoop:
                     labeled_by_id.get(call.id) or self._scrub_call(call),
                     agent_participant_id,
                 )
-                if (
+                reviewed_result = None
+                if not isinstance(resolved, Exception) and isinstance(
+                    resolved[0], BoardEditReviewTool
+                ):
+                    try:
+                        reviewed_result = await self._review_board_edit(
+                            resolved[0],
+                            labeled_call,
+                            resolved[1],
+                            session_id=session_id,
+                            turn_id=resolved_turn_id,
+                            participant_id=agent_participant_id,
+                        )
+                    except (ToolApprovalDenied, ToolArgumentError) as exc:
+                        resolved = exc
+                elif (
                     self._tool_approval_handler is not None
                     and agent_participant_id is not None
                     and not isinstance(resolved, Exception)
@@ -749,7 +768,9 @@ class AgentLoop:
                     if isinstance(resolved, Exception):
                         raise resolved
                     tool, _ = resolved
-                    result = await tool.invoke(call)
+                    result = (
+                        reviewed_result if reviewed_result is not None else await tool.invoke(call)
+                    )
                 except Exception as exc:
                     result_author = client_executor_author()
                     result = tool_failure_result(call, exc, result_author)
@@ -1314,7 +1335,22 @@ class AgentLoop:
                         except Exception as exc:
                             resolved = exc
                         labeled_call = self._labeled_resolved_call(call, resolved, participant_id)
-                        if (
+                        reviewed_result = None
+                        if not isinstance(resolved, Exception) and isinstance(
+                            resolved[0], BoardEditReviewTool
+                        ):
+                            try:
+                                reviewed_result = await self._review_board_edit(
+                                    resolved[0],
+                                    labeled_call,
+                                    resolved[1],
+                                    session_id=session_id,
+                                    turn_id=turn_id,
+                                    participant_id=participant_id,
+                                )
+                            except (ToolApprovalDenied, ToolArgumentError) as exc:
+                                resolved = exc
+                        elif (
                             self._tool_approval_handler is not None
                             and participant_id is not None
                             and not isinstance(resolved, Exception)
@@ -1350,7 +1386,9 @@ class AgentLoop:
                             participant_id=labeled_call.participant_id,
                         )
                         log.info("tool called name={} call_id={}", call.name, call.id)
-                        result = await executor.execute(call, resolved)
+                        result = await executor.execute(
+                            call, resolved, reviewed_result=reviewed_result
+                        )
                         tool_message = ToolMessage(
                             id=self._ids.new_id(),
                             content=(TextPart(result.content),),
@@ -1463,6 +1501,35 @@ class AgentLoop:
         )
         yield TurnFinished(message=stored_final)
         log.info("turn finished steps={}", steps)
+
+    async def _review_board_edit(
+        self,
+        tool: BoardEditReviewTool,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str | None,
+    ) -> ToolResult:
+        handler = self._tool_approval_handler
+        if participant_id is None or not isinstance(handler, BoardEditApprovalHandler):
+            raise ToolArgumentError("This board edit requires an interactive user approval.")
+        preview = await tool.prepare_board_edit(call, self._ids.new_id())
+        receipt = await handler.approve_board_edit(
+            call,
+            tool_author,
+            session_id=session_id,
+            turn_id=turn_id,
+            participant_id=participant_id,
+            workspace_id=tool.workspace_id,
+            preview=preview,
+        )
+        if receipt.tool_call_id != call.id:
+            raise StorageError("board edit receipt does not match the current tool call")
+        return ToolResult(
+            call.id, json.dumps(asdict(receipt.card), ensure_ascii=False), tool_author
+        )
 
     def _resolve_tool(
         self,

@@ -52,6 +52,7 @@ from aodev_core.session_panel import SessionPanel
 from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
 
 if TYPE_CHECKING:
+    from aodev_core.board_edits import BoardEditPreview, BoardEditReceipt
     from aodev_core.change_plans import (
         ChangePlanApproval,
         ChangePlanDetail,
@@ -713,6 +714,28 @@ class Tool(Protocol):
     spec: ToolSpec
 
     async def invoke(self, call: ToolCall) -> ToolResult: ...
+
+
+@runtime_checkable
+class BoardEditReviewTool(Tool, Protocol):
+    workspace_id: str
+
+    async def prepare_board_edit(self, call: ToolCall, preview_id: str) -> BoardEditPreview: ...
+
+
+@runtime_checkable
+class BoardEditApprovalHandler(Protocol):
+    async def approve_board_edit(
+        self,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str,
+        workspace_id: str,
+        preview: BoardEditPreview,
+    ) -> BoardEditReceipt: ...
 
 
 @runtime_checkable

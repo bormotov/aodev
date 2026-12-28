@@ -27,6 +27,13 @@ from aodev_core.authors import (
     local_human_author,
     runtime_author,
 )
+from aodev_core.board_edits import (
+    BoardEditOutcome,
+    BoardEditPreview,
+    BoardEditReceipt,
+    BoardEditStore,
+    StaleBoardEdit,
+)
 from aodev_core.change_plans import PendingChangePlan
 from aodev_core.command_history import CommandInvocationStore, TurnAdmissionStore
 from aodev_core.compaction import CompactionStore
@@ -64,6 +71,7 @@ from aodev_core.errors import (
     StorageError,
     ToolApprovalDecisionConflict,
     ToolApprovalDenied,
+    ToolArgumentError,
 )
 from aodev_core.events import (
     ModelDelta,
@@ -75,6 +83,7 @@ from aodev_core.events import (
     TurnFinished,
     TurnSuspended,
 )
+from aodev_core.kanban import BoardCardNotFound, BoardTaskType, BoardUnavailable
 from aodev_core.loop import AgentLoop
 from aodev_core.memory import DEFAULT_MEMORY_DIGEST_BUDGET_BYTES, MemoryService
 from aodev_core.memory_save import MemorySaveRequest, MemorySaveTrigger, save_session_memory
@@ -280,6 +289,8 @@ class _TurnState:
     group_turn: bool = False
     partial_visible_text: str = ""
     partial_author: Author | None = None
+    board_edit_user: Author | None = None
+    board_edit_request_id: str | None = None
 
 
 class TurnRunner:
@@ -290,6 +301,8 @@ class TurnRunner:
         *,
         store: SessionStore,
         turn_store: TurnStore,
+        board_types: tuple[BoardTaskType, ...] | None = None,
+        board_edits_enabled: bool = False,
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
         integrations: IntegrationProvider | None = None,
@@ -322,6 +335,8 @@ class TurnRunner:
         settings: ServerSettings,
     ) -> None:
         self._store = store
+        self._board_types = board_types
+        self._board_edits_enabled = board_edits_enabled
         self._ideas_runs: dict[str, tuple[IdeasRun, asyncio.Task[None]]] = {}
         self._review_runs: dict[str, tuple[ReviewRun, asyncio.Task[None]]] = {}
         self._debate_runs: dict[str, tuple[DebateRun, asyncio.Task[None]]] = {}
@@ -1644,6 +1659,21 @@ class TurnRunner:
             )
             workspace_roots = await self._plan_workspace_roots()
             human_input = None if session.assignment is not None else _HUMAN_INPUT
+            if self._board_edits_enabled and human_input is not None:
+                incoming = user_message or next(
+                    (
+                        message
+                        for message in session.messages
+                        if message.id == state.turn.input_message_id
+                    ),
+                    None,
+                )
+                if (
+                    isinstance(incoming, UserMessage)
+                    and incoming.author is not None
+                    and incoming.author.kind == HUMAN_KIND
+                ):
+                    state.board_edit_user = incoming.author
             context = await session_skill_context(
                 self._store, session, self._skill_context, workspace_roots
             )
@@ -1719,7 +1749,12 @@ class TurnRunner:
                 self._built_in_skill_roots,
                 memory_tools_service=self._memory_tools_service,
                 board_tools=await board_tools_for_turn(
-                    self._store, session, backend.capabilities.tool_mode, agent.id
+                    self._store,
+                    session,
+                    backend.capabilities.tool_mode,
+                    agent.id,
+                    task_types=self._board_types,
+                    review_available=state.board_edit_user is not None,
                 ),
                 ask_user_eligible=(
                     self._user_input_guide_enabled
@@ -2417,8 +2452,142 @@ class TurnRunner:
             raise ToolApprovalDenied("The user declined this tool call.")
         return resolved.approval_id
 
+    async def approve_board_edit(
+        self,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str,
+        workspace_id: str,
+        preview: BoardEditPreview,
+    ) -> BoardEditReceipt:
+        state = self._turns.get(turn_id)
+        approvals = self._tool_approval_store()
+        store = self._store
+        if (
+            not self._board_edits_enabled
+            or approvals is None
+            or not isinstance(store, BoardEditStore)
+            or state is None
+            or state.terminal
+            or state.board_edit_user is None
+            or state.turn.session_id != session_id
+            or state.turn.participant_id != participant_id
+        ):
+            raise ToolArgumentError("This board edit requires an interactive user approval.")
+        now = self._clock.now().isoformat()
+        request = ToolApprovalRequest(
+            id=self._ids.new_id(),
+            session_id=session_id,
+            turn_id=turn_id,
+            participant_id=participant_id,
+            tool_call_id=call.id,
+            tool_id=tool_author.id,
+            tool_name=call.label or call.name,
+            eligible_for_reuse=False,
+            preview=preview,
+            created_at=now,
+            updated_at=now,
+        )
+        future: asyncio.Future[ToolApprovalRequest] = asyncio.get_running_loop().create_future()
+        try:
+            async with self._input_lock(turn_id):
+                try:
+                    await store.create_board_edit_request(
+                        request, workspace_id, state.board_edit_user, preview
+                    )
+                except StaleBoardEdit:
+                    raise ToolArgumentError(
+                        "The card changed. Read it again before proposing a new edit."
+                    ) from None
+                except (ProjectNotFound, BoardUnavailable, BoardCardNotFound):
+                    raise ToolArgumentError(
+                        "The session's project board or card is unavailable."
+                    ) from None
+                state.board_edit_request_id = request.id
+                self._tool_approval_waiters[request.id] = future
+                await state.log.append(
+                    event_models.TurnEvent(
+                        type=event_models.Type.tool_approval_requested,
+                        turn_id=turn_id,
+                        participant_id=participant_id,
+                        approval_request=tool_approval_request_to_json(request),
+                    )
+                )
+                state.event_count += 1
+            while not future.done():
+                await asyncio.wait({future}, timeout=0.25)
+                if not future.done():
+                    saved = await approvals.get_tool_approval_request(session_id, request.id)
+                    if saved is None:
+                        raise ToolApprovalDenied("The board edit review is unavailable.")
+                    if saved.board_edit_outcome is not None:
+                        await self._publish_board_edit_resolution(saved)
+            resolved = future.result()
+        except asyncio.CancelledError:
+            await approvals.close_tool_approval_requests(
+                turn_id, ToolApprovalRequestStatus.cancelled, self._clock.now().isoformat()
+            )
+            await self._publish_terminal_board_edit(state)
+            raise
+        finally:
+            self._tool_approval_waiters.pop(request.id, None)
+            state.board_edit_request_id = None
+        if resolved.edit_receipt is not None:
+            return resolved.edit_receipt
+        if resolved.board_edit_outcome is BoardEditOutcome.stale:
+            raise ToolApprovalDenied("The card changed. Read it again before proposing a new edit.")
+        if resolved.board_edit_outcome is BoardEditOutcome.denied:
+            raise ToolApprovalDenied("The user declined this board edit.")
+        raise ToolApprovalDenied("The board edit review ended without applying the change.")
+
+    async def _publish_terminal_board_edit(self, state: _TurnState) -> None:
+        request_id = state.board_edit_request_id
+        approvals = self._tool_approval_store()
+        if request_id is None or approvals is None:
+            return
+        try:
+            request = await approvals.get_tool_approval_request(state.turn.session_id, request_id)
+        except SessionNotFound:
+            return
+        if request is not None:
+            await self._publish_board_edit_resolution(request)
+
+    async def _publish_board_edit_resolution(self, request: ToolApprovalRequest) -> None:
+        async with self._input_lock(request.turn_id):
+            state = self._turns.get(request.turn_id)
+            future = self._tool_approval_waiters.get(request.id)
+            outcome = request.board_edit_outcome
+            if state is None or future is None or future.done() or outcome is None:
+                return
+            approval_outcome = {
+                BoardEditOutcome.applied: "allow_once",
+                BoardEditOutcome.denied: "denied",
+                BoardEditOutcome.stale: "failed",
+            }.get(outcome, outcome.value)
+            await state.log.append(
+                event_models.TurnEvent(
+                    type=event_models.Type.tool_approval_resolved,
+                    turn_id=request.turn_id,
+                    participant_id=request.participant_id,
+                    approval_request=tool_approval_request_to_json(request),
+                    approval_outcome=approval_outcome,
+                    edit_outcome=outcome.value,
+                )
+            )
+            state.event_count += 1
+            future.set_result(request)
+
     async def answer_tool_approval(
-        self, session_id: str, request_id: str, decision: str
+        self,
+        session_id: str,
+        request_id: str,
+        decision: str,
+        *,
+        preview_id: str | None = None,
+        user: Author | None = None,
     ) -> ToolApprovalResolution | None:
         """Resolve a request once and wake only the in-process call admission."""
         store = self._tool_approval_store()
@@ -2427,6 +2596,37 @@ class TurnRunner:
         request = await store.get_tool_approval_request(session_id, request_id)
         if request is None:
             return None
+        if request.preview is not None:
+            boards = self._store
+            if (
+                not self._board_edits_enabled
+                or user is None
+                or not isinstance(boards, BoardEditStore)
+            ):
+                return None
+            async with self._input_lock(request.turn_id):
+                saved_review = await boards.resolve_board_edit_request(
+                    session_id,
+                    request_id,
+                    user,
+                    decision,
+                    preview_id,
+                    self._clock.now().isoformat(),
+                    self._board_types or (BoardTaskType.TASK,),
+                )
+            if saved_review is None:
+                return None
+            if saved_review.changed:
+                for resolved_request in (saved_review.request, *saved_review.invalidated):
+                    await self._publish_board_edit_resolution(resolved_request)
+            return ToolApprovalResolution(
+                request_id,
+                request.turn_id,
+                "denied" if decision == "deny" else decision,
+                edit_outcome=saved_review.outcome,
+            )
+        if preview_id is not None:
+            raise ValueError("ordinary approvals do not have a preview")
         state = self._turns.get(request.turn_id)
         if request.status is ToolApprovalRequestStatus.pending and (
             state is None or state.terminal
@@ -2959,6 +3159,7 @@ class TurnRunner:
                 state.turn.id,
                 finished_at=state.finished_at or self._clock.now().isoformat(),
             )
+        await self._publish_terminal_board_edit(state)
         await state.log.append(
             event_from_core(
                 TurnFailed(
@@ -3005,6 +3206,7 @@ class TurnRunner:
         await self._launch_group_successor(state)
 
     async def _publish_cancellation(self, state: _TurnState) -> None:
+        await self._publish_terminal_board_edit(state)
         turn = turn_to_dto(state.turn)
         event_turn = event_models.Turn.model_validate(turn.model_dump(mode="json"))
         await state.log.append(

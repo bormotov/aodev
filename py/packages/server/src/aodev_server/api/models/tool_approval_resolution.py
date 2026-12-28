@@ -14,6 +14,11 @@ class Outcome(Enum):
     denied = "denied"
 
 
+class EditOutcome(Enum):
+    applied = "applied"
+    denied = "denied"
+
+
 class ToolApprovalResolution(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -21,6 +26,7 @@ class ToolApprovalResolution(BaseModel):
     request_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     outcome: Outcome
+    edit_outcome: EditOutcome | None = None
     approval_id: str | None = Field(
         None,
         description=("Created reusable approval, present only for allow_in_session."),

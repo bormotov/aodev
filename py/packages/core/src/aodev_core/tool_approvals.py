@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from aodev_core.board_edits import BoardEditOutcome, BoardEditPreview, BoardEditReceipt
+
 
 class ToolApprovalRequestStatus(StrEnum):
     pending = "pending"
@@ -31,6 +33,9 @@ class ToolApprovalRequest:
     approval_id: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
+    preview: BoardEditPreview | None = None
+    edit_outcome: BoardEditOutcome | None = None
+    edit_receipt: BoardEditReceipt | None = None
 
     def __post_init__(self) -> None:
         if not all(
@@ -52,6 +57,20 @@ class ToolApprovalRequest:
             raise ValueError("tool approval request status must be typed")
         if self.decision not in (None, "allow_once", "allow_in_session", "deny"):
             raise ValueError("invalid tool approval decision")
+        if self.preview is not None and self.eligible_for_reuse:
+            raise ValueError("board edit requests cannot be reused")
+
+    @property
+    def board_edit_outcome(self) -> BoardEditOutcome | None:
+        if self.edit_outcome is not None or self.preview is None:
+            return self.edit_outcome
+        if self.status in (
+            ToolApprovalRequestStatus.cancelled,
+            ToolApprovalRequestStatus.failed,
+            ToolApprovalRequestStatus.expired,
+        ):
+            return BoardEditOutcome(self.status.value)
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,3 +81,4 @@ class ToolApprovalResolution:
     turn_id: str
     outcome: str
     approval_id: str | None = None
+    edit_outcome: BoardEditOutcome | None = None

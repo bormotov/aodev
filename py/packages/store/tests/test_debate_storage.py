@@ -117,8 +117,8 @@ async def test_debate_migration_preserves_legacy_runs_and_retries(
         assert conn.execute("PRAGMA user_version").fetchone() == (legacy_version,)
 
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == sqlite_store.DEBATE_SCHEMA_VERSION
-    assert await SqliteSessionStore(path).schema_version() == sqlite_store.DEBATE_SCHEMA_VERSION
+    assert await store.schema_version() == sqlite_store.SCHEMA_VERSION
+    assert await SqliteSessionStore(path).schema_version() == sqlite_store.SCHEMA_VERSION
     assert await asyncio.to_thread(backup_path.read_bytes) == backup_before
     with closing(sqlite3.connect(backup_path)) as backup:
         assert backup.execute("PRAGMA user_version").fetchone() == (legacy_version,)
@@ -156,7 +156,7 @@ async def test_debate_migration_preserves_legacy_runs_and_retries(
 async def test_debate_schema_refuses_newer_database(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
     with closing(sqlite3.connect(path)) as conn:
-        conn.execute(f"PRAGMA user_version = {sqlite_store.DEBATE_SCHEMA_VERSION + 1}")
+        conn.execute(f"PRAGMA user_version = {sqlite_store.SCHEMA_VERSION + 1}")
     with pytest.raises(StorageError, match="newer"):
         await SqliteSessionStore(path).schema_version()
 

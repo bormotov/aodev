@@ -923,6 +923,37 @@ export const text = {
   allowToolOnce: "Allow once",
   allowToolInChat: "Allow in this chat",
   denyToolApproval: "Deny",
+  toolApprovalSubmitFailed: "Could not answer the approval request. Try again.",
+  toolApprovalAlreadyResolved:
+    "This approval request is no longer pending. The conversation was refreshed.",
+  boardEditReviewLabel: "Board edit review",
+  boardEditRequestedBy: (who: string) => `Board edit requested by ${who}`,
+  boardEditProject: "Project",
+  boardEditCard: "Card",
+  boardEditReason: "Reason",
+  boardEditFields: {
+    title: "Title",
+    task_type: "Type",
+    description: "Description",
+  },
+  boardEditDiff: (field: string) => `${field} changes`,
+  applyBoardEdit: "Apply changes",
+  rejectBoardEdit: "Reject",
+  boardEditPreviewUnavailable:
+    "This edit preview is incomplete or unavailable. It cannot be applied from this chat.",
+  boardEditStale:
+    "The card changed before this proposal could be applied. Ask the agent to review the current card and propose a new edit.",
+  boardEditOutcomeApplied: "Applied",
+  boardEditOutcomeDenied: "Rejected",
+  boardEditOutcomeStale: "Card changed — stale",
+  boardEditOutcomeCancelled: "Cancelled",
+  boardEditOutcomeFailed: "Failed",
+  boardEditOutcomeExpired: "Expired",
+  boardEditReusableUnavailable:
+    "Board edits require a separate decision each time.",
+  boardEditSubmitFailed:
+    "Could not submit the board edit decision. Nothing was applied; try again.",
+  loadBoardEditHistoryError: "Could not load board edit reviews.",
   memoryDelete: "Mark as deleted",
   memoryDeleteTitle: "Delete this memory entry?",
   memoryDeleteDescription: (entry: string) => `Mark “${entry}” as deleted?`,

@@ -99,7 +99,10 @@ def is_supported_tool_schema(parameters: Mapping[str, Any]) -> bool:
     for prop in properties.values():
         if not isinstance(prop, Mapping):
             return False
-        if prop.get("type") not in _JSON_TO_PYTHON:
+        kind = prop.get("type")
+        if kind == ["string", "null"]:
+            continue
+        if not isinstance(kind, str) or kind not in _JSON_TO_PYTHON:
             return False
     return True
 
@@ -131,11 +134,20 @@ def synthesize_tool_callable(
     parameters: list[inspect.Parameter] = []
     annotations: dict[str, Any] = {}
     notes: list[str] = []
+    nullable_text: set[str] = set()
     for name, prop in properties.items():
         prop = prop if isinstance(prop, Mapping) else {}
-        python_type = _JSON_TO_PYTHON.get(prop.get("type"), str)
-        annotations[name] = python_type
+        kind = prop.get("type")
         detail = str(prop.get("description", "")).strip()
+        if kind == ["string", "null"]:
+            nullable_text.add(name)
+            python_type = str
+            detail = (
+                f"{detail} Encode this value as a JSON string literal, or use the text null."
+            ).strip()
+        else:
+            python_type = _JSON_TO_PYTHON.get(kind, str)
+        annotations[name] = python_type
         if "enum" in prop:
             enum_text = "|".join(str(value) for value in prop["enum"])
             detail = f"{detail}; one of: {enum_text}" if detail else f"one of: {enum_text}"
@@ -160,6 +172,15 @@ def synthesize_tool_callable(
             arguments = dict(args[0])
         else:
             arguments = dict(kwargs)
+        for name in nullable_text & arguments.keys():
+            if isinstance(arguments[name], str):
+                try:
+                    decoded = json.loads(arguments[name])
+                except ValueError:
+                    return f"[tool error] {name} must be a JSON string literal or null."
+                if decoded is not None and not isinstance(decoded, str):
+                    return f"[tool error] {name} must be a JSON string literal or null."
+                arguments[name] = decoded
         call = ToolCall(id=f"call-{uuid4().hex[:12]}", name=spec.name, arguments=arguments)
         return on_call(call)
 

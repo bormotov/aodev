@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -12,6 +12,14 @@ from aodev_core.agent_roles import (
     AgentRole,
     AgentRoleReference,
     RoleId,
+)
+from aodev_core.board_edits import (
+    BoardEditOutcome,
+    BoardEditPreview,
+    BoardEditReceipt,
+    BoardEditResolution,
+    BoardEditReview,
+    validate_board_edit_decision,
 )
 from aodev_core.catalog_order import name_id_page
 from aodev_core.command_history import (
@@ -73,12 +81,26 @@ from aodev_core.errors import (
     ToolApprovalDecisionConflict,
 )
 from aodev_core.integrations import IntegrationSettings
-from aodev_core.kanban import BoardSessionState
+from aodev_core.kanban import (
+    DEFAULT_COLUMNS,
+    BoardAction,
+    BoardCard,
+    BoardCardNotFound,
+    BoardColumn,
+    BoardColumnNotFound,
+    BoardCreationConflict,
+    BoardSessionState,
+    BoardTaskType,
+    BoardUnavailable,
+    ColumnRole,
+    ProjectBoard,
+    board_destination,
+)
 from aodev_core.mentions import mention_eligible
 from aodev_core.openspec import OpenSpecSessionEvent
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
-from aodev_core.session_panel import SessionPanel
+from aodev_core.session_panel import BoardSessionEvent, SessionPanel
 from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
 from aodev_core.user_input import (
     UserInputAnswer,
@@ -159,6 +181,13 @@ class _CompactionReservation:
     claimed_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class _BoardCardRecord:
+    current: BoardCard
+    created: BoardCard
+    revision: int = 1
+
+
 class InMemorySessionStore:
     """Keeps sessions and their ordered history for the process lifetime."""
 
@@ -174,6 +203,11 @@ class InMemorySessionStore:
         self._roles: dict[RoleId, AgentRole] = {}
         self._integrations: dict[str, IntegrationSettings] = {}
         self._projects: dict[str, Project] = {}
+        self._board_columns: dict[str, dict[ColumnRole, BoardColumn]] = {}
+        self._board_cards: dict[str, dict[str, _BoardCardRecord]] = {}
+        self._board_creations: dict[str, dict[str, str]] = {}
+        self._board_feed: dict[str, list[tuple[datetime, int]]] = {}
+        self._board_edit_users: dict[str, Author] = {}
         self._inline_successors: dict[str, str] = {}
         self._sessions: dict[str, _Record] = {}
         self._system_inputs: dict[tuple[str, str], tuple[DeferredSystemInput, str | None]] = {}
@@ -274,15 +308,18 @@ class InMemorySessionStore:
             name=updated.name,
             directory=updated.directory,
             openspec_enabled=updated.openspec_enabled,
+            board_enabled=updated.board_enabled,
         ):
             raise ValueError(
-                "a project edit can change only its name, directory and OpenSpec switch"
+                "a project edit can change only its name, directory and feature switches"
             )
         if updated.name != current.name:
             updated = replace(updated, name=updated.name.strip())
             if updated.name != current.name.strip():
                 self._require_available_project_name(updated)
         self._projects[project_id] = updated
+        if updated.board_enabled != current.board_enabled:
+            self._board_switch_changed(updated)
         if updated.openspec_enabled != current.openspec_enabled:
             self._record_openspec_event(project_id)
         return updated
@@ -315,6 +352,170 @@ class InMemorySessionStore:
         if any(record.project_id == project_id for record in self._sessions.values()):
             raise ProjectInUse(project_id)
         del self._projects[project_id]
+        self._board_columns.pop(project_id, None)
+        self._board_cards.pop(project_id, None)
+        self._board_creations.pop(project_id, None)
+        self._board_feed.pop(project_id, None)
+
+    async def is_board_enabled(self, workspace_id: str, project_id: str) -> bool:
+        return (await self.get_project(project_id, workspace_id=workspace_id)).board_enabled
+
+    async def set_board_enabled(self, workspace_id: str, project_id: str, enabled: bool) -> None:
+        await self.patch_project(
+            workspace_id, project_id, lambda project: replace(project, board_enabled=enabled)
+        )
+
+    def _board_switch_changed(self, project: Project) -> None:
+        if project.board_enabled:
+            if project.id not in self._board_columns:
+                self._board_columns[project.id] = {
+                    role: BoardColumn(self._ids.new_id(), role, label)
+                    for role, label in DEFAULT_COLUMNS
+                }
+                self._board_cards[project.id] = {}
+                self._board_creations[project.id] = {}
+        else:
+            self._close_board_reviews(project.id, outcome=BoardEditOutcome.failed)
+        self._record_board_event(project.id)
+
+    def _record_board_event(self, project_id: str) -> None:
+        self._session_event_sequence += 1
+        self._board_feed.setdefault(project_id, []).append(
+            (self._clock.now(), self._session_event_sequence)
+        )
+
+    def _require_enabled_board(self, workspace_id: str, project_id: str) -> None:
+        self._ensure_open()
+        if not self._require_project(project_id, workspace_id).board_enabled:
+            raise BoardUnavailable("project board is disabled")
+
+    def _board_card_record(
+        self, workspace_id: str, project_id: str, card_id: str
+    ) -> _BoardCardRecord:
+        self._require_enabled_board(workspace_id, project_id)
+        try:
+            return self._board_cards[project_id][card_id]
+        except KeyError:
+            raise BoardCardNotFound("card does not belong to the project board") from None
+
+    async def get_board(self, workspace_id: str, project_id: str) -> ProjectBoard:
+        self._require_enabled_board(workspace_id, project_id)
+        return ProjectBoard(
+            project_id,
+            tuple(self._board_columns[project_id].values()),
+            tuple(record.current for _, record in sorted(self._board_cards[project_id].items())),
+        )
+
+    async def rename_board_column(
+        self, workspace_id: str, project_id: str, column_id: str, label: str
+    ) -> BoardColumn:
+        self._require_enabled_board(workspace_id, project_id)
+        columns = self._board_columns[project_id]
+        current = next((column for column in columns.values() if column.id == column_id), None)
+        if current is None:
+            raise BoardColumnNotFound("column does not belong to the project board")
+        updated = replace(current, label=label)
+        columns[updated.role] = updated
+        self._record_board_event(project_id)
+        return updated
+
+    async def create_board_card(
+        self,
+        workspace_id: str,
+        project_id: str,
+        *,
+        creation_id: str,
+        title: str,
+        description: str | None = None,
+        task_type: BoardTaskType = BoardTaskType.TASK,
+    ) -> BoardCard:
+        self._require_enabled_board(workspace_id, project_id)
+        if not creation_id.strip():
+            raise ValueError("creation identifier must be nonblank")
+        task_type = BoardTaskType(task_type)
+        creations = self._board_creations[project_id]
+        cards = self._board_cards[project_id]
+        if creation_id in creations:
+            record = cards[creations[creation_id]]
+            original = record.created
+            if (original.title, original.description, original.task_type) != (
+                title,
+                description,
+                task_type,
+            ):
+                raise BoardCreationConflict("creation identifier already used with different input")
+            return record.current
+        card = BoardCard(
+            self._ids.new_id(),
+            self._board_columns[project_id][ColumnRole.BACKLOG].id,
+            title,
+            description,
+            task_type=task_type,
+        )
+        creations[creation_id] = card.id
+        cards[card.id] = _BoardCardRecord(card, card)
+        self._record_board_event(project_id)
+        return card
+
+    async def get_board_card_revision(
+        self, workspace_id: str, project_id: str, card_id: str
+    ) -> tuple[BoardCard, int]:
+        record = self._board_card_record(workspace_id, project_id, card_id)
+        return record.current, record.revision
+
+    async def get_board_card(self, workspace_id: str, project_id: str, card_id: str) -> BoardCard:
+        return self._board_card_record(workspace_id, project_id, card_id).current
+
+    def _write_board_card(
+        self, project_id: str, updated: BoardCard, *, updated_at: str | None = None
+    ) -> tuple[ToolApprovalRequest, ...]:
+        cards = self._board_cards[project_id]
+        record = cards[updated.id]
+        if updated == record.current:
+            return ()
+        cards[updated.id] = replace(record, current=updated, revision=record.revision + 1)
+        self._record_board_event(project_id)
+        return self._close_board_reviews(
+            project_id,
+            card_id=updated.id,
+            revision=record.revision,
+            outcome=BoardEditOutcome.stale,
+            updated_at=updated_at,
+        )
+
+    async def update_board_card_task_type(
+        self, workspace_id: str, project_id: str, card_id: str, task_type: BoardTaskType
+    ) -> BoardCard:
+        record = self._board_card_record(workspace_id, project_id, card_id)
+        updated = replace(record.current, task_type=BoardTaskType(task_type))
+        self._write_board_card(project_id, updated)
+        return updated
+
+    def _move_board_card(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        action: BoardAction,
+        taker: Author | None = None,
+    ) -> BoardCard:
+        card = self._board_card_record(workspace_id, project_id, card_id).current
+        columns = self._board_columns[project_id]
+        source = next(column for column in columns.values() if column.id == card.column_id)
+        destination = columns[board_destination(source.role, action)]
+        updated = replace(card, column_id=destination.id, taker=taker or card.taker)
+        self._write_board_card(project_id, updated)
+        return updated
+
+    async def take_board_card(
+        self, workspace_id: str, project_id: str, card_id: str, taker: Author
+    ) -> BoardCard:
+        return self._move_board_card(workspace_id, project_id, card_id, BoardAction.TAKE, taker)
+
+    async def finish_board_card(
+        self, workspace_id: str, project_id: str, card_id: str
+    ) -> BoardCard:
+        return self._move_board_card(workspace_id, project_id, card_id, BoardAction.FINISH)
 
     async def bind_project_legacy_scope(self, project_id: str, scope_id: str) -> Project:
         self._ensure_open()
@@ -1321,6 +1522,10 @@ class InMemorySessionStore:
                 for timestamp, sequence, project_id in self._openspec_feed.get(
                     record.project_id, ()
                 )
+            )
+            entries.extend(
+                (timestamp, BoardSessionEvent(sequence, session_id, record.project_id))
+                for timestamp, sequence in self._board_feed.get(record.project_id, ())
             )
         entries.sort(key=lambda item: item[1].sequence)
         return entries
@@ -2419,6 +2624,11 @@ class InMemorySessionStore:
             for request_id, request in self._tool_approval_requests.items()
             if request.session_id != session_id
         }
+        self._board_edit_users = {
+            request_id: user
+            for request_id, user in self._board_edit_users.items()
+            if request_id in self._tool_approval_requests
+        }
         self._compaction_reservations.pop(session_id, None)
         self._command_event_ids.difference_update(
             event.id for event in self._command_events.pop(session_id, ())
@@ -2518,6 +2728,11 @@ class InMemorySessionStore:
         return len(ids)
 
     async def create_tool_approval_request(self, request: ToolApprovalRequest) -> None:
+        if request.preview is not None:
+            raise ValueError("board edit requests require reviewed admission")
+        self._add_tool_approval_request(request)
+
+    def _add_tool_approval_request(self, request: ToolApprovalRequest) -> None:
         self._ensure_open()
         record = self._sessions.get(request.session_id)
         turn = self._turns.get(request.turn_id)
@@ -2527,7 +2742,7 @@ class InMemorySessionStore:
             raise SessionConflict(request.session_id)
         if request.participant_id not in record.participant_ids():
             raise ParticipantReferenceError(request.participant_id, request.session_id)
-        if any(
+        if request.id in self._tool_approval_requests or any(
             current.turn_id == request.turn_id and current.tool_call_id == request.tool_call_id
             for current in self._tool_approval_requests.values()
         ):
@@ -2572,6 +2787,8 @@ class InMemorySessionStore:
         request = await self.get_tool_approval_request(session_id, request_id)
         if request is None:
             return None
+        if request.preview is not None:
+            raise ValueError("board edit requests require an exact review decision")
         if request.status is not ToolApprovalRequestStatus.pending:
             if (
                 request.status is ToolApprovalRequestStatus.answered
@@ -2606,6 +2823,157 @@ class InMemorySessionStore:
         )
         self._tool_approval_requests[request_id] = resolved
         return resolved, True
+
+    def _close_board_reviews(
+        self,
+        project_id: str,
+        *,
+        outcome: BoardEditOutcome,
+        card_id: str | None = None,
+        revision: int | None = None,
+        updated_at: str | None = None,
+    ) -> tuple[ToolApprovalRequest, ...]:
+        closed = []
+        for request in self._tool_approval_requests.values():
+            preview = request.preview
+            if (
+                request.status is ToolApprovalRequestStatus.pending
+                and preview is not None
+                and preview.project_id == project_id
+                and (
+                    card_id is None or (preview.card_id == card_id and preview.revision == revision)
+                )
+            ):
+                resolved = replace(
+                    request,
+                    status=ToolApprovalRequestStatus.failed,
+                    edit_outcome=outcome,
+                    updated_at=updated_at or self._clock.now().isoformat(),
+                )
+                self._tool_approval_requests[request.id] = resolved
+                closed.append(resolved)
+        return tuple(closed)
+
+    async def create_board_edit_request(
+        self,
+        request: ToolApprovalRequest,
+        workspace_id: str,
+        intended_user: Author,
+        preview: BoardEditPreview,
+    ) -> None:
+        record = self._sessions.get(request.session_id)
+        if record is None or record.project_id != preview.project_id:
+            raise SessionNotFound(request.session_id)
+        card = self._board_card_record(workspace_id, preview.project_id, preview.card_id)
+        preview.apply(card.current, card.revision)
+        self._add_tool_approval_request(replace(request, preview=preview))
+        self._board_edit_users[request.id] = intended_user
+
+    async def resolve_board_edit_request(
+        self,
+        session_id: str,
+        request_id: str,
+        user: Author,
+        decision: str,
+        preview_id: str | None,
+        updated_at: str,
+        allowed_types: Collection[BoardTaskType],
+    ) -> BoardEditResolution | None:
+        request = await self.get_tool_approval_request(session_id, request_id)
+        if request is None or request.preview is None or self._board_edit_users[request_id] != user:
+            return None
+        preview = request.preview
+        if request.status is not ToolApprovalRequestStatus.pending:
+            if (
+                request.status is not ToolApprovalRequestStatus.answered
+                or request.decision != decision
+            ):
+                raise ToolApprovalDecisionConflict(request.status.value)
+            validate_board_edit_decision(preview, decision, preview_id)
+            assert request.edit_outcome is not None
+            return BoardEditResolution(request, request.edit_outcome, request.edit_receipt, False)
+        validate_board_edit_decision(preview, decision, preview_id)
+        turn = self._turns.get(request.turn_id)
+        project = self._projects.get(preview.project_id)
+        if (
+            turn is None
+            or turn.status != "running"
+            or project is None
+            or not project.board_enabled
+            or self._sessions[session_id].project_id != project.id
+        ):
+            self._tool_approval_requests[request_id] = replace(
+                request, status=ToolApprovalRequestStatus.failed, updated_at=updated_at
+            )
+            raise ToolApprovalDecisionConflict("review no longer actionable")
+        receipt = None
+        outcome = BoardEditOutcome.denied
+        if decision == "allow_once":
+            card = self._board_cards[project.id][preview.card_id]
+            updated = preview.apply(card.current, card.revision)
+            if (
+                updated.task_type != card.current.task_type
+                and updated.task_type not in allowed_types
+            ):
+                self._tool_approval_requests[request_id] = replace(
+                    request, status=ToolApprovalRequestStatus.failed, updated_at=updated_at
+                )
+                raise ToolApprovalDecisionConflict("reviewed type is unavailable")
+            receipt = BoardEditReceipt(request_id, request.tool_call_id, updated)
+            outcome = BoardEditOutcome.applied
+        saved = replace(
+            request,
+            status=ToolApprovalRequestStatus.answered,
+            decision=decision,
+            updated_at=updated_at,
+            edit_outcome=outcome,
+            edit_receipt=receipt,
+        )
+        self._tool_approval_requests[request_id] = saved
+        invalidated = (
+            self._write_board_card(project.id, receipt.card, updated_at=updated_at)
+            if receipt is not None
+            else ()
+        )
+        return BoardEditResolution(saved, outcome, receipt, True, invalidated)
+
+    async def list_board_edit_reviews(
+        self, session_id: str, limit: int, cursor: str | None
+    ) -> Page[BoardEditReview]:
+        self._ensure_open()
+        if session_id not in self._sessions:
+            raise SessionNotFound(session_id)
+        if not 1 <= limit <= 200:
+            raise ValueError("review page limit must be between 1 and 200")
+        reviews = []
+        for item in self._tool_approval_requests.values():
+            if item.session_id != session_id or item.preview is None:
+                continue
+            outcome = item.board_edit_outcome
+            if outcome is not None and item.updated_at is not None:
+                reviews.append(
+                    BoardEditReview(
+                        item.id,
+                        item.turn_id,
+                        item.participant_id,
+                        item.tool_call_id,
+                        item.preview,
+                        item.updated_at,
+                        outcome,
+                    )
+                )
+        reviews.sort(key=lambda review: (review.resolved_at, review.request_id), reverse=True)
+        if cursor is not None:
+            try:
+                start = next(
+                    index for index, review in enumerate(reviews) if review.request_id == cursor
+                )
+            except StopIteration:
+                raise ValueError("invalid board edit review cursor") from None
+            reviews = reviews[start + 1 :]
+        return Page(
+            tuple(reviews[:limit]), reviews[limit - 1].request_id if len(reviews) > limit else None
+        )
 
     async def close_tool_approval_requests(
         self, turn_id: str, status: ToolApprovalRequestStatus, updated_at: str

@@ -2038,7 +2038,12 @@ def test_cli_continues_project_session_with_board_tools(tmp_path, monkeypatch):
 
     async def stream(self, request):
         assert {INSPECT, ADD, TAKE, FINISH, "load_skill"} <= {tool.name for tool in request.tools}
-        assert all(name in request.messages[0].text for name in BOARD_GUIDES)
+        assert all(
+            name in request.messages[0].text
+            for name, tool in BOARD_GUIDES.items()
+            if tool in {INSPECT, ADD, TAKE, FINISH}
+        )
+        assert "editing-project-board-card" not in request.messages[0].text
         yield TextDelta("Board ready.")
         yield Done()
 

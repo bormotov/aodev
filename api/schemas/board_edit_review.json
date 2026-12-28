@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_edit_review.json",
+  "title": "BoardEditReview",
+  "type": "object",
+  "required": [
+    "request_id",
+    "turn_id",
+    "participant_id",
+    "tool_call_id",
+    "preview",
+    "resolved_at",
+    "outcome"
+  ],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "turn_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "participant_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "tool_call_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "preview": {
+      "$ref": "https://aodev.dev/schemas/board_edit_preview.json"
+    },
+    "resolved_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "applied",
+        "denied",
+        "stale",
+        "cancelled",
+        "failed",
+        "expired"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

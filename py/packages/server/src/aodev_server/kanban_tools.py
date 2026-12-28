@@ -8,17 +8,21 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from aodev_core.authors import agent_author
+from aodev_core.board_edits import BoardCardEdit, BoardEditPreview, BoardEditStore
 from aodev_core.domain import Author, Session, ToolCall, ToolMode, ToolResult, ToolSpec
 from aodev_core.errors import ProjectNotFound, ToolArgumentError
 from aodev_core.kanban import (
     BoardCardNotFound,
     BoardCreationConflict,
     BoardMoveConflict,
+    BoardTaskType,
     BoardUnavailable,
     ProjectBoard,
+    ProjectBoardRunStore,
     ProjectBoardStore,
 )
 from aodev_core.protocols import ProjectStore, SessionStore, Tool
+from aodev_store import SqliteSessionStore
 
 from aodev_server.tools import checked_arguments
 
@@ -26,10 +30,12 @@ INSPECT = "project_board_inspect"
 ADD = "project_board_add"
 TAKE = "project_board_take"
 FINISH = "project_board_finish"
+UPDATE = "project_board_update"
 
 BOARD_GUIDES = {
     "working-with-project-board": INSPECT,
     "adding-project-board-card": ADD,
+    "editing-project-board-card": UPDATE,
     "taking-project-board-card": TAKE,
     "finishing-project-board-card": FINISH,
 }
@@ -71,19 +77,107 @@ class BoardTool:
         return ToolResult(call.id, json.dumps(result, ensure_ascii=False))
 
 
+@dataclass(frozen=True, slots=True)
+class ProjectBoardUpdateTool:
+    spec: ToolSpec
+    boards: BoardEditStore
+    workspace_id: str
+    project_id: str
+    project_name: str
+    task_types: tuple[BoardTaskType, ...]
+
+    async def prepare_board_edit(self, call: ToolCall, preview_id: str) -> BoardEditPreview:
+        edit = BoardCardEdit.from_arguments(call.arguments, self.task_types)
+        try:
+            card, revision = await self.boards.get_board_card_revision(
+                self.workspace_id, self.project_id, edit.card_id
+            )
+        except (ProjectNotFound, BoardUnavailable):
+            raise ToolArgumentError("The session's project board is unavailable.") from None
+        except BoardCardNotFound:
+            raise ToolArgumentError("Card not found on the session's project board.") from None
+        return BoardEditPreview.prepare(
+            edit,
+            card,
+            revision,
+            preview_id=preview_id,
+            project_id=self.project_id,
+            project_name=self.project_name,
+        )
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        raise ToolArgumentError("This board edit requires an exact user approval.")
+
+
+def _board_update_tool(
+    store: BoardEditStore,
+    workspace_id: str,
+    project_id: str,
+    project_name: str,
+    task_types: tuple[BoardTaskType, ...],
+) -> ProjectBoardUpdateTool:
+    spec = ToolSpec(
+        UPDATE,
+        "Propose a partial board card edit for the user to review.",
+        {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string", "minLength": 1},
+                "reason": {"type": "string", "minLength": 1},
+                "title": {"type": "string", "minLength": 1},
+                "description": {"type": ["string", "null"]},
+                "task_type": {"type": "string", "enum": [item.value for item in task_types]},
+            },
+            "required": ["card_id", "reason"],
+            "additionalProperties": False,
+        },
+        reusable_approval_eligible=False,
+        requires_approval=True,
+    )
+    return ProjectBoardUpdateTool(spec, store, workspace_id, project_id, project_name, task_types)
+
+
+def board_task_types(*, runs: bool, scenarios: bool) -> tuple[BoardTaskType, ...]:
+    if scenarios:
+        return tuple(BoardTaskType)
+    if runs:
+        return (
+            BoardTaskType.TASK,
+            BoardTaskType.BUG,
+            BoardTaskType.FEATURE,
+            BoardTaskType.IMPROVEMENT,
+        )
+    return (BoardTaskType.TASK,)
+
+
 def project_board_tools(
-    store: ProjectBoardStore, workspace_id: str, project_id: str, actor: Author
+    store: ProjectBoardStore,
+    workspace_id: str,
+    project_id: str,
+    actor: Author,
+    *,
+    task_types: tuple[BoardTaskType, ...] | None = None,
 ) -> tuple[Tool, ...]:
+    if task_types is None:
+        task_types = board_task_types(
+            runs=isinstance(store, ProjectBoardRunStore),
+            scenarios=isinstance(store, SqliteSessionStore),
+        )
+
     async def inspect(arguments: Mapping[str, Any]) -> dict[str, Any]:
         return board_payload(await store.get_board(workspace_id, project_id))
 
     async def add(arguments: Mapping[str, Any]) -> dict[str, Any]:
+        task_type = arguments.get("task_type", BoardTaskType.TASK)
+        if not isinstance(task_type, str) or task_type not in task_types:
+            raise ToolArgumentError("task_type must be a supported type")
         card = await store.create_board_card(
             workspace_id,
             project_id,
             creation_id=arguments["creation_id"],
             title=arguments["title"],
             description=arguments.get("description"),
+            task_type=BoardTaskType(task_type),
         )
         return asdict(card)
 
@@ -125,7 +219,13 @@ def project_board_tools(
             "Add a card to this project's backlog. Reuse the creation_id for an identical retry.",
             add,
             ("creation_id", "title"),
-            {"description": {"type": "string"}},
+            {
+                "description": {"type": "string"},
+                "task_type": {
+                    "type": "string",
+                    "enum": [task_type.value for task_type in task_types],
+                },
+            },
         ),
         bind(
             TAKE,
@@ -140,7 +240,13 @@ def project_board_tools(
 
 
 async def board_tools_for_turn(
-    store: SessionStore, session: Session, mode: ToolMode, agent_id: str
+    store: SessionStore,
+    session: Session,
+    mode: ToolMode | None,
+    agent_id: str,
+    *,
+    task_types: tuple[BoardTaskType, ...] | None = None,
+    review_available: bool = False,
 ) -> tuple[Tool, ...]:
     if (
         mode is ToolMode.none
@@ -152,4 +258,16 @@ async def board_tools_for_turn(
     project = await store.get_project(session.project_id)
     if not project.board_enabled:
         return ()
-    return project_board_tools(store, project.workspace_id, project.id, agent_author(agent_id))
+    if task_types is None:
+        task_types = board_task_types(
+            runs=isinstance(store, ProjectBoardRunStore),
+            scenarios=isinstance(store, SqliteSessionStore),
+        )
+    tools = project_board_tools(
+        store, project.workspace_id, project.id, agent_author(agent_id), task_types=task_types
+    )
+    if review_available and session.assignment is None and isinstance(store, BoardEditStore):
+        tools += (
+            _board_update_tool(store, project.workspace_id, project.id, project.name, task_types),
+        )
+    return tools

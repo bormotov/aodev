@@ -691,6 +691,29 @@ class ConformanceBackend:
         if text.startswith("[To ") and "\n" in text:
             text = text.split("\n", 1)[1]
 
+        prefix, _, payload = text.partition(" ")
+        if prefix in ("/board-add", "/board-edit", "/board-edit-after-input"):
+            arguments = json.loads(payload)
+            if isinstance(arguments, dict):
+                if prefix == "/board-edit-after-input":
+                    yield ToolCallChunk(
+                        ToolCall(
+                            id=f"conformance-board-question-{last.id}",
+                            name="ask_user",
+                            arguments={"questions": ASK_USER_QUESTIONS},
+                        )
+                    )
+                tool = "project_board_add" if prefix == "/board-add" else "project_board_update"
+                yield ToolCallChunk(
+                    ToolCall(
+                        id=f"conformance-{tool}-{last.id}",
+                        name=tool,
+                        arguments=arguments,
+                    )
+                )
+                yield _done()
+                return
+
         if text.startswith("/approval "):
             case = text.removeprefix("/approval ").strip()
             if case in {"echo-a", "echo-b", "command"}:

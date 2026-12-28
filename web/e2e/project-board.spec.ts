@@ -373,6 +373,9 @@ test("launches from the project board and shows the linked chat after returning"
   await confirm.click();
   const result = await (await launched).json();
   await expect(page).toHaveURL(new RegExp(`/sessions/${result.session_id}$`));
+  await expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
   await page.goBack();
   const linked = selected.getByRole("link", { name: /.+ · .+/ });
   await expect(linked.locator("svg path")).toBeVisible();

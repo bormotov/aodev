@@ -9,8 +9,8 @@ import pytest
 from aodev_core.domain import Capabilities, ToolCall, ToolMessage, ToolMode
 from aodev_core.inference import Done, TextDelta, ToolCallChunk
 from aodev_inference.apple_fm.sdk import is_supported_tool_schema
+from aodev_server import kanban_tools
 from aodev_server.kanban_tools import ADD, BOARD_GUIDES, FINISH, INSPECT, TAKE, project_board_tools
-from aodev_server.managed_config import resolve_configuration
 from aodev_store import SqliteSessionStore
 from starlette.testclient import TestClient
 from test_api import FakeBackend, _build_app
@@ -19,9 +19,8 @@ BOARD_TOOLS = {INSPECT, ADD, TAKE, FINISH}
 MERGE = {"content-type": "application/merge-patch+json"}
 
 
-def built_in_roots(tmp_path: Path) -> tuple[Path, ...]:
-    configuration = resolve_configuration(cwd=tmp_path, environ={})
-    return tuple(map(Path, configuration.get("disk_skills", "built_in_roots")))
+def built_in_roots() -> tuple[Path, ...]:
+    return (Path(kanban_tools.__file__).with_name("built_in_skills"),)
 
 
 def new_project(client: TestClient, name: str, *, enabled: bool = True) -> str:
@@ -227,7 +226,7 @@ def test_project_board_tool_eligibility_and_live_disable(tmp_path: Path, scenari
             store=store,
             backends={"stub": backend},
             workspace_root=tmp_path,
-            built_in_skill_roots=built_in_roots(tmp_path),
+            built_in_skill_roots=built_in_roots(),
         )
     ) as client:
         project = new_project(client, "Project", enabled=scenario != "board-disabled")
@@ -269,17 +268,21 @@ def test_shipped_guides_load_on_demand_and_use_live_board_workflow(tmp_path: Pat
                     if message.role == "system" and marker in message.text
                 )
                 guides = {entry["name"]: entry for entry in json.loads(summary)}
-                assert BOARD_GUIDES.keys() <= guides.keys()
-                for name in BOARD_GUIDES:
+                expected = {name for name, tool in BOARD_GUIDES.items() if tool in BOARD_TOOLS}
+                assert expected <= guides.keys()
+                assert "editing-project-board-card" not in guides
+                for name in expected:
                     guide = guides[name]
                     assert guide["origin"] == "built-in"
                     yield ToolCallChunk(
                         ToolCall(name, "load_skill", {"skill_id": guide["skill_id"]})
                     )
             elif self.calls == 2:
-                assert set(results) == BOARD_GUIDES.keys()
-                for name, tool in BOARD_GUIDES.items():
-                    assert f"`{tool}`" in results[name]
+                assert set(results) == {
+                    name for name, tool in BOARD_GUIDES.items() if tool in BOARD_TOOLS
+                }
+                for name, result in results.items():
+                    assert f"`{BOARD_GUIDES[name]}`" in result
                 await store.rename_board_column(
                     self.workspace_id, self.project_id, self.doing_id, "Building"
                 )
@@ -307,7 +310,7 @@ def test_shipped_guides_load_on_demand_and_use_live_board_workflow(tmp_path: Pat
         store=store,
         backends={"stub": backend},
         workspace_root=tmp_path,
-        built_in_skill_roots=built_in_roots(tmp_path),
+        built_in_skill_roots=built_in_roots(),
     )
     with TestClient(app) as client:
         project = new_project(client, "Project")
@@ -317,3 +320,134 @@ def test_shipped_guides_load_on_demand_and_use_live_board_workflow(tmp_path: Pat
         backend.doing_id = client.get(f"{project}/board").json()["columns"][1]["id"]
         run_turn(client, project)
         assert backend.calls == 4
+
+
+async def test_add_board_tool_uses_effective_type_for_retries(tmp_path: Path) -> None:
+    from aodev_core.authors import agent_author
+    from aodev_core.domain import Project
+    from aodev_core.errors import ToolArgumentError
+    from aodev_core.kanban import BoardTaskType
+
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    try:
+        await store.create_project(Project("project", "workspace", "Project"))
+        await store.set_board_enabled("workspace", "project", True)
+        [tool] = [
+            tool
+            for tool in project_board_tools(store, "workspace", "project", agent_author("agent"))
+            if tool.spec.name == ADD
+        ]
+
+        async def add(**fields):
+            arguments = {"creation_id": "original", "title": "Card"} | fields
+            return json.loads((await tool.invoke(ToolCall("call", ADD, arguments))).content)
+
+        original = await add()
+        assert original["task_type"] == "task"
+        assert await add(task_type="task") == original
+        for task_type in ("bug", "ideas", "review", "debate"):
+            card = await add(creation_id=task_type, task_type=task_type)
+            assert card["task_type"] == task_type
+            assert await add(creation_id=task_type, task_type=task_type) == card
+        for invalid in (None, True, "unknown"):
+            with pytest.raises(ToolArgumentError, match="supported type"):
+                await add(creation_id="invalid", task_type=invalid)
+        with pytest.raises(ToolArgumentError, match="different input"):
+            await add(task_type="bug")
+        [limited] = [
+            tool
+            for tool in project_board_tools(
+                store,
+                "workspace",
+                "project",
+                agent_author("agent"),
+                task_types=(BoardTaskType.TASK,),
+            )
+            if tool.spec.name == ADD
+        ]
+        with pytest.raises(ToolArgumentError, match="supported type"):
+            await limited.invoke(
+                ToolCall(
+                    "call", ADD, {"creation_id": "limited", "title": "Card", "task_type": "ideas"}
+                )
+            )
+    finally:
+        await store.aclose()
+
+
+async def test_edit_tool_prepares_each_column_without_writing(tmp_path: Path) -> None:
+    from aodev_core.authors import local_human_author
+    from aodev_core.domain import AgentConfig, Project
+    from aodev_core.errors import ToolArgumentError
+    from aodev_server.kanban_tools import UPDATE, ProjectBoardUpdateTool, board_tools_for_turn
+
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    scope = ("workspace", "project")
+    try:
+        for project_id in ("project", "other"):
+            await store.create_project(Project(project_id, scope[0], project_id))
+            await store.set_board_enabled(scope[0], project_id, True)
+        agent = AgentConfig("agent", "Agent")
+        session = await store.create(agent, workspace_id=scope[0], project_id=scope[1])
+        offered = await board_tools_for_turn(store, session, ToolMode.client, agent.id)
+        assert {tool.spec.name for tool in offered} == BOARD_TOOLS
+        offered = await board_tools_for_turn(
+            store, session, ToolMode.client, agent.id, review_available=True
+        )
+        [tool] = [tool for tool in offered if tool.spec.name == UPDATE]
+        assert isinstance(tool, ProjectBoardUpdateTool)
+        assert tool.spec.requires_approval and not tool.spec.reusable_approval_eligible
+        card = await store.create_board_card(*scope, creation_id="card", title="Original")
+        foreign = await store.create_board_card(
+            scope[0], "other", creation_id="card", title="Foreign"
+        )
+        arguments = {
+            "card_id": card.id,
+            "reason": "Update assignment",
+            "description": "More detail",
+        }
+        call = ToolCall("call", UPDATE, arguments)
+        for patch, message in (
+            ({"card_id": foreign.id}, "Card not found"),
+            ({"confirmed": True}, "unexpected"),
+            ({"description": None}, "does not change"),
+        ):
+            with pytest.raises(ToolArgumentError, match=message):
+                await tool.prepare_board_edit(ToolCall("invalid", UPDATE, arguments | patch), "id")
+        with pytest.raises(ToolArgumentError, match="exact user approval"):
+            await tool.invoke(call)
+        for revision in range(1, 4):
+            comparison = await tool.prepare_board_edit(call, "preview")
+            assert comparison.revision == revision
+            assert comparison.changes[0].after == "More detail"
+            saved = await store.get_board_card(*scope, card.id)
+            assert saved.description is None
+            if revision == 1:
+                await store.take_board_card(*scope, card.id, local_human_author())
+            elif revision == 2:
+                await store.finish_board_card(*scope, card.id)
+        assert (
+            await board_tools_for_turn(
+                store, session, ToolMode.none, agent.id, review_available=True
+            )
+            == ()
+        )
+    finally:
+        await store.aclose()
+
+
+def test_packaged_editing_guide_covers_exact_review() -> None:
+    from aodev_server.skill_discovery import discover_built_in_skills
+
+    skills = {entry.skill.name: entry.skill for entry in discover_built_in_skills(built_in_roots())}
+    assert BOARD_GUIDES["editing-project-board-card"] == "project_board_update"
+    body = skills["editing-project-board-card"].body
+    for instruction in (
+        "project_board_inspect",
+        "only the changed fields",
+        "short phrase in the user's language",
+        "denial ends the attempt",
+        "reread the card",
+        "Chat assent",
+    ):
+        assert instruction in body

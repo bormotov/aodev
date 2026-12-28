@@ -1803,6 +1803,104 @@ details[open] > .transcript-disclosure .transcript-chevron {
   color: var(--danger);
   font-size: var(--text-secondary);
 }
+/* Inline board edit review: literal comparison and outcome cards. */
+.board-edit-card {
+  display: grid;
+  gap: var(--space-3);
+}
+.board-edit-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+.board-edit-meta-item {
+  min-width: 0;
+}
+.board-edit-meta dt {
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+}
+.board-edit-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.board-edit-changes {
+  display: grid;
+  gap: var(--space-3);
+}
+.board-edit-change {
+  min-width: 0;
+  margin: 0;
+}
+.board-edit-change-field {
+  margin: 0 0 var(--space-1);
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+  font-weight: var(--weight-title);
+}
+.board-edit-diff {
+  max-width: 100%;
+  margin: 0;
+  padding: var(--space-2) 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--chat-ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-secondary);
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+.board-edit-diff code {
+  display: block;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.board-edit-diff-line {
+  display: block;
+  padding-inline: var(--space-2);
+  border-inline-start: 3px solid transparent;
+}
+.board-edit-diff-header,
+.board-edit-diff-hunk {
+  color: var(--chat-muted);
+}
+.board-edit-diff-addition {
+  border-inline-start-style: solid;
+  border-inline-start-color: var(--success);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+.board-edit-diff-removal {
+  border-inline-start-style: dashed;
+  border-inline-start-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.board-edit-card-history .question-card-outcome {
+  color: var(--chat-ink);
+  font-weight: var(--weight-title);
+}
+.board-edit-stale,
+.board-edit-unavailable {
+  margin: 0;
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+}
+.board-edit-card-incomplete .board-edit-unavailable {
+  color: var(--danger);
+}
+.board-edit-unavailable {
+  display: block;
+}
+.board-edit-diff-wrap {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .backend-error-row {
   margin: var(--space-2) 0;
   color: var(--danger);

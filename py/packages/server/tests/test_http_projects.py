@@ -290,21 +290,24 @@ def test_board_switch_is_atomic_with_project_edits(tmp_path: Path) -> None:
         assert len(checked(client.get(f"{detail}/board"), 200, "project_board")["columns"]) == 3
 
 
-def test_board_is_absent_for_in_memory_projects(tmp_path: Path) -> None:
+def test_in_memory_projects_support_cards_without_runs(tmp_path: Path) -> None:
     with TestClient(_build_app(workspace_root=tmp_path)) as client:
         info = checked(client.get("/v1/info"), 200, "info")
         assert "projects" in info["capabilities"]
-        assert "project-kanban-board" not in info["capabilities"]
+        assert "project-kanban-board" in info["capabilities"]
+        assert "project-board-runs" not in info["capabilities"]
         assert "project-board-session-summaries" not in info["capabilities"]
         collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
         response = client.post(collection, json={"name": "Project"})
-        assert "board_enabled" not in checked(response, 201, "project")
+        assert not checked(response, 201, "project")["board_enabled"]
         detail = response.headers["location"]
         assert client.get(f"{detail}/board").status_code == 404
-        error = checked(
-            client.patch(detail, json={"board_enabled": True}, headers=MERGE), 400, "problem"
+        updated = checked(
+            client.patch(detail, json={"board_enabled": True}, headers=MERGE), 200, "project"
         )
-        assert error["errors"] == ["board_enabled"]
+        assert updated["board_enabled"]
+        board = checked(client.get(f"{detail}/board"), 200, "project_board")
+        assert len(board["columns"]) == 3
 
 
 def test_board_reads_keep_runs_without_session_projection(tmp_path: Path) -> None:

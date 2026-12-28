@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_edit_preview.json",
+  "title": "BoardEditPreview",
+  "type": "object",
+  "required": [
+    "kind",
+    "preview_id",
+    "project_id",
+    "project_name",
+    "card_id",
+    "card_title",
+    "revision",
+    "reason",
+    "changes"
+  ],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "const": "board_card_edit"
+    },
+    "preview_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "project_name": {
+      "type": "string"
+    },
+    "card_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "card_title": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "changes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {
+        "$ref": "https://aodev.dev/schemas/board_edit_change.json"
+      },
+      "description": "Changed fields in title, task_type, description order."
+    }
+  },
+  "additionalProperties": false
+}

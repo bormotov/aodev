@@ -241,6 +241,119 @@ const commandHistory = {
   ],
   next_cursor: null,
 };
+const boardEditSession = {
+  ...convSession,
+  id: "sess-board-edit",
+  title: "Review the release plan card",
+  message_count: 2,
+  session_participants: [
+    {
+      kind: "agent",
+      id: "writer-member",
+      agent_id: agent.id,
+      display_name: "Writer",
+    },
+  ],
+};
+const boardEditLongLine = `Verify the unusually long migration reference link: ${"release-checklist-".repeat(9)}end`;
+const boardEditTitleDiff = [
+  "--- before/title",
+  "+++ after/title",
+  "@@ -1 +1 @@",
+  "-Draft launch notes",
+  "+Launch notes and migration checklist",
+  "",
+].join("\n");
+const boardEditDescriptionDiff = [
+  "--- before/description",
+  "+++ after/description",
+  "@@ -1,2 +1,4 @@",
+  "-Summarize the features shipping this week.",
+  "+Summarize the shipping features for this week.",
+  "+Add the rollout checklist and migration notes for teams upgrading from the previous release.",
+  `+${boardEditLongLine}`,
+  " Keep the publication window visible.",
+  "",
+].join("\n");
+const boardEditPreview = {
+  kind: "board_card_edit",
+  preview_id: "preview-board-edit",
+  project_id: "release-plan",
+  project_name: "Release plan",
+  card_id: "launch-notes",
+  card_title: "Draft launch notes",
+  revision: 3,
+  reason: "Clarify the shipping summary and migration steps.",
+  changes: [
+    {
+      field: "title",
+      before: "Draft launch notes",
+      after: "Launch notes and migration checklist",
+      diff: boardEditTitleDiff,
+    },
+    {
+      field: "description",
+      before:
+        "Summarize the features shipping this week.\nKeep the publication window visible.",
+      after: `Summarize the shipping features for this week.\nAdd the rollout checklist and migration notes for teams upgrading from the previous release.\n${boardEditLongLine}\nKeep the publication window visible.`,
+      diff: boardEditDescriptionDiff,
+    },
+  ],
+};
+const boardEditRequest = {
+  id: "request-board-edit",
+  turn_id: "board-edit-turn",
+  participant_id: "writer-member",
+  tool_call_id: "board-edit-call",
+  tool_id: "project_board_update",
+  tool_name: "project_board_update",
+  eligible_for_reuse: false,
+  preview: boardEditPreview,
+  status: "pending",
+};
+const boardEditMessages = {
+  items: [
+    {
+      id: "board-edit-user",
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: "Update the launch notes card with the migration steps.",
+        },
+      ],
+      author: { kind: "human", id: "local-human" },
+      created_at: T("2026-01-15T11:40:00Z"),
+      participant_id: "local-human",
+      turn_id: "board-edit-turn",
+    },
+    {
+      id: "board-edit-assistant",
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: "I prepared a card update for your review.",
+        },
+      ],
+      author: { kind: "agent", id: agent.id },
+      created_at: T("2026-01-15T11:40:05Z"),
+      tool_calls: [
+        {
+          id: "board-edit-call",
+          name: "project_board_update",
+          arguments: {
+            card_id: "launch-notes",
+            reason: "Clarify the shipping summary and migration steps.",
+          },
+        },
+      ],
+      participant_id: "writer-member",
+      turn_id: "board-edit-turn",
+    },
+  ],
+  next_cursor: null,
+};
 const sessions = { items: [convSession, emptySession], next_cursor: null };
 const affectedSessions = {
   items: [
@@ -722,6 +835,8 @@ const openspecChange = {
   delta_capabilities: ["openspec"],
 };
 
+let currentShot = "";
+
 function fixtures(url) {
   const path = url.pathname;
   if (path === "/v1/info") return info;
@@ -763,13 +878,26 @@ function fixtures(url) {
   if (path === "/v1/agents/agent-writer") return agent;
   if (path === "/v1/agents") return { items: [agent], next_cursor: null };
   if (path === "/v1/roles") return { items: [role], next_cursor: null };
-  if (path === "/v1/sessions")
-    return url.searchParams.has("agent_id") ? affectedSessions : sessions;
+  if (path === "/v1/sessions") {
+    if (url.searchParams.has("agent_id")) return affectedSessions;
+    return currentShot.startsWith("board-edit-review")
+      ? { items: [boardEditSession, ...sessions.items], next_cursor: null }
+      : sessions;
+  }
   if (path === "/v1/sessions/sess-commands") return commandSession;
   if (path === "/v1/sessions/sess-commands/messages") return commandMessages;
   if (path === "/v1/sessions/sess-commands/commands") return commandCatalog;
   if (path === "/v1/sessions/sess-commands/commands/invocations")
     return commandHistory;
+  if (path === "/v1/sessions/sess-board-edit") return boardEditSession;
+  if (path === "/v1/sessions/sess-board-edit/messages")
+    return boardEditMessages;
+  if (path === "/v1/sessions/sess-board-edit/tool-approval-requests")
+    return { items: [boardEditRequest] };
+  if (path === "/v1/sessions/sess-board-edit/board-edit-reviews")
+    return { items: [], next_cursor: null };
+  if (path === "/v1/sessions/sess-board-edit/tool-approvals")
+    return { items: [] };
   const msg = path.match(/^\/v1\/sessions\/([^/]+)\/messages$/);
   if (msg) return msg[1] === "sess-conv" ? convMessages : emptyMessages;
   const one = path.match(/^\/v1\/sessions\/([^/]+)$/);
@@ -872,6 +1000,18 @@ const SUBJECTS = [
     projectBoard: true,
     waitSelector: ".project-new-chat",
     viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "board-edit-review",
+    hash: "#/sessions/sess-board-edit",
+    waitSelector: ".board-edit-card",
+    viewport: { width: 1280, height: 1200 },
+  },
+  {
+    name: "board-edit-review-narrow",
+    hash: "#/sessions/sess-board-edit",
+    waitSelector: ".board-edit-card",
+    viewport: { width: 390, height: 1400 },
   },
   {
     name: "sidebar-navigation",
@@ -1102,6 +1242,7 @@ async function main() {
   const browser = await chromium.launch();
   try {
     for (const subject of subjects) {
+      currentShot = subject.name;
       info.capabilities = info.capabilities.filter(
         (capability) =>
           ![
@@ -1123,6 +1264,8 @@ async function main() {
         info.capabilities.push("session-commands");
       if (subject.name.startsWith("roles"))
         info.capabilities.push("agent-roles");
+      if (subject.name.startsWith("board-edit-review"))
+        info.capabilities.push("tool-approvals", "project-board-edit-approval");
       if (subject.projectBoard)
         info.capabilities.push(
           "projects",

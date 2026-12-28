@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_edit_change.json",
+  "title": "BoardEditChange",
+  "type": "object",
+  "required": [
+    "field",
+    "before",
+    "after",
+    "diff"
+  ],
+  "properties": {
+    "field": {
+      "type": "string",
+      "enum": [
+        "title",
+        "task_type",
+        "description"
+      ]
+    },
+    "before": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "after": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "diff": {
+      "type": "string",
+      "description": "Literal unified diff for this field."
+    }
+  },
+  "additionalProperties": false
+}

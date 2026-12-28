@@ -28,6 +28,7 @@ class Capability(Enum):
     skill_installation = "skill-installation"
     projects = "projects"
     session_project_move = "session-project-move"
+    project_board_edit_approval = "project-board-edit-approval"
     project_kanban_board = "project-kanban-board"
     project_board_runs = "project-board-runs"
     project_board_session_summaries = "project-board-session-summaries"

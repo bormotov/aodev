@@ -70,6 +70,15 @@ class Outcome(Enum):
     dismissed = "dismissed"
 
 
+class EditOutcome(Enum):
+    applied = "applied"
+    denied = "denied"
+    stale = "stale"
+    cancelled = "cancelled"
+    failed = "failed"
+    expired = "expired"
+
+
 class ApprovalOutcome(Enum):
     allow_once = "allow_once"
     allow_in_session = "allow_in_session"
@@ -317,26 +326,20 @@ class Status1(Enum):
     expired = "expired"
 
 
-class ToolApprovalRequest(BaseModel):
+class FieldModel(Enum):
+    title = "title"
+    task_type = "task_type"
+    description = "description"
+
+
+class BoardEditChange(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    participant_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
-    tool_id: str = Field(
-        ...,
-        description=("Canonical registered tool identity including its integration instance."),
-        pattern="^[A-Za-z0-9_-]{1,128}$",
-    )
-    tool_name: str = Field(
-        ..., description=("Display name only; not used for identity matching."), min_length=1
-    )
-    eligible_for_reuse: bool = Field(
-        ..., description=("False for destructive or arbitrary-command tools.")
-    )
-    status: Status1
+    field: FieldModel
+    before: str | None
+    after: str | None
+    diff: str = Field(..., description="Literal unified diff for this field.")
 
 
 class Status2(Enum):
@@ -601,6 +604,26 @@ class Question(BaseModel):
     )
 
 
+class BoardEditPreview(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["board_card_edit"]
+    preview_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_name: str
+    card_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    card_title: str
+    revision: int = Field(..., ge=1)
+    reason: str = Field(..., pattern="\\S")
+    changes: list[BoardEditChange] = Field(
+        ...,
+        description=("Changed fields in title, task_type, description order."),
+        max_length=3,
+        min_length=1,
+    )
+
+
 class UserInputRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -621,6 +644,29 @@ class UserInputRequest(BaseModel):
         ),
         min_length=1,
     )
+
+
+class ToolApprovalRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    participant_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    tool_call_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    tool_id: str = Field(
+        ...,
+        description=("Canonical registered tool identity including its integration instance."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    tool_name: str = Field(
+        ..., description=("Display name only; not used for identity matching."), min_length=1
+    )
+    eligible_for_reuse: bool = Field(
+        ..., description=("False for destructive or arbitrary-command tools.")
+    )
+    preview: BoardEditPreview | None = None
+    status: Status1
 
 
 class TurnEvent(BaseModel):
@@ -693,6 +739,7 @@ class TurnEvent(BaseModel):
     approval_request: ToolApprovalRequest | None = Field(
         None, description=("Runtime-issued approval request (tool_approval events only).")
     )
+    edit_outcome: EditOutcome | None = None
     approval_outcome: ApprovalOutcome | None = Field(
         None, description=("User or runtime resolution outcome (tool_approval.resolved only).")
     )

@@ -2292,8 +2292,33 @@ export interface paths {
          *     the source of truth after chat open and reconnect; stream events only
          *     notify clients that request state changed. Requests are bound to the
          *     recorded session, participant, turn, call and canonical tool identity.
+         *     With project-board-edit-approval, board edits include the exact
+         *     persisted preview carried by the request event and cannot be reused.
          */
         get: operations["listPendingToolApprovalRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/board-edit-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List terminal board edit reviews
+         * @description Requires project-board-edit-approval. Uses the same session access
+         *     rules as pending approvals. Returns terminal reviews newest first
+         *     by resolution time, breaking ties by descending request ID. Use a
+         *     cursor from the same session. Pending and foreign reviews are excluded.
+         */
+        get: operations["listBoardEditReviews"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2322,6 +2347,12 @@ export interface paths {
          *     requests are rejected. The first answer wins; an identical retry returns
          *     the original resolution, while a conflicting answer is rejected. A
          *     request closed by cancellation, failure or restart cannot execute its call.
+         *     Board edits require a matching preview_id for allow_once, which returns
+         *     success only after commit. Deny may omit preview_id. A mismatching ID
+         *     or an ID on an ordinary approval returns 400 validation_error. A wrong
+         *     user or session cannot decide the request (404). A stale, cancelled,
+         *     failed or expired edit returns 409 tool_approval_not_pending and a
+         *     reusable edit decision returns 409 tool_approval_ineligible.
          */
         post: operations["answerToolApprovalRequest"];
         delete?: never;
@@ -5039,6 +5070,11 @@ export interface components {
             /** @description Runtime-issued approval request (tool_approval events only). */
             approval_request?: components["schemas"]["ToolApprovalRequest"];
             /**
+             * @description Terminal board edit outcome (tool_approval.resolved only).
+             * @enum {string}
+             */
+            edit_outcome?: "applied" | "denied" | "stale" | "cancelled" | "failed" | "expired";
+            /**
              * @description User decision for the pending approval request (tool_approval.resolved only).
              * @enum {string}
              */
@@ -5054,6 +5090,42 @@ export interface components {
             /** @description Optional option detail. Literal untrusted display data. */
             description?: string;
         };
+        BoardEditChange: {
+            /** @enum {string} */
+            field: "title" | "task_type" | "description";
+            before: string | null;
+            after: string | null;
+            /** @description Literal unified diff for this field. */
+            diff: string;
+        };
+        BoardEditPreview: {
+            /** @constant */
+            kind: "board_card_edit";
+            preview_id: string;
+            project_id: string;
+            project_name: string;
+            card_id: string;
+            card_title: string;
+            revision: number;
+            reason: string;
+            /** @description Changed fields in title, task_type, description order. */
+            changes: components["schemas"]["BoardEditChange"][];
+        };
+        BoardEditReview: {
+            request_id: string;
+            turn_id: string;
+            participant_id: string;
+            tool_call_id: string;
+            preview: components["schemas"]["BoardEditPreview"];
+            /** Format: date-time */
+            resolved_at: string;
+            /** @enum {string} */
+            outcome: "applied" | "denied" | "stale" | "cancelled" | "failed" | "expired";
+        };
+        BoardEditReviewPage: {
+            items: components["schemas"]["BoardEditReview"][];
+            next_cursor: string | null;
+        };
         ToolApprovalRequest: {
             /** @description Runtime-issued request identifier. */
             id: string;
@@ -5068,6 +5140,7 @@ export interface components {
             tool_name: string;
             /** @description False for destructive or arbitrary-command tools. */
             eligible_for_reuse: boolean;
+            preview?: components["schemas"]["BoardEditPreview"];
             /**
              * @description Persisted request lifecycle state. The listing returns pending requests only.
              * @enum {string}
@@ -5075,6 +5148,8 @@ export interface components {
             status: "pending" | "answered" | "cancelled" | "failed" | "expired";
         };
         ToolApprovalAnswer: {
+            /** @description Exact preview being reviewed. Required for accepting a board edit. */
+            preview_id?: string;
             /**
              * @description User decision for this pending call.
              * @enum {string}
@@ -5086,6 +5161,11 @@ export interface components {
             turn_id: string;
             /** @enum {string} */
             outcome: "allow_once" | "allow_in_session" | "denied";
+            /**
+             * @description Present for board edit decisions only.
+             * @enum {string}
+             */
+            edit_outcome?: "applied" | "denied";
             /** @description Created reusable approval, present only for allow_in_session. */
             approval_id?: string;
         };
@@ -5160,7 +5240,7 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "project-board-edit-approval" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
         } & (unknown & unknown & unknown);
@@ -11774,6 +11854,35 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    listBoardEditReviews: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Terminal board edit review page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardEditReviewPage"];
+                };
+            };
+            400: components["responses"]["ChangePlanValidationError"];
+            401: components["responses"]["ChangePlanUnauthorized"];
+            404: components["responses"]["ChangePlanSessionNotFound"];
         };
     };
     answerToolApprovalRequest: {

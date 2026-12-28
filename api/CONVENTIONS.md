@@ -574,6 +574,31 @@ Cancellation or turn failure closes pending requests. On restart, requests for
 interrupted turns expire before answers are accepted, so a late answer cannot
 execute the call.
 
+Servers advertising `project-board-edit-approval` also advertise
+`tool-approvals` and `project-kanban-board`. An edit request has
+`eligible_for_reuse: false` and a persisted `board_card_edit` preview in
+both the pending listing and the turn stream. The preview identifies the
+project, card and reviewed revision. Its literal unified diffs are ordered
+by title, task type and description and cover only changed fields. Explicit
+nulls in the before and after values represent an absent description.
+
+Only the intended authenticated user can decide a board edit. Send
+`{"decision":"allow_once","preview_id":"…"}` to commit the exact proposal.
+Denial may omit the preview ID. A mismatched supplied ID, a missing ID on
+acceptance, an ID on an ordinary approval or extra fields return
+`400 validation_error`. A reusable decision returns
+`409 tool_approval_ineligible`. An answer to a closed or stale review
+returns `409 tool_approval_not_pending`, with identical recorded decisions
+replayed unchanged. The approval resolution and card update commit together.
+An intervening card mutation closes earlier proposals as stale.
+
+`GET /v1/sessions/{session_id}/board-edit-reviews` uses session access and
+retention rules. It pages terminal reviews newest first by resolution time
+and descending request ID. Each review retains its original comparison and
+call bindings. The turn's `tool_approval.resolved` event includes
+`edit_outcome` for these requests. Stale edits have lifecycle status
+`failed` and edit outcome `stale`.
+
 ## Conformance Backend Profile
 
 To test turns deterministically without a model, an implementation started in
@@ -600,6 +625,13 @@ conformance mode exposes a backend with id `conformance`:
   approval record exists. The fixture completes the tool call after an accepted
   one-off or reusable decision and can be repeated to inspect reuse and call
   attribution.
+- With `project-board-edit-approval`, `/board-add <json>` emits one
+  `project_board_add` call using the object as arguments. `/board-edit <json>`
+  emits one `project_board_update` call and waits for its exact review.
+  Each fixture finishes after one tool result. Two project sessions can use
+  the same card ID and different edit fields to exercise the same revision.
+  `/board-edit-after-input <json>` asks an informational question before
+  proposing the board edit. Its answer does not decide the review.
 
 This profile is documented so that conformance suites can test turn behavior
 without a real model and with deterministic results.

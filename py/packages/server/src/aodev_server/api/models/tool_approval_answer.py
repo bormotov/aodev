@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Decision(Enum):
@@ -18,4 +18,5 @@ class ToolApprovalAnswer(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    preview_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
     decision: Decision

@@ -111,6 +111,14 @@ project, agent and sessions.
 
 Run `just conformance-py` for an isolated authenticated server with OpenSpec fixtures.
 For an existing test server use `CONFORMANCE_BASE_URL=http://127.0.0.1:8000/v1 just conformance`.
+
+The default authenticated Python profile exercises board edit reviews, including
+ordinary approvals, group participants, competing writers, cancellation and
+historic launch inputs. The server needs authentication, project support and a
+session store that handles both board edits and turn admission. For a targeted
+run, use `uv run --package aodev-conformance pytest api/conformance/tests/test_board_edit_approvals.py -rs`
+against that fixture. Tests use the `conformance` backend and skip when
+`project-board-edit-approval` is absent.
 The following examples start their own local fixtures. Use disposable test credentials.
 
 ```sh

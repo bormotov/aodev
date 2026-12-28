@@ -921,3 +921,22 @@ async def test_placeholder_replay_cannot_reuse_cached_inspection_payload() -> No
     assert len(sdk.sessions) == 2
     assert sdk.sessions[0].closed is True
     assert "old workspace payload" not in "\n".join(sdk.sessions[1].prompts)
+
+
+def test_native_tool_preserves_omitted_null_and_literal_text() -> None:
+    calls: list[ToolCall] = []
+    schema = {"type": "object", "properties": {"description": {"type": ["string", "null"]}}}
+    assert is_supported_tool_schema(schema)
+    fn = synthesize_tool_callable(
+        ToolSpec(name="update", parameters=schema),
+        lambda call: calls.append(call) or "ok",
+    )
+    assert fn() == "ok"
+    assert fn(description="null") == "ok"
+    assert fn(description='"null"') == "ok"
+    assert fn(description="true").startswith("[tool error]")
+    assert [dict(call.arguments) for call in calls] == [
+        {},
+        {"description": None},
+        {"description": "null"},
+    ]
