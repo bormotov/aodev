@@ -129,11 +129,11 @@ it("shows an unknown route with sign-in and a link to sessions once connected", 
   ).toBe("#/");
 });
 
-it("offers sign-in with a missing-session view after signing out", () => {
+it("offers sign-in with a missing-session view after signing out", async () => {
   window.history.replaceState(null, "", "/#/sessions/missing");
   render(<Root />);
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-  fireEvent.click(screen.getByRole("button", { name: "Mark missing" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Mark missing" }));
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
   expect(screen.getByText("Session not found")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
@@ -171,7 +171,9 @@ it("resolves the landing route to the latest session without a new history entry
   await waitFor(() => expect(window.location.hash).toBe("#/sessions/latest"));
   expect(replace).toHaveBeenCalledWith(null, "", "#/sessions/latest");
   expect(push).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Mark missing" })).toBeTruthy();
+  expect(
+    await screen.findByRole("button", { name: "Mark missing" }),
+  ).toBeTruthy();
 });
 
 it("opens new chat when the server has no sessions", async () => {
@@ -289,7 +291,7 @@ it("opens Projects inside the shell on direct navigation and reload", async () =
   for (let attempt = 0; attempt < 2; attempt++) {
     const view = render(<Root />);
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    const heading = screen.getByRole("heading", { name: "Projects" });
+    const heading = await screen.findByRole("heading", { name: "Projects" });
     expect(screen.getByRole("main").contains(heading)).toBe(true);
     expect(document.activeElement).toBe(heading);
     expect(await screen.findByText("No projects yet.")).toBeTruthy();

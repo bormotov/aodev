@@ -2,8 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import { routeHref } from "../../app/routes";
+import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { Button } from "../../components/ui";
+import { Button, IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import {
@@ -11,12 +13,11 @@ import {
   type CardAction,
 } from "../projects/BoardCardContent";
 import { CreateCardForm, RenameColumnForm } from "../projects/BoardForms";
-import { BoardRunForm } from "../projects/BoardRunForm";
-import { ScenarioResultDisclosure } from "../projects/ScenarioResult";
+import { useBoardRunDialog } from "../projects/BoardRunDialog";
+import { BoardScenarioResult } from "../projects/BoardSessionLinks";
 import {
   boardAccessError,
   boardKey,
-  startBoardRun,
   useBoardCard,
   useBoardMutation,
   useBoardRuns,
@@ -25,11 +26,7 @@ import {
 import { projectWorkspaceId } from "../projects/useProjects";
 
 /**
- * The project board as it appears in the session panel.
- *
- * The panel owns the page frame; this component keeps the existing board
- * queries, forms and mutations and turns a card selection into a session
- * address instead of a separate board page.
+ * Board content shared by the session panel and project navigation.
  */
 export function BoardTab({
   connection,
@@ -51,7 +48,7 @@ export function BoardTab({
   cardId?: string;
   cardHref: (id: string) => string;
   boardHref: string;
-  session: components["schemas"]["Session"];
+  session?: components["schemas"]["Session"];
   sessionHref: (id: string) => string;
 }) {
   const api = useMemo(
@@ -60,9 +57,16 @@ export function BoardTab({
   );
   const cache = useQueryClient();
   const [accessLost, setAccessLost] = useState(false);
-  const [runOpen, setRunOpen] = useState(false);
-  const [runPending, setRunPending] = useState(false);
-  const [runError, setRunError] = useState<unknown>();
+  const { openRun, dialog } = useBoardRunDialog({
+    api,
+    connection,
+    workspaceId,
+    projectId,
+    initialMembers: session?.session_participants,
+    onNavigate: (id) => {
+      window.location.hash = sessionHref(id);
+    },
+  });
   const [editor, setEditor] = useState<
     { kind: "create" } | { kind: "rename"; columnId: string } | null
   >(null);
@@ -101,7 +105,7 @@ export function BoardTab({
     workspaceId,
     projectId,
     cardId,
-    runEnabled,
+    enabled && runEnabled,
   );
   const errorDeniesAccess =
     boardAccessError(query.error) ||
@@ -172,6 +176,17 @@ export function BoardTab({
   }
   return (
     <>
+      <a
+        className="board-full-link"
+        href={routeHref({
+          name: "project-workspace",
+          projectId,
+          tab: "board",
+          cardId,
+        })}
+      >
+        <MaterialSymbol name="open_in_new" size={16} /> {ui.openProjectBoard}
+      </a>
       {mutation.isError && (
         <ProblemNotice
           problem={
@@ -182,15 +197,7 @@ export function BoardTab({
           message={ui.projectBoardSaveError}
         />
       )}
-      {runError && (
-        <ProblemNotice
-          message={
-            runError instanceof ApiError && runError.status === 409
-              ? ui.boardRunStale
-              : ui.boardRunFailed
-          }
-        />
-      )}
+      {dialog}
       {cardId ? (
         <div className="board-detail">
           <p>
@@ -206,6 +213,8 @@ export function BoardTab({
               </p>
               <h2>{card.title}</h2>
               <BoardCardContent
+                api={api}
+                connection={connection}
                 card={card}
                 board={board}
                 pending={mutation.isPending}
@@ -219,25 +228,12 @@ export function BoardTab({
                 renderResult={
                   resultsEnabled
                     ? (id, taskType) => (
-                        <ScenarioResultDisclosure
+                        <BoardScenarioResult
                           api={api}
                           workspaceId={workspaceId}
                           projectId={projectId}
                           resultId={id}
-                          kindHint={
-                            taskType === "review"
-                              ? "review"
-                              : taskType === "debate"
-                                ? "debate"
-                                : "ideas"
-                          }
-                          summary={
-                            taskType === "review"
-                              ? ui.reviewResult
-                              : taskType === "debate"
-                                ? ui.debateResult
-                                : ui.ideasResult
-                          }
+                          type={taskType ?? "ideas"}
                         />
                       )
                     : undefined
@@ -250,55 +246,7 @@ export function BoardTab({
                     body: { task_type: taskType },
                   })
                 }
-                onRun={() => setRunOpen(true)}
-                runForm={
-                  runOpen && runEnabled ? (
-                    <BoardRunForm
-                      api={api}
-                      resultScope={
-                        resultsEnabled ? { workspaceId, projectId } : undefined
-                      }
-                      session={session}
-                      description={card.description}
-                      taskType={card.task_type ?? "task"}
-                      pending={runPending}
-                      onCancel={() => setRunOpen(false)}
-                      onRun={(body) => {
-                        setRunPending(true);
-                        setRunError(undefined);
-                        void startBoardRun(
-                          api,
-                          workspaceId,
-                          projectId,
-                          card.id,
-                          body,
-                        )
-                          .then((result) => {
-                            setRunPending(false);
-                            setRunOpen(false);
-                            window.location.hash = sessionHref(
-                              result.session_id,
-                            ).slice(1);
-                            void runs.refetch();
-                          })
-                          .catch((error: unknown) => {
-                            setRunPending(false);
-                            setRunError(error);
-                            if (resultsEnabled) {
-                              void cache.invalidateQueries({
-                                queryKey: [
-                                  "board-results",
-                                  workspaceId,
-                                  projectId,
-                                ],
-                              });
-                            }
-                            void runs.refetch();
-                          });
-                      }}
-                    />
-                  ) : undefined
-                }
+                onRun={(event) => openRun(card, event.currentTarget)}
               />
             </article>
           )}
@@ -311,7 +259,8 @@ export function BoardTab({
                 ? ui.namedProjectBoard(projectName)
                 : ui.projectBoard}
             </h2>
-            <Button
+            <IconButton
+              label={ui.newBoardCard}
               variant="primary"
               onClick={() => {
                 mutation.reset();
@@ -319,8 +268,8 @@ export function BoardTab({
               }}
               disabled={!!editor || mutation.isPending}
             >
-              {ui.newBoardCard}
-            </Button>
+              <MaterialSymbol name="add" />
+            </IconButton>
           </div>
           {editor?.kind === "create" && (
             <CreateCardForm
@@ -351,18 +300,17 @@ export function BoardTab({
                 >
                   <div className="board-column-heading">
                     <h2>{column.label}</h2>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={ui.renameBoardColumn(column.label)}
+                    <IconButton
+                      variant="secondary"
+                      label={ui.renameBoardColumn(column.label)}
                       disabled={!!editor || mutation.isPending}
                       onClick={() => {
                         mutation.reset();
                         setEditor({ kind: "rename", columnId: column.id });
                       }}
                     >
-                      {ui.renameColumn}
-                    </Button>
+                      <MaterialSymbol name="edit" />
+                    </IconButton>
                   </div>
                   {editor?.kind === "rename" &&
                     editor.columnId === column.id && (
@@ -390,6 +338,8 @@ export function BoardTab({
                             <a href={cardHref(item.id)}>{item.title}</a>
                           </h3>
                           <BoardCardContent
+                            api={api}
+                            connection={connection}
                             href={cardHref(item.id)}
                             card={item}
                             board={board}

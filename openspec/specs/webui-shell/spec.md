@@ -29,7 +29,12 @@ The authenticated shell's `aodev` product mark SHALL expose the WebUI release ve
 - **THEN** its hint identifies the running WebUI release version
 
 ### Requirement: Responsive navigation
-The authenticated shell SHALL place capability-dependent Projects, Agents, Roles, and Skills links in that order in the top navigation bar alongside the System link. When the server advertises `change-plan-review`, the shell SHALL offer a `Planned config changes` link in the top navigation only when the applied-plan list is known to contain at least one record; the link SHALL appear immediately before System. Until that list loads successfully, including when it fails to load, the top link SHALL remain available. Integrations SHALL be accessible through System. System and Sign out SHALL be aligned at the right side of that bar. The sidebar SHALL be dedicated to conversation navigation, offering New chat first, followed by the Sessions heading, the session text filter, and then project-grouped session navigation. When projects are available, a final No project section SHALL list projectless sessions. The sidebar collapsed state SHALL persist on wide screens. On narrow screens the sidebar SHALL open as an overlay drawer and close on Escape, overlay activation, or selection of a navigation item.
+The authenticated shell SHALL keep capability-dependent top links in the order below, with Integrations inside System. The sidebar SHALL offer New chat, Sessions, the session filter and project-grouped navigation in order, ending with No project when projects are supported. Wide screens SHALL persist collapse state. Narrow screens SHALL use an overlay drawer dismissed by Escape, overlay activation or selecting a destination.
+
+#### Scenario: Apply top navigation rules at any width
+- **WHEN** the authenticated shell displays its navigation
+- **THEN** eligible Projects, Agents, Roles and Skills links appear in order, with System and Sign out aligned right
+- **AND** with change-plan-review, Planned config changes appears immediately before System unless a successful read establishes an empty applied-plan list
 
 #### Scenario: Desktop navigation placement
 - **WHEN** an authenticated user views the application on a wide screen with all four destinations available and at least one applied plan
@@ -384,7 +389,7 @@ Each project SHALL initially hide loaded rows aged 48 hours or more and offer a 
 
 ### Requirement: Expandable project rows
 
-Each project heading SHALL be a top-level sidebar row with a separate keyboard-operable disclosure exposing its expanded state. Session roots SHALL be indented one level under it, retaining existing tree nesting, age sections and ordering. Project names SHALL be inert. No project SHALL remain a final group with its own disclosure and no project actions.
+Each project heading SHALL be a top-level sidebar row with a separate keyboard-operable disclosure exposing its expanded state. Session roots SHALL be indented one level under it, retaining existing tree nesting, age sections and ordering. Resolved project names SHALL link to the project independently of the disclosure. No project SHALL remain a final group with its own disclosure and no project actions.
 
 #### Scenario: Collapse independently
 
@@ -400,7 +405,7 @@ Each project heading SHALL be a top-level sidebar row with a separate keyboard-o
 
 ### Requirement: Independent project actions
 
-A resolved project row SHALL retain the existing New chat action under its current eligibility rules and offer Project settings in its overflow menu. It SHALL show a disabled button matching the conversation header board icon only when the server supports the board and the project reports `board_enabled: true`. Each control SHALL have an accessible name identifying the project.
+A resolved project row SHALL retain the existing New chat action under its current eligibility rules and offer Project settings in its overflow menu. It SHALL show a Board shortcut matching the conversation header board icon only when the server supports the board and the project reports `board_enabled: true`. Each control SHALL have an accessible name identifying the project.
 
 #### Scenario: Empty or collapsed project
 
@@ -410,10 +415,31 @@ A resolved project row SHALL retain the existing New chat action under its curre
 #### Scenario: Board enabled
 
 - **WHEN** an enabled project is shown
-- **THEN** its board button is visible and disabled, with no navigation, panel action or board request
-- **AND** clicking the project name also does nothing
+- **THEN** its board shortcut opens the full project Board even with no sessions
+- **AND** neither the shortcut nor the project name toggles the disclosure or creates a session
 
 #### Scenario: Board unavailable
 
 - **WHEN** the board is off, unsupported or its state is unknown
 - **THEN** the row contains no board button
+
+### Requirement: Project tab navigation
+
+A project page SHALL show the project name, settings menu and available tabs in Board, Sessions, OpenSpec order. Sessions SHALL always be present. The project name link SHALL restore the last available tab per connection, workspace and project on this device, defaulting to Board when enabled and supported, otherwise Sessions. Explicit tab links SHALL take precedence. Existing settings routes and startup SHALL remain unchanged.
+
+#### Scenario: Visit and return
+
+- **WHEN** a user visits Sessions in A, opens B and follows A's name after reload
+- **THEN** A opens on Sessions even if Board is enabled
+- **AND** A's Board shortcut still opens Board directly
+
+#### Scenario: Restore an unavailable preference
+
+- **WHEN** a remembered tab is no longer available
+- **THEN** the project uses its default available tab without requesting disabled resources
+
+#### Scenario: Navigate by address
+
+- **WHEN** a user reloads a tab address or navigates Back and Forward
+- **THEN** the addressed project and tab are restored independently of any open chat
+- **AND** an unavailable explicit destination shows an unavailable state with a way back to accessible content and no stale data

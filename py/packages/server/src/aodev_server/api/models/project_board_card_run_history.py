@@ -36,6 +36,9 @@ class ProjectBoardCardRunHistoryItem(BaseModel):
     available: bool
     scenario_status: ScenarioStatus | None = None
     result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    title: str | None = None
+    active_turn_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    waiting_for_user: bool | None = None
 
 
 class ProjectBoardCardRunHistory(BaseModel):

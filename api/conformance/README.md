@@ -141,3 +141,13 @@ scripted proposer. The bearer check needs `CONFORMANCE_TOKEN`. The
 plan lifecycle and event checks need `CONFORMANCE_CHANGE_PLAN_AGENT_ID`.
 The default disk-free `just conformance-py` profile omits `change-plans`,
 so pytest skips the optional suite at capability discovery.
+
+## Board session summaries
+
+Run `just conformance-py` with the authenticated SQLite fixture. It enables
+projects and supplies the deterministic `conformance` backend for active and
+waiting turns. The launcher also enables the equal launch timestamp assertion
+through `CONFORMANCE_BOARD_SUMMARY_TIES=1`. The same suite covers session moves
+and deletion. The summary cases skip on servers without
+`project-board-session-summaries`, while the existing board and history cases
+continue to run under their own capabilities.

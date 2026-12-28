@@ -11,6 +11,7 @@ import {
 import { ApiError, type Info, type Problem } from "../../api/client";
 import type { components, paths } from "../../api/schema";
 import { ActionButton, FormActions } from "../../components/actions";
+import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { ConfirmDialog } from "../../components/overlays";
 import {
   Badge,
@@ -951,7 +952,7 @@ function ConfigOptionRow({
           label={ui.editOption(option.key.join("."))}
           onClick={(event) => onEdit(event.currentTarget)}
         >
-          ✎
+          <MaterialSymbol name="edit" size={16} />
         </IconButton>
       )}
     </article>

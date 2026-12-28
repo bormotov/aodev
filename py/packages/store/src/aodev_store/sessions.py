@@ -73,6 +73,7 @@ from aodev_core.errors import (
     ToolApprovalDecisionConflict,
 )
 from aodev_core.integrations import IntegrationSettings
+from aodev_core.kanban import BoardSessionState
 from aodev_core.mentions import mention_eligible
 from aodev_core.openspec import OpenSpecSessionEvent
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
@@ -1968,6 +1969,29 @@ class InMemorySessionStore:
             if turn.session_id == session_id and turn.status == "running":
                 return turn
         return None
+
+    async def get_board_session_states(self, session_ids: set[str]) -> dict[str, BoardSessionState]:
+        self._ensure_open()
+        active = {
+            turn.session_id: turn.id
+            for turn in self._turns.values()
+            if turn.session_id in session_ids and turn.status == "running"
+        }
+        states = {}
+        for session_id in session_ids:
+            if (session := self._sessions.get(session_id)) is None:
+                continue
+            turn_id = active.get(session_id)
+            checkpoint = self._user_input.get(turn_id) if turn_id is not None else None
+            actor = (
+                checkpoint.actor
+                if checkpoint is not None and checkpoint.phase is UserInputPhase.pending
+                else None
+            )
+            states[session_id] = BoardSessionState(
+                session_id, session.project_id, session.title, turn_id, actor
+            )
+        return states
 
     async def mark_orphans(
         self,

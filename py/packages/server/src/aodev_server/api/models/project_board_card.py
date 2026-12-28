@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class Author(BaseModel):
@@ -20,9 +20,20 @@ class Author(BaseModel):
     )
 
 
+class ProjectBoardSessionSummary(BaseModel):
+    session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    created_at: AwareDatetime
+    available: bool
+    title: str | None = None
+    active_turn_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    waiting_for_user: bool | None = None
+
+
 class ProjectBoardCard(BaseModel):
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     column_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     title: str = Field(..., min_length=1, pattern="\\S")
     description: str | None
     taker: Author | None
+    session_count: int | None = Field(None, ge=0)
+    recent_sessions: list[ProjectBoardSessionSummary] | None = Field(None, max_length=3)

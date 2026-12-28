@@ -128,7 +128,7 @@ def launch(args: object, root: Path, forwarded: list[str]) -> int:
 
     old_handlers = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        if args.command == "up":
+        if args.command == "up" and not getattr(args, "ui_build_done", False):
             building = True
             ensure_ui_build(root, rebuild=args.rebuild)
             building = False

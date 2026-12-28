@@ -8,6 +8,17 @@
 
 export const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
+export type ProjectTab = "board" | "sessions" | "openspec";
+export type ProjectWorkspaceRoute = {
+  name: "project-workspace";
+  projectId: string;
+} & (
+  | { tab?: undefined }
+  | { tab: "sessions" }
+  | { tab: "board"; cardId?: string }
+  | { tab: "openspec"; changeName?: string }
+);
+
 export type Route =
   | { name: "landing" }
   | { name: "new"; projectId?: string }
@@ -23,6 +34,7 @@ export type Route =
   | { name: "roles"; roleId?: string }
   | { name: "skills"; catalog?: "managed" | "project" | "disk"; key?: string }
   | { name: "projects"; projectId?: string }
+  | ProjectWorkspaceRoute
   | { name: "change-plans" }
   | { name: "change-plan"; planId: string }
   | { name: "integrations" }
@@ -146,6 +158,32 @@ function settingsRoute(path: string): Route | null {
   return null;
 }
 
+function projectWorkspaceRoute(path: string): ProjectWorkspaceRoute | null {
+  const match =
+    /^\/projects\/([^/]+)\/(workspace|sessions|board|openspec)(?:\/(cards|changes)\/([^/]+))?$/.exec(
+      path,
+    );
+  if (!match) return null;
+  const [, rawProject, tab, detail, rawDetail] = match;
+  const projectId = decodeId(rawProject);
+  if (!projectId) return null;
+  const project = { name: "project-workspace", projectId } as const;
+  if (!detail) {
+    if (tab === "board" || tab === "sessions" || tab === "openspec")
+      return { ...project, tab };
+    return project;
+  }
+  if (tab === "board" && detail === "cards") {
+    const cardId = decodeId(rawDetail);
+    return cardId ? { ...project, tab, cardId } : null;
+  }
+  if (tab === "openspec" && detail === "changes") {
+    const changeName = decodeName(rawDetail);
+    return changeName ? { ...project, tab, changeName } : null;
+  }
+  return null;
+}
+
 /** Routes in resolution order; the first match wins. */
 export const ROUTE_TABLE: readonly RouteDefinition[] = [
   {
@@ -188,6 +226,7 @@ export const ROUTE_TABLE: readonly RouteDefinition[] = [
     match: (path) =>
       path === "/projects" ? { name: "projects" } : settingsRoute(path),
   },
+  { name: "project-workspace", match: projectWorkspaceRoute },
   {
     name: "change-plans",
     match: (path) =>
@@ -275,6 +314,14 @@ export function routeHref(route: Route): string {
       return route.projectId
         ? `#/projects/${encodeURIComponent(route.projectId)}`
         : "#/projects";
+    case "project-workspace": {
+      const href = `#/projects/${encodeURIComponent(route.projectId)}/${route.tab ?? "workspace"}`;
+      if (route.tab === "board" && route.cardId)
+        return `${href}/cards/${encodeURIComponent(route.cardId)}`;
+      if (route.tab === "openspec" && route.changeName)
+        return `${href}/changes/${encodeURIComponent(route.changeName)}`;
+      return href;
+    }
     case "change-plans":
       return "#/change-plans";
     case "change-plan":

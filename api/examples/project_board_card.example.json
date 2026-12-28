@@ -6,5 +6,7 @@
   "taker": {
     "kind": "agent",
     "id": "agent-1"
-  }
+  },
+  "session_count": 0,
+  "recent_sessions": []
 }

@@ -21,6 +21,14 @@ type BoardChange =
     };
 
 const boardPath = "/workspaces/{workspace_id}/projects/{project_id}/board";
+export const BOARD_REFRESH_MS = 15_000;
+
+const boardPolling = {
+  refetchOnWindowFocus: false,
+  refetchIntervalInBackground: false,
+  refetchInterval: (query: { state: { error: unknown } }) =>
+    boardAccessError(query.state.error) ? false : BOARD_REFRESH_MS,
+} as const;
 
 export function boardKey(
   baseUrl: string,
@@ -40,6 +48,7 @@ export function useProjectBoard(
   workspaceId: string,
   projectId: string,
   enabled: boolean,
+  live = false,
 ) {
   return useQuery({
     queryKey: boardKey(baseUrl, workspaceId, projectId),
@@ -57,6 +66,7 @@ export function useProjectBoard(
         }
       : skipToken,
     refetchOnMount: "always",
+    ...(enabled && live ? boardPolling : {}),
   });
 }
 
@@ -83,24 +93,32 @@ export function useBoardCard(
   return useQuery({
     queryKey: boardCardKey(baseUrl, workspaceId, projectId, cardId),
     queryFn: cardId
-      ? async ({ signal }) => {
-          const result = await api.GET(`${boardPath}/cards/{card_id}`, {
-            params: {
-              path: {
-                workspace_id: workspaceId,
-                project_id: projectId,
-                card_id: cardId,
-              },
-            },
-            signal,
-          });
-          if (!result.data)
-            throw new ApiError(result.response.status, result.error);
-          return result.data;
-        }
+      ? ({ signal }) =>
+          readBoardCard(api, workspaceId, projectId, cardId, signal)
       : skipToken,
     refetchOnMount: "always",
   });
+}
+
+export async function readBoardCard(
+  api: Api,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+  signal?: AbortSignal,
+) {
+  const result = await api.GET(`${boardPath}/cards/{card_id}`, {
+    params: {
+      path: {
+        workspace_id: workspaceId,
+        project_id: projectId,
+        card_id: cardId,
+      },
+    },
+    signal,
+  });
+  if (!result.data) throw new ApiError(result.response.status, result.error);
+  return result.data;
 }
 
 export function useBoardRuns(
@@ -110,6 +128,7 @@ export function useBoardRuns(
   projectId: string,
   cardId: string | undefined,
   enabled: boolean,
+  live = false,
 ) {
   return useQuery({
     queryKey: [
@@ -135,6 +154,7 @@ export function useBoardRuns(
           }
         : skipToken,
     refetchOnMount: "always",
+    ...(enabled && live ? boardPolling : {}),
   });
 }
 

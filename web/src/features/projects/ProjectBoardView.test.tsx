@@ -1,0 +1,529 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, it, vi } from "vitest";
+import { createApi } from "../../api/client";
+import type { components } from "../../api/schema";
+import type { BoardSnapshot } from "./boardPresentation";
+import { ProjectBoardView } from "./ProjectBoardView";
+import { BOARD_REFRESH_MS, boardKey } from "./useProjectBoard";
+
+const project = { id: "p", workspace_id: "w", name: "Atlas", directory: null };
+const baseUrl = "https://example.test/v1";
+const boardPath = "/v1/workspaces/w/projects/p/board";
+const launchPath = `${boardPath}/cards/card/runs`;
+const launchDate = "2026-12-27T12:00:00Z";
+const summaries: components["schemas"]["ProjectBoardSessionSummary"][] = [
+  {
+    session_id: "waiting",
+    created_at: launchDate,
+    available: true,
+    title: "Old waiting chat",
+    active_turn_id: "turn",
+    waiting_for_user: true,
+  },
+  {
+    session_id: "running",
+    created_at: launchDate,
+    available: true,
+    title: "Active chat",
+    active_turn_id: "turn",
+  },
+  { session_id: "deleted", created_at: launchDate, available: false },
+];
+const board: BoardSnapshot = {
+  project_id: project.id,
+  columns: [
+    { id: "back", role: "backlog", label: "Backlog" },
+    { id: "doing", role: "in_progress", label: "In progress" },
+    { id: "done", role: "done", label: "Done" },
+  ],
+  cards: [
+    {
+      id: "card",
+      column_id: "back",
+      title: "Write notes",
+      description: "For Friday",
+      taker: null,
+      task_type: "task",
+    },
+  ],
+  transitions: [
+    {
+      source_column_id: "back",
+      action: "take",
+      destination_column_id: "doing",
+    },
+    {
+      source_column_id: "doing",
+      action: "finish",
+      destination_column_id: "done",
+    },
+  ],
+};
+
+function setup(
+  handler: (request: Request, path: string) => Response | Promise<Response>,
+  options: { cardId?: string; capabilities?: string[] } = {},
+) {
+  const fetch = vi.fn((request: Request) =>
+    Promise.resolve(handler(request, new URL(request.url).pathname)),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={cache}>
+      <ProjectBoardView
+        api={createApi(baseUrl, "", () => {})}
+        connection={{
+          baseUrl,
+          token: "",
+          version: "1.0",
+          implementation: "test",
+          active_workspace_id: "w",
+          capabilities: [
+            "project-kanban-board",
+            ...(options.capabilities ?? []),
+          ],
+        }}
+        project={project}
+        cardId={options.cardId}
+      />
+    </QueryClientProvider>,
+  );
+  const getCount = (path: string) =>
+    fetch.mock.calls.filter(
+      ([request]) =>
+        request.method === "GET" && new URL(request.url).pathname === path,
+    ).length;
+  return { fetch, cache, view, getCount };
+}
+
+afterEach(() => {
+  cleanup();
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "#/");
+});
+
+const column = (name: string) => within(screen.getByRole("region", { name }));
+const card = () => within(screen.getByRole("article", { name: "Write notes" }));
+const runsCapability = ["project-board-runs"];
+
+it("keeps all columns visible and moves or edits cards only after a successful write", async () => {
+  const state = structuredClone(board);
+  let failTake = true;
+  const user = userEvent.setup();
+  setup(
+    async (request, path) => {
+      if (request.method === "GET") return Response.json(state);
+      if (path.endsWith("/take")) {
+        if (failTake)
+          return Response.json(
+            { title: "Write failed", code: "server_error" },
+            { status: 500 },
+          );
+        state.cards[0].column_id = "doing";
+      } else if (path.endsWith("/finish")) {
+        state.cards[0].column_id = "done";
+      } else if (path.endsWith("/columns/done")) {
+        state.columns[2].label = (await request.json()).label;
+        return Response.json(state.columns[2]);
+      } else if (path.endsWith("/cards/card")) {
+        state.cards[0].task_type = (await request.json()).task_type;
+      } else if (path.endsWith("/cards")) {
+        const created = {
+          ...(await request.json()),
+          id: "created",
+          column_id: "back",
+          taker: null,
+        };
+        state.cards.push(created);
+        return Response.json(created, { status: 201 });
+      }
+      return Response.json(state.cards[0]);
+    },
+    { capabilities: runsCapability },
+  );
+  await screen.findByRole("heading", { name: "Backlog" });
+  expect(column("Backlog").getByText("1 card")).toBeVisible();
+  expect(column("In progress").getByText("No cards.")).toBeVisible();
+  expect(column("Done").getByText("0 cards")).toBeVisible();
+  expect(card().queryByRole("button", { name: "Finish" })).toBeNull();
+  fireEvent.click(card().getByRole("button", { name: "Take" }));
+  expect(await screen.findByText("Write failed")).toBeVisible();
+  expect(
+    column("Backlog").getByRole("heading", { name: "Write notes" }),
+  ).toBeVisible();
+  failTake = false;
+  fireEvent.click(card().getByRole("button", { name: "Take" }));
+  expect(
+    await column("In progress").findByRole("heading", { name: "Write notes" }),
+  ).toBeVisible();
+  fireEvent.click(card().getByRole("button", { name: "Finish" }));
+  expect(
+    await column("Done").findByRole("heading", { name: "Write notes" }),
+  ).toBeVisible();
+  expect(card().queryByRole("button", { name: "Take" })).toBeNull();
+  await user.click(
+    card().getByRole("button", { name: "More actions Write notes" }),
+  );
+  const changeType = await screen.findByRole("menuitem", {
+    name: "Change type",
+  });
+  changeType.focus();
+  await user.keyboard("{ArrowRight}");
+  await user.click(await screen.findByRole("menuitemradio", { name: "Bug" }));
+  expect(await card().findByText("Bug", { exact: true })).toBeInTheDocument();
+
+  fireEvent.click(
+    column("Done").getByRole("button", { name: "Rename column “Done”" }),
+  );
+  fireEvent.change(column("Done").getByLabelText("Column name"), {
+    target: { value: "Shipped" },
+  });
+  fireEvent.click(column("Done").getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("heading", { name: "Shipped" })).toBeVisible();
+
+  const addCard = column("Backlog").getByRole("button", {
+    name: "Add card",
+  });
+  expect(addCard).toHaveClass("icon-btn");
+  expect(addCard).toHaveAttribute("title", "Add card to Backlog");
+  expect(addCard.querySelector(".material-symbol")).toBeTruthy();
+  fireEvent.click(addCard);
+  fireEvent.change(column("Backlog").getByLabelText("Card title"), {
+    target: { value: "New work" },
+  });
+  fireEvent.click(column("Backlog").getByRole("button", { name: "Add card" }));
+  expect(
+    await column("Backlog").findByRole("heading", { name: "New work" }),
+  ).toBeVisible();
+  expect(column("Backlog").getByText("1 card")).toBeVisible();
+});
+
+it("focuses the card in its current column and copies and expands it in place", async () => {
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(90);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(30);
+  const state = structuredClone(board);
+  state.cards[0].column_id = "done";
+  const { getCount } = setup(() => Response.json(state), { cardId: "card" });
+  const selected = await columnEventually("Done", "Write notes");
+  await waitFor(() => expect(selected).toHaveFocus());
+  const expand = card().getByRole("button", { name: "Show full description" });
+  fireEvent.click(expand);
+  expect(card().getByRole("button", { name: "Show less" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const user = userEvent.setup();
+  const copied = vi.spyOn(navigator.clipboard, "writeText");
+  await user.click(
+    card().getByRole("button", { name: "More actions Write notes" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
+  expect(copied).toHaveBeenCalledWith(
+    new URL("#/projects/p/board/cards/card", window.location.href).href,
+  );
+  expect(getCount(`${boardPath}/cards/card`)).toBe(0);
+});
+
+async function columnEventually(heading: string, label: string) {
+  const region = await screen.findByRole("region", { name: heading });
+  return within(region).getByRole("article", { name: label });
+}
+
+it.each([
+  0, 1, 2, 3, 4, 5,
+])("shows the server preview for %s distinct sessions without fetching history", async (count) => {
+  const state = structuredClone(board);
+  Object.assign(state.cards[0], {
+    session_count: count,
+    recent_sessions: summaries.slice(0, count),
+  });
+  const { getCount } = setup(() => Response.json(state), {
+    capabilities: [...runsCapability, "project-board-session-summaries"],
+  });
+  const article = await screen.findByRole("article", { name: "Write notes" });
+  expect(article.querySelectorAll(".board-session-preview")).toHaveLength(
+    Math.min(count, 3),
+  );
+  if (count >= 1)
+    expect(
+      within(article).getByRole("link", {
+        name: /Old waiting chat.*waiting for answer/i,
+      }),
+    ).toHaveAttribute("href", "#/sessions/waiting");
+  if (count >= 3) {
+    const unavailable = within(article).getByRole("button", {
+      name: /Chat unavailable/,
+    });
+    expect(unavailable).toBeDisabled();
+    expect(unavailable).toHaveAttribute(
+      "title",
+      expect.stringContaining("Chat unavailable"),
+    );
+    expect(unavailable).toHaveTextContent(/^$/);
+    expect(
+      within(article).queryByRole("link", { name: /Chat unavailable/ }),
+    ).toBeNull();
+  }
+  if (count >= 4)
+    expect(
+      within(article).getByRole("button", {
+        name: `Show run history (+${count - 3})`,
+      }),
+    ).toBeVisible();
+  expect(getCount(launchPath)).toBe(0);
+});
+
+it("puts the named agent marker before the linked sessions", async () => {
+  const state = structuredClone(board);
+  Object.assign(state.cards[0], {
+    taker: { kind: "agent", id: "helper" },
+    session_count: 1,
+    recent_sessions: summaries.slice(0, 1),
+  });
+  setup(
+    (_, path) =>
+      Response.json(
+        path === "/v1/agents/helper" ? { name: "Helper Agent" } : state,
+      ),
+    {
+      capabilities: [
+        ...runsCapability,
+        "agents",
+        "project-board-session-summaries",
+      ],
+    },
+  );
+  const article = await screen.findByRole("article", { name: "Write notes" });
+  const marker = await within(article).findByRole("img", {
+    name: "Taken by agent (Helper Agent)",
+  });
+  expect(marker).toHaveAttribute("title", "Taken by agent (Helper Agent)");
+  expect(marker.nextElementSibling).toHaveAttribute(
+    "href",
+    "#/sessions/waiting",
+  );
+});
+
+it.each([
+  false,
+  true,
+])("loads complete history on demand with previews %s", async (preview) => {
+  const state = structuredClone(board);
+  if (preview)
+    Object.assign(state.cards[0], {
+      session_count: 5,
+      recent_sessions: summaries,
+    });
+  const history = [
+    ...summaries,
+    { session_id: "past-1", available: true, created_at: launchDate },
+    { session_id: "past-2", available: true, created_at: launchDate },
+  ];
+  const { getCount } = setup(
+    (_request, path) =>
+      path === launchPath
+        ? Response.json({
+            items: history.map((item, index) => ({
+              ...item,
+              launch_id: `run-${index}`,
+              task_type: "task",
+            })),
+          })
+        : Response.json(state),
+    {
+      capabilities: preview
+        ? [...runsCapability, "project-board-session-summaries"]
+        : runsCapability,
+    },
+  );
+  await screen.findByRole("article", { name: "Write notes" });
+  expect(getCount(launchPath)).toBe(0);
+  if (preview) {
+    fireEvent.click(
+      card().getByRole("button", { name: "Show run history (+2)" }),
+    );
+  } else {
+    const user = userEvent.setup();
+    await user.click(
+      card().getByRole("button", { name: "More actions Write notes" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Previous runs" }));
+  }
+  const section = await card().findByRole("region", { name: "Previous runs" });
+  await waitFor(() =>
+    expect(within(section).getAllByRole("listitem")).toHaveLength(5),
+  );
+  expect(within(section).getAllByRole("link")).toHaveLength(4);
+  expect(getCount(launchPath)).toBe(1);
+});
+
+it("refreshes visible lists and expanded history, and stops after access is revoked", async () => {
+  vi.useFakeTimers();
+  let hidden = false;
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockImplementation(() => (hidden ? "hidden" : "visible"));
+  let revoked = false;
+  const state = structuredClone(board);
+  Object.assign(state.cards[0], {
+    session_count: 5,
+    recent_sessions: summaries,
+  });
+  const { getCount, cache } = setup(
+    (_request, path) =>
+      revoked
+        ? Response.json({ code: "project_board_unavailable" }, { status: 404 })
+        : path === launchPath
+          ? Response.json({ items: [] })
+          : Response.json(state),
+    { capabilities: [...runsCapability, "project-board-session-summaries"] },
+  );
+  const tick = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  await tick(50);
+  expect(getCount(boardPath)).toBe(1);
+  fireEvent.click(
+    card().getByRole("button", { name: "Show run history (+2)" }),
+  );
+  await tick(50);
+  expect(getCount(launchPath)).toBe(1);
+  await tick(BOARD_REFRESH_MS);
+  expect(getCount(boardPath)).toBe(2);
+  expect(getCount(launchPath)).toBe(2);
+
+  hidden = true;
+  focusManager.setFocused(false);
+  fireEvent(document, new Event("visibilitychange"));
+  await tick(BOARD_REFRESH_MS * 2);
+  expect(getCount(boardPath)).toBe(2);
+  expect(getCount(launchPath)).toBe(2);
+
+  hidden = false;
+  focusManager.setFocused(true);
+  fireEvent.focus(window);
+  await tick(50);
+  expect(getCount(boardPath)).toBe(3);
+  expect(getCount(launchPath)).toBe(3);
+  fireEvent.click(
+    card().getByRole("button", { name: "Show run history (+2)" }),
+  );
+  revoked = true;
+  fireEvent.focus(window);
+  await tick(50);
+  expect(screen.getByText("Project board unavailable.")).toBeVisible();
+  expect(cache.getQueryData(boardKey(baseUrl, "w", "p"))).toBeUndefined();
+  await tick(BOARD_REFRESH_MS * 2);
+  expect(getCount(boardPath)).toBe(4);
+  expect(getCount(launchPath)).toBe(3);
+  expect(visibility).toHaveBeenCalled();
+});
+
+it("starts with an empty roster, restores focus on Escape, and reconfirms a changed task type", async () => {
+  const state = structuredClone(board);
+  const launches: components["schemas"]["ProjectBoardCardRunCreate"][] = [];
+  const { getCount } = setup(
+    async (request, path) => {
+      if (path === "/v1/agents")
+        return Response.json({
+          items: [
+            { id: "agent", name: "Writer", archived: false },
+            { id: "old", name: "Archived", archived: true },
+            {
+              id: "foreign",
+              name: "Outside workspace",
+              workspace_id: "other",
+              archived: false,
+            },
+          ],
+          next_cursor: null,
+        });
+      if (path === "/v1/roles")
+        return Response.json({
+          items: [{ id: "reader", name: "Reader", archived: false }],
+          next_cursor: null,
+        });
+      if (path === launchPath && request.method === "POST") {
+        launches.push(await request.json());
+        if (launches.length === 1) {
+          state.cards[0].task_type = "bug";
+          return Response.json(
+            { code: "project_board_task_type_conflict" },
+            { status: 409 },
+          );
+        }
+        return Response.json({ session_id: "new-session" }, { status: 201 });
+      }
+      if (path === `${boardPath}/cards/card`)
+        return Response.json(state.cards[0]);
+      return Response.json(state);
+    },
+    { capabilities: [...runsCapability, "session-roles"] },
+  );
+  const user = userEvent.setup();
+  const trigger = await screen.findByRole("button", { name: "Run" });
+  await user.click(trigger);
+  let modal = within(screen.getByRole("dialog", { name: "Run “Write notes”" }));
+  expect(modal.getByRole("button", { name: "Run" })).toBeDisabled();
+  await user.click(await modal.findByRole("button", { name: "Add agent" }));
+  expect(
+    modal.getAllByRole("option").map((option) => option.textContent),
+  ).toEqual(["Writer"]);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(launches).toHaveLength(0);
+  await user.click(trigger);
+  modal = within(screen.getByRole("dialog"));
+  expect(modal.queryByRole("combobox", { name: "Agent" })).toBeNull();
+  await user.click(await modal.findByRole("button", { name: "Add agent" }));
+  fireEvent.click(modal.getByText("Roles", { exact: true }));
+  await user.click(await modal.findByRole("checkbox", { name: "Reader" }));
+  const confirm = modal.getByRole("button", { name: "Run" });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  expect(
+    await modal.findByText("Type for this launch: Bug"),
+  ).toBeInTheDocument();
+  expect(launches).toHaveLength(1);
+  expect(getCount(`${boardPath}/cards/card`)).toBe(1);
+  expect(modal.getByLabelText("Reader")).toBeChecked();
+  await user.click(confirm);
+  await waitFor(() =>
+    expect(window.location.hash).toBe("#/sessions/new-session"),
+  );
+  expect(launches[0]).toMatchObject({
+    task_type: "task",
+    agent_id: "agent",
+    session_role_ids: ["reader"],
+  });
+  expect(launches[1]).toMatchObject({
+    task_type: "bug",
+    agent_id: "agent",
+    session_role_ids: ["reader"],
+  });
+  expect(launches[0].launch_id).not.toBe(launches[1].launch_id);
+});

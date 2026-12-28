@@ -731,6 +731,7 @@
         "session-project-move",
         "project-kanban-board",
         "project-board-runs",
+        "project-board-session-summaries",
         "scenario-runs-ideas",
         "scenario-runs-review",
         "scenario-runs-debate",

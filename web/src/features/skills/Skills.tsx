@@ -1,13 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  Download,
-  Pencil,
-  RotateCcw,
-  Save,
-  Search,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Download, RotateCcw, Save, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
@@ -20,6 +12,7 @@ import {
 } from "../../app/routes";
 import { ActionButton, FormActions } from "../../components/actions";
 import { MarkdownText } from "../../components/MarkdownText";
+import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { ConfirmDialog, ReviewDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, EmptyState, RelationshipList } from "../../components/ui";
@@ -549,7 +542,7 @@ export function Skills({
               {!editing && !creating && (
                 <FormActions>
                   <ActionButton
-                    icon={<Pencil size={16} />}
+                    icon={<MaterialSymbol name="edit" size={16} />}
                     variant="primary"
                     onClick={() => setEditing(selectedManaged)}
                   >

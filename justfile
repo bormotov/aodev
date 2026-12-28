@@ -27,8 +27,8 @@ py-build: docs-memory
 release-wheel:
     uv run aodev-devtools release-wheel
 
-up *args:
-    uv run aodev-devtools up {{args}}
+up *args: web-build
+    uv run aodev-devtools up --ui-build-done {{args}}
 
 dev *args:
     uv run aodev-devtools dev {{args}}

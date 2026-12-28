@@ -110,12 +110,17 @@ from aodev_core.kanban import (
     BoardReviewCommentNotFound,
     BoardRunConflict,
     BoardRunLaunch,
+    BoardSessionLaunch,
+    BoardSessionLaunchStore,
+    BoardSessionState,
+    BoardSessionStateStore,
     BoardTaskType,
     BoardTaskTypeConflict,
     BoardUnavailable,
     ProjectBoardDebateStore,
     ProjectBoardReviewStore,
     ProjectBoardStore,
+    recent_board_sessions,
 )
 from aodev_core.memory import (
     DEFAULT_MEMORY_DIGEST_BUDGET_BYTES,
@@ -549,6 +554,11 @@ def _viewer_author() -> Author:
     """
 
     return local_human_author()
+
+
+async def _can_access_session(actor: Author, session: Session | BoardSessionState) -> bool:
+    """The local viewer owns all sessions on this server."""
+    return True
 
 
 def _web_file(web_dir: str | None, path: str) -> Path | None:
@@ -993,6 +1003,18 @@ def create_app(
     board_runs_supported = (
         board_store is not None and agents_supported and isinstance(store, TurnAdmissionStore)
     )
+    board_state_store = (
+        store
+        if board_runs_supported
+        and store is turn_store
+        and isinstance(store, BoardSessionStateStore)
+        else None
+    )
+    board_launch_store = (
+        board_store
+        if board_state_store is not None and isinstance(board_store, BoardSessionLaunchStore)
+        else None
+    )
     scenario_runs_supported = (
         board_runs_supported and isinstance(store, SqliteSessionStore) and store is turn_store
     )
@@ -1146,6 +1168,8 @@ def create_app(
             capabilities.append("project-kanban-board")
         if board_runs_supported:
             capabilities.append("project-board-runs")
+        if board_launch_store is not None:
+            capabilities.append("project-board-session-summaries")
         if scenario_runs_supported:
             capabilities.extend(
                 ("scenario-runs-ideas", "scenario-runs-review", "scenario-runs-debate")
@@ -1257,11 +1281,6 @@ def create_app(
     )
 
     # -- session commands -------------------------------------------------
-
-    async def _can_access_session(actor: Author, session: Session) -> bool:
-        """Sessions are user-scoped and the viewer is the local human who
-        owns them, so any existing session is accessible."""
-        return True
 
     async def _can_read_resource(actor: Author, session: Session, resource: str) -> bool:
         return True
@@ -3679,11 +3698,57 @@ def create_app(
 
         return endpoint
 
+    async def _visible_board_sessions(
+        session_ids: set[str], viewer: Author
+    ) -> dict[str, BoardSessionState]:
+        assert board_state_store is not None
+        states = await board_state_store.get_board_session_states(session_ids)
+        return {
+            session_id: state
+            for session_id, state in states.items()
+            if await _can_access_session(viewer, state)
+        }
+
+    def _board_session_metadata(state: BoardSessionState | None, viewer: Author) -> dict:
+        if state is None:
+            return {}
+        metadata = {"title": state.title, "active_turn_id": state.active_turn_id}
+        if user_input_supported:
+            metadata["waiting_for_user"] = state.waiting_actor == viewer
+        return metadata
+
+    def _board_card_summaries(
+        launches: tuple[BoardSessionLaunch, ...],
+        sessions: dict[str, BoardSessionState],
+        viewer: Author,
+    ) -> dict:
+        return {
+            "session_count": len(launches),
+            "recent_sessions": [
+                {
+                    "session_id": launch.session_id,
+                    "created_at": launch.created_at,
+                    "available": launch.session_id in sessions,
+                    **_board_session_metadata(sessions.get(launch.session_id), viewer),
+                }
+                for launch in recent_board_sessions(launches, sessions, viewer)
+            ],
+        }
+
     async def get_board(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
     ) -> Response:
         board = await boards.get_board(ws, project)
-        return _json_response(request, board_payload(board))
+        payload = board_payload(board)
+        if board_launch_store is not None:
+            launches = await board_launch_store.list_board_session_launches(ws, project)
+            viewer = _viewer_author()
+            sessions = await _visible_board_sessions(
+                {launch.session_id for links in launches.values() for launch in links}, viewer
+            )
+            for card in payload["cards"]:
+                card.update(_board_card_summaries(launches.get(card["id"], ()), sessions, viewer))
+        return _json_response(request, payload)
 
     async def rename_board_column(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
@@ -3748,7 +3813,17 @@ def create_app(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
     ) -> Response:
         card = await boards.get_board_card(ws, project, request.path_params["card_id"])
-        return _json_response(request, asdict(card))
+        payload = asdict(card)
+        if board_launch_store is not None:
+            launches = (
+                await board_launch_store.list_board_session_launches(ws, project, card.id)
+            ).get(card.id, ())
+            viewer = _viewer_author()
+            sessions = await _visible_board_sessions(
+                {launch.session_id for launch in launches}, viewer
+            )
+            payload.update(_board_card_summaries(launches, sessions, viewer))
+        return _json_response(request, payload)
 
     async def update_board_card(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
@@ -3784,6 +3859,12 @@ def create_app(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
     ) -> Response:
         history = await boards.list_board_card_runs(ws, project, request.path_params["card_id"])
+        viewer = _viewer_author()
+        sessions = (
+            await _visible_board_sessions({item.session_id for item in history}, viewer)
+            if board_launch_store is not None
+            else None
+        )
         return _json_response(
             request,
             {
@@ -3793,7 +3874,14 @@ def create_app(
                         "session_id": item.session_id,
                         "task_type": item.task_type.value,
                         "created_at": item.created_at,
-                        "available": item.available,
+                        "available": (
+                            item.available if sessions is None else item.session_id in sessions
+                        ),
+                        **(
+                            _board_session_metadata(sessions.get(item.session_id), viewer)
+                            if sessions is not None
+                            else {}
+                        ),
                         **(
                             {"scenario_status": item.scenario_status}
                             if item.scenario_status is not None
@@ -4301,14 +4389,9 @@ def create_app(
         try:
             session = await store.get(session_id)
         except SessionNotFound:
-            return _problem_response(
-                request,
-                typ="https://aodev.dev/problems/session-not-found",
-                title="Session not found",
-                status=404,
-                code="session_not_found",
-                detail=f"No session exists with id {session_id!r}.",
-            )
+            return _session_not_found_problem(request, session_id)
+        if not await _can_access_session(_viewer_author(), session):
+            return _session_not_found_problem(request, session_id)
         return _json_response(request, await _session_detail(session))
 
     async def _session_detail(session: Session, roles: dict | None = None) -> dict:

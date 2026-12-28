@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
-import { resolveRoute } from "../../app/routes";
+import { resolveRoute, routeHref } from "../../app/routes";
 import { OpenSpecTab } from "./OpenSpecTab";
 
 type State = components["schemas"]["OpenSpecState"];
@@ -116,6 +116,8 @@ function standard(url: URL): Response {
       return json(archivedDetail);
     case `${changePath}/artifacts/proposal`:
       return json({ path: "proposal.md", text: "# Proposal\n\nAdd it." });
+    case `${archivedPath}/artifacts/proposal`:
+      return json({ path: "proposal.md", text: "# Archived proposal" });
     default:
       return json({ code: "not_found", title: "Not found" }, 404);
   }
@@ -124,6 +126,7 @@ function standard(url: URL): Response {
 function setup(
   handler: (url: URL) => Response | Promise<Response> = standard,
   changeName?: string,
+  inProject = false,
 ) {
   const fetch = vi.fn(async (request: Request) =>
     handler(new URL(request.url)),
@@ -142,10 +145,25 @@ function setup(
         projectName="Research"
         changeName={changeName}
         changeHref={(name) =>
-          `#/sessions/s1/panel/openspec/changes/${encodeURIComponent(name)}`
+          inProject
+            ? routeHref({
+                name: "project-workspace",
+                projectId,
+                tab: "openspec",
+                changeName: name,
+              })
+            : `#/sessions/s1/panel/openspec/changes/${encodeURIComponent(name)}`
         }
-        openspecHref="#/sessions/s1/panel/openspec"
-        submitText={submitText}
+        openspecHref={
+          inProject
+            ? routeHref({
+                name: "project-workspace",
+                projectId,
+                tab: "openspec",
+              })
+            : "#/sessions/s1/panel/openspec"
+        }
+        submitText={inProject ? undefined : submitText}
         onUnauthorized={vi.fn()}
       />
     </QueryClientProvider>,
@@ -299,4 +317,44 @@ it("loads an archived change", async () => {
     await screen.findByRole("heading", { name: "old change" }),
   ).toBeInTheDocument();
   expect(screen.getByText("Done")).toBeInTheDocument();
+});
+
+it("refreshes the open artifact and reads archives without chat actions", async () => {
+  let revised = false;
+  setup(
+    (url) => {
+      if (revised && url.pathname === `${changePath}/artifacts/proposal`)
+        return json({ path: "proposal.md", text: "# Revised proposal" });
+      return standard(url);
+    },
+    "add greeting",
+    true,
+  );
+  expect(
+    await screen.findByRole("heading", { name: "Proposal" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("heading", { name: "Actions" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Apply" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "All changes" })).toHaveAttribute(
+    "href",
+    "#/projects/project-a/openspec",
+  );
+  revised = true;
+  fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+  expect(
+    await screen.findByRole("heading", { name: "Revised proposal" }),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /old change/ }));
+  expect(
+    await screen.findByRole("heading", { name: "Archived proposal" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Done")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  expect(
+    await screen.findByRole("heading", { name: "Revised proposal" }),
+  ).toBeInTheDocument();
 });

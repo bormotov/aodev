@@ -295,6 +295,7 @@ def test_board_is_absent_for_in_memory_projects(tmp_path: Path) -> None:
         info = checked(client.get("/v1/info"), 200, "info")
         assert "projects" in info["capabilities"]
         assert "project-kanban-board" not in info["capabilities"]
+        assert "project-board-session-summaries" not in info["capabilities"]
         collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
         response = client.post(collection, json={"name": "Project"})
         assert "board_enabled" not in checked(response, 201, "project")
@@ -304,6 +305,107 @@ def test_board_is_absent_for_in_memory_projects(tmp_path: Path) -> None:
             client.patch(detail, json={"board_enabled": True}, headers=MERGE), 400, "problem"
         )
         assert error["errors"] == ["board_enabled"]
+
+
+def test_board_reads_keep_runs_without_session_projection(tmp_path: Path) -> None:
+    class LegacyBoardStore(SqliteSessionStore):
+        get_board_session_states = None
+
+    store = LegacyBoardStore(tmp_path / "sessions.db")
+    with TestClient(_build_app(workspace_root=tmp_path, store=store)) as client:
+        info = checked(client.get("/v1/info"), 200, "info")
+        assert "project-board-runs" in info["capabilities"]
+        assert "project-board-session-summaries" not in info["capabilities"]
+        collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
+        project = client.post(collection, json={"name": "Legacy board"})
+        detail = project.headers["location"]
+        checked(client.patch(detail, json={"board_enabled": True}, headers=MERGE), 200, "project")
+        card = checked(
+            client.post(
+                f"{detail}/board/cards", json={"creation_id": "card", "title": "Legacy card"}
+            ),
+            201,
+            "project_board_card",
+        )
+        card_path = f"{detail}/board/cards/{card['id']}"
+        assert checked(client.get(card_path), 200, "project_board_card") == card
+        assert checked(client.get(f"{detail}/board"), 200, "project_board")["cards"] == [card]
+        assert checked(client.get(f"{card_path}/runs"), 200, "project_board_card_run_history") == {
+            "items": []
+        }
+
+
+def test_board_session_metadata_obeys_session_access_after_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aodev_server.api import app
+
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    with TestClient(
+        _build_app(workspace_root=tmp_path, store=store, backends={"stub": FakeBackend()})
+    ) as client:
+        info = checked(client.get("/v1/info"), 200, "info")
+        collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
+        project = client.post(collection, json={"name": "Source"})
+        detail = project.headers["location"]
+        destination = checked(client.post(collection, json={"name": "Destination"}), 201, "project")
+        checked(client.patch(detail, json={"board_enabled": True}, headers=MERGE), 200, "project")
+        agent = checked(
+            client.post("/v2/agents", json={"name": "Writer", "backend_id": "stub"}), 201, "agent"
+        )
+        card = checked(
+            client.post(
+                f"{detail}/board/cards",
+                json={"creation_id": "card", "title": "Card", "description": "Work"},
+            ),
+            201,
+            "project_board_card",
+        )
+        card_path = f"{detail}/board/cards/{card['id']}"
+        run = checked(
+            client.post(
+                f"{card_path}/runs",
+                json={"launch_id": "launch", "task_type": "task", "agent_id": agent["id"]},
+            ),
+            201,
+            "project_board_card_run",
+        )
+        session_path = f"/v1/sessions/{run['session_id']}"
+        deadline = time.monotonic() + 5
+        while checked(client.get(session_path), 200, "session")["active_turn_id"] is not None:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+        async def may_read_session(actor, session):
+            return session.project_id != destination["id"]
+
+        monkeypatch.setattr(app, "_can_access_session", may_read_session)
+        initial = checked(client.get(card_path), 200, "project_board_card")
+        assert initial["session_count"] == 1
+        (before,) = initial["recent_sessions"]
+        assert before["available"] is True
+        assert before["active_turn_id"] is None and before["waiting_for_user"] is False
+
+        checked(
+            client.patch(
+                session_path,
+                headers=MERGE,
+                json={"project_id": destination["id"], "title": "Hidden session"},
+            ),
+            200,
+            "session",
+        )
+        assert checked(client.get(session_path), 404, "problem")["code"] == "session_not_found"
+        unavailable = {
+            "session_id": run["session_id"],
+            "created_at": before["created_at"],
+            "available": False,
+        }
+        after = checked(client.get(card_path), 200, "project_board_card")
+        assert after == {**initial, "recent_sessions": [unavailable]}
+        assert checked(client.get(f"{detail}/board"), 200, "project_board")["cards"] == [after]
+        history = checked(client.get(f"{card_path}/runs"), 200, "project_board_card_run_history")
+        assert history["items"] == [{**unavailable, "launch_id": "launch", "task_type": "task"}]
 
 
 def test_board_run_routes_are_capability_gated_and_start_regular_and_group_chats(
@@ -320,9 +422,12 @@ def test_board_run_routes_are_capability_gated_and_start_regular_and_group_chats
         )
     ) as client:
         info = checked(client.get("/v1/info"), 200, "info")
-        assert {"project-kanban-board", "project-board-runs", "multi-agent-chats"} <= set(
-            info["capabilities"]
-        )
+        assert {
+            "project-kanban-board",
+            "project-board-runs",
+            "project-board-session-summaries",
+            "multi-agent-chats",
+        } <= set(info["capabilities"])
         collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
         project = checked(client.post(collection, json={"name": "Runs"}), 201, "project")
         detail = f"{collection}/{project['id']}"

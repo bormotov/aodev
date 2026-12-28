@@ -641,6 +641,7 @@ def main(argv: list[str] | None = None) -> int:
         launcher.add_argument("--db")
         if command == "up":
             launcher.add_argument("--rebuild", action="store_true")
+            launcher.add_argument("--ui-build-done", action="store_true", help=argparse.SUPPRESS)
 
     from aodev_devtools.apple_fm import add_apple_fm_subparsers
 

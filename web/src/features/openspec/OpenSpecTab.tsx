@@ -5,7 +5,7 @@ import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
-import { projectWorkspaceId } from "../projects/useProjects";
+import { projectWorkspaceId, supportsOpenSpec } from "../projects/useProjects";
 import { groupArchivedChanges, parseArchiveName } from "./archive";
 import {
   useOpenSpecArchive,
@@ -22,11 +22,11 @@ function problemOf(error: unknown) {
 }
 
 /**
- * The project's OpenSpec process as it appears in the session panel.
+ * OpenSpec reader for project and session navigation.
  *
  * Reads are keyed by the connection and project and invalidated by
- * `openspec.updated`. Selecting a change changes the session route, so Back
- * walks the changes a participant opened.
+ * `openspec.updated` in the session panel. The caller supplies change links
+ * and can attach a chat submission handler.
  */
 export function OpenSpecTab({
   connection,
@@ -47,13 +47,15 @@ export function OpenSpecTab({
   changeName?: string;
   changeHref: (name: string) => string;
   openspecHref: string;
-  submitText: (text: string) => void;
+  submitText?: (text: string) => void;
 }) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
     [connection, onUnauthorized],
   );
-  const enabled = projectWorkspaceId(connection) === workspaceId;
+  const enabled =
+    supportsOpenSpec(connection) &&
+    projectWorkspaceId(connection) === workspaceId;
   const state = useOpenSpecState(
     api,
     connection.baseUrl,
@@ -120,6 +122,8 @@ export function OpenSpecTab({
     void state.refetch();
     if (changeName) void change.refetch();
     if (archivedName) void archived.refetch();
+    if (detail && selectedArtifact) void artifactText.refetch();
+    if (detail && artifact === "specs" && capability) void delta.refetch();
     void archive.refetch();
   };
 
@@ -155,7 +159,7 @@ export function OpenSpecTab({
     }
   };
 
-  const actions = (
+  const actions = submitText ? (
     <div className="openspec-actions">
       <h3>{ui.openspecActions}</h3>
       <ul>
@@ -184,7 +188,7 @@ export function OpenSpecTab({
         )}
       </ul>
     </div>
-  );
+  ) : null;
 
   const changeList = (
     <>
@@ -343,15 +347,20 @@ export function OpenSpecTab({
         </p>
         <div className="board-panel-heading">
           <h2>{item.name}</h2>
-          {!isArchived && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => void copyLink(item.name)}
-            >
-              {ui.copyOpenSpecLink}
+          <div className="openspec-detail-actions">
+            <Button size="sm" variant="ghost" onClick={refresh}>
+              {ui.openspecRefresh}
             </Button>
-          )}
+            {!isArchived && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void copyLink(item.name)}
+              >
+                {ui.copyOpenSpecLink}
+              </Button>
+            )}
+          </div>
         </div>
         <p>{ui.openspecSchema(item.schema)}</p>
         {item.goal && <p>{ui.openspecGoal(item.goal)}</p>}

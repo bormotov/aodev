@@ -1,8 +1,14 @@
-import type { ReactNode } from "react";
+import type { MouseEventHandler, ReactNode } from "react";
 import { useState } from "react";
+import type { createApi } from "../../api/client";
 import type { components } from "../../api/schema";
-import { Button } from "../../components/ui";
+import { MaterialSymbol } from "../../components/MaterialSymbol";
+import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
+import type { ConnectionInfo } from "../connection/Connection";
+import { BoardRunHistoryList } from "./BoardSessionLinks";
+import { BoardTaker } from "./BoardTaker";
+import { boardActions } from "./boardPresentation";
 
 type Card = components["schemas"]["ProjectBoardCard"];
 export type CardAction =
@@ -11,9 +17,9 @@ type Board = components["schemas"]["ProjectBoard"];
 type History = components["schemas"]["ProjectBoardCardRunHistory"]["items"];
 type TaskType = components["schemas"]["ProjectBoardTaskType"];
 
-const actionLabel = { take: ui.takeBoardCard, finish: ui.finishBoardCard };
-
 export function BoardCardContent({
+  api,
+  connection,
   href,
   card,
   board,
@@ -27,9 +33,10 @@ export function BoardCardContent({
   onTypeChange,
   onRun,
   sessionHref,
-  runForm,
   renderResult,
 }: {
+  api: ReturnType<typeof createApi>;
+  connection: ConnectionInfo;
   href: string;
   card: Card;
   board: Board;
@@ -43,9 +50,8 @@ export function BoardCardContent({
   onTypeChange?: (
     taskType: components["schemas"]["ProjectBoardTaskType"],
   ) => void;
-  onRun?: () => void;
+  onRun?: MouseEventHandler<HTMLButtonElement>;
   sessionHref?: (id: string) => string;
-  runForm?: ReactNode;
   renderResult?: (id: string, taskType?: TaskType) => ReactNode;
 }) {
   const taskType: TaskType = card.task_type ?? "task";
@@ -63,11 +69,6 @@ export function BoardCardContent({
     <>
       {card.description && (
         <p className="board-card-description">{card.description}</p>
-      )}
-      {card.taker && (
-        <p className="board-card-taker">
-          {ui.boardCardTaker(card.taker.kind, card.taker.id)}
-        </p>
       )}
       {runEnabled && (
         <label>
@@ -101,58 +102,51 @@ export function BoardCardContent({
       )}
       <div className="board-card-actions">
         {actions.map(({ action }) => (
-          <Button
+          <IconButton
             key={action}
-            size="sm"
+            label={boardActions[action].label}
+            variant="secondary"
             disabled={pending}
             onClick={() => move(card.id, action)}
           >
-            {actionLabel[action]}
-          </Button>
+            <MaterialSymbol name={boardActions[action].icon} />
+          </IconButton>
         ))}
         <CopyCardLink href={href} title={card.title} />
-        {runEnabled && (
-          <Button
-            size="sm"
+        {runEnabled && onRun && (
+          <IconButton
+            label={ui.boardRun}
             variant="primary"
             disabled={pending || !knownType || !card.description?.trim()}
+            title={
+              card.description?.trim()
+                ? ui.boardRun
+                : ui.boardRunDescriptionRequired
+            }
             onClick={onRun}
           >
-            {ui.boardRun}
-          </Button>
+            <MaterialSymbol name="play_arrow" />
+          </IconButton>
         )}
       </div>
       {runEnabled && runs.length > 0 && (
         <section aria-label={ui.boardRunHistory}>
           <h3>{ui.boardRunHistory}</h3>
-          <ul>
-            {runs.map((run) => (
-              <li key={run.launch_id}>
-                {run.available && sessionHref ? (
-                  <a href={sessionHref(run.session_id)}>
-                    {ui.boardTaskType(run.task_type)} ·{" "}
-                    {new Date(run.created_at).toLocaleString()}
-                  </a>
-                ) : (
-                  <span>
-                    {ui.boardTaskType(run.task_type)} · {ui.boardRunUnavailable}
-                  </span>
-                )}
-                {run.scenario_status && (
-                  <> · {ui.boardTaskType(run.scenario_status)}</>
-                )}
-                {run.result_id && renderResult?.(run.result_id, run.task_type)}
-              </li>
-            ))}
-          </ul>
+          <BoardRunHistoryList
+            runs={runs}
+            href={sessionHref}
+            renderResult={renderResult}
+          />
         </section>
       )}
-      {runForm}
+      {card.taker && (
+        <BoardTaker api={api} connection={connection} taker={card.taker} />
+      )}
     </>
   );
 }
 
-function CopyCardLink({ href, title }: { href: string; title: string }) {
+export function useBoardCardLink(href: string) {
   const [copied, setCopied] = useState(false);
   const [manual, setManual] = useState("");
   async function copy() {
@@ -172,16 +166,8 @@ function CopyCardLink({ href, title }: { href: string; title: string }) {
     setCopied(false);
     setManual(url.href);
   }
-  return (
+  const feedback = (
     <>
-      <Button
-        size="sm"
-        variant="ghost"
-        aria-label={ui.copyNamedBoardCardLink(title)}
-        onClick={() => void copy()}
-      >
-        {ui.copyBoardCardLink}
-      </Button>
       {copied && (
         <output className="board-link-copied">{ui.boardCardLinkCopied}</output>
       )}
@@ -195,6 +181,23 @@ function CopyCardLink({ href, title }: { href: string; title: string }) {
           />
         </label>
       )}
+    </>
+  );
+  return { copy, feedback };
+}
+
+function CopyCardLink({ href, title }: { href: string; title: string }) {
+  const { copy, feedback } = useBoardCardLink(href);
+  return (
+    <>
+      <IconButton
+        label={ui.copyNamedBoardCardLink(title)}
+        variant="secondary"
+        onClick={() => void copy()}
+      >
+        <MaterialSymbol name="content_copy" />
+      </IconButton>
+      {feedback}
     </>
   );
 }

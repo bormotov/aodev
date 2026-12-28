@@ -30,6 +30,7 @@ class Capability(Enum):
     session_project_move = "session-project-move"
     project_kanban_board = "project-kanban-board"
     project_board_runs = "project-board-runs"
+    project_board_session_summaries = "project-board-session-summaries"
     scenario_runs_ideas = "scenario-runs-ideas"
     scenario_runs_review = "scenario-runs-review"
     scenario_runs_debate = "scenario-runs-debate"

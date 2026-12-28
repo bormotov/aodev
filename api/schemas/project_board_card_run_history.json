@@ -6,25 +6,115 @@
   "properties": {
     "items": {
       "type": "array",
-      "items": {"$ref": "#/$defs/ProjectBoardCardRunHistoryItem"}
+      "items": {
+        "$ref": "#/$defs/ProjectBoardCardRunHistoryItem"
+      }
     }
   },
-  "required": ["items"],
+  "required": [
+    "items"
+  ],
   "additionalProperties": false,
   "$defs": {
     "ProjectBoardCardRunHistoryItem": {
       "type": "object",
       "properties": {
-        "launch_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
-        "session_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
-        "task_type": {"$ref": "https://aodev.dev/schemas/project_board_task_type.json"},
-        "created_at": {"type": "string", "format": "date-time"},
-        "available": {"type": "boolean"},
-        "scenario_status": {"type": "string", "enum": ["running", "completed", "failed", "cancelled"]},
-        "result_id": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        "launch_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "task_type": {
+          "$ref": "https://aodev.dev/schemas/project_board_task_type.json"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "scenario_status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "result_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "active_turn_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "waiting_for_user": {
+          "type": "boolean"
+        }
       },
-      "required": ["launch_id", "session_id", "task_type", "created_at", "available"],
-      "additionalProperties": false
+      "required": [
+        "launch_id",
+        "session_id",
+        "task_type",
+        "created_at",
+        "available"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "available": {
+            "const": false
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "title"
+              ]
+            },
+            {
+              "required": [
+                "active_turn_id"
+              ]
+            },
+            {
+              "required": [
+                "waiting_for_user"
+              ]
+            }
+          ]
+        }
+      },
+      "dependentRequired": {
+        "title": [
+          "active_turn_id"
+        ],
+        "active_turn_id": [
+          "title"
+        ],
+        "waiting_for_user": [
+          "title",
+          "active_turn_id"
+        ]
+      }
     }
   }
 }

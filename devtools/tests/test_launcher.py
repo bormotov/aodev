@@ -9,7 +9,13 @@ from aodev_devtools import launcher
 
 def options(command: str = "dev") -> argparse.Namespace:
     return argparse.Namespace(
-        command=command, no_open=True, port=None, config=[], db=None, rebuild=False
+        command=command,
+        no_open=True,
+        port=None,
+        config=[],
+        db=None,
+        rebuild=False,
+        ui_build_done=False,
     )
 
 
@@ -62,6 +68,21 @@ def test_api_failure_is_repeated_in_launcher_error(tmp_path: Path, capsys: pytes
     assert "Recent api output" in output
     assert "preceding" not in output
     assert "must-not-leak" not in output
+
+
+def test_up_skips_ui_build_when_just_already_built_it(tmp_path: Path) -> None:
+    child = Child(1)
+    args = options(command="up")
+    args.ui_build_done = True
+    args.rebuild = True
+    with (
+        patch.object(launcher, "ensure_ui_build") as build,
+        patch.object(launcher, "_available"),
+        patch.object(launcher, "_start", return_value=child),
+        patch.object(launcher, "_stop"),
+    ):
+        assert launcher.launch(args, tmp_path, []) == 1
+    build.assert_not_called()
 
 
 def test_timeout_stops_children(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:

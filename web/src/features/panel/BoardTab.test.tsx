@@ -93,6 +93,7 @@ function setup(
     ideas = false,
     review = false,
     debate = false,
+    memberRoles,
   }: {
     cached?: boolean;
     cardId?: string;
@@ -100,6 +101,7 @@ function setup(
     ideas?: boolean;
     review?: boolean;
     debate?: boolean;
+    memberRoles?: string[];
   } = {},
 ) {
   const fetch = vi.fn(async (request: Request) =>
@@ -131,6 +133,7 @@ function setup(
                 capabilities: [
                   ...connection.capabilities,
                   "project-board-runs",
+                  ...(memberRoles ? ["session-roles"] : []),
                   ...(ideas || review || debate ? ["scenario-runs-ideas"] : []),
                   ...(review ? ["scenario-runs-review"] : []),
                   ...(debate ? ["scenario-runs-debate"] : []),
@@ -147,6 +150,7 @@ function setup(
                 kind: "agent",
                 id: "m1",
                 agent_id: "helper",
+                session_role_ids: memberRoles,
               },
             ],
           } as components["schemas"]["Session"]
@@ -195,12 +199,23 @@ it("renders API column order, card data and only the offered actions", async () 
       .map((heading) => heading.textContent),
   ).toEqual(["Research board", "Backlog", "In progress", "Done"]);
   expect(column("Backlog").getByText("For Friday")).toBeVisible();
-  expect(column("Backlog").getByRole("button", { name: "Take" })).toBeEnabled();
+  for (const [scope, label] of [
+    [screen, "New card"],
+    [column("Backlog"), "Rename column “Backlog”"],
+    [column("Backlog"), "Take"],
+    [column("In progress"), "Finish"],
+  ] as const) {
+    const action = scope.getByRole("button", { name: label });
+    expect(action).toBeEnabled();
+    expect(action).toHaveAttribute("title", label);
+    expect(action.textContent).toBe("");
+    expect(action.querySelector("svg path")).toBeInTheDocument();
+  }
   expect(
     column("Backlog").queryByRole("button", { name: "Finish" }),
   ).toBeNull();
   expect(
-    column("In progress").getByText("Taken by agent (helper)"),
+    column("In progress").getByRole("img", { name: "Taken by agent" }),
   ).toBeVisible();
   expect(
     column("In progress").getByRole("button", { name: "Finish" }),
@@ -251,7 +266,7 @@ it("renames a column and refreshes card placement and actions after changes", as
   fireEvent.click(take);
   expect(await column("Building").findByText("Write notes")).toBeVisible();
   expect(
-    column("Building").getByText("Taken by human (local-human)"),
+    column("Building").getByRole("img", { name: "Taken by human" }),
   ).toBeVisible();
   const notes = within(
     column("Building").getByText("Write notes").closest("li") as HTMLElement,
@@ -384,6 +399,49 @@ it("offers a selectable card link when the clipboard is unavailable", async () =
   expect(await screen.findByRole("textbox", { name: "Card link" })).toHaveValue(
     new URL(href, window.location.href).href,
   );
+});
+
+it("links the selected panel card to the full board and resets the launch roster after Cancel", async () => {
+  setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/runs")) return Response.json({ items: [] });
+      if (url.pathname.endsWith("/cards/notes"))
+        return Response.json(initial.cards[0]);
+      if (url.pathname === "/v1/agents")
+        return Response.json({
+          items: [{ id: "helper", name: "Helper", archived: false }],
+          next_cursor: null,
+        });
+      if (url.pathname === "/v1/roles")
+        return Response.json({
+          items: [{ id: "reader", name: "Reader", archived: false }],
+          next_cursor: null,
+        });
+      return Response.json(initial);
+    },
+    { cardId: "notes", runs: true, memberRoles: ["reader"] },
+  );
+  expect(
+    await screen.findByRole("link", { name: "Open full board" }),
+  ).toHaveAttribute("href", "#/projects/project-a/board/cards/notes");
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  let dialog = within(
+    await screen.findByRole("dialog", { name: "Run “Write notes”" }),
+  );
+  expect(await dialog.findByRole("combobox", { name: "Agent" })).toHaveValue(
+    "helper",
+  );
+  fireEvent.click(dialog.getByText("Roles", { exact: true }));
+  expect(await dialog.findByRole("checkbox", { name: "Reader" })).toBeChecked();
+  fireEvent.click(dialog.getByRole("checkbox", { name: "Reader" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Run" }));
+  dialog = within(
+    await screen.findByRole("dialog", { name: "Run “Write notes”" }),
+  );
+  fireEvent.click(await dialog.findByText("Roles", { exact: true }));
+  expect(await dialog.findByRole("checkbox", { name: "Reader" })).toBeChecked();
 });
 
 it("edits the task type and initializes Run from current session memberships", async () => {

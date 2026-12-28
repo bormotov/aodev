@@ -431,6 +431,13 @@ def set_board(client: httpx.Client, project: str, enabled: bool) -> None:
     assert assert_json(response, 200, "project")["board_enabled"] is enabled
 
 
+def empty_card_read(client: httpx.Client, card: dict) -> dict:
+    capabilities = client.get("/info").raise_for_status().json()["capabilities"]
+    if "project-board-session-summaries" in capabilities:
+        return {**card, "session_count": 0, "recent_sessions": []}
+    return card
+
+
 def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> None:
     client, _, collection = board_api
     project = create_project(client, collection, name=f"Board {uuid4().hex}")
@@ -484,7 +491,9 @@ def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> No
             "project_board_creation_conflict",
         )
         assert_problem(client.post(f"{card_path}/finish"), 409, "project_board_move_conflict")
-        assert assert_json(client.get(card_path), 200, "project_board_card") == card
+        assert assert_json(client.get(card_path), 200, "project_board_card") == empty_card_read(
+            client, card
+        )
         taken = assert_json(client.post(f"{card_path}/take"), 200, "project_board_card")
         assert taken["id"] == card["id"] and taken["column_id"] == doing["id"]
         assert taken["taker"]["kind"] == "human" and taken["taker"]["id"]
@@ -505,7 +514,7 @@ def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> No
         current = assert_json(client.get(board), 200, "project_board")
         assert current["columns"] == [backlog, renamed, done]
         assert current["transitions"] == initial["transitions"]
-        assert current["cards"] == [taken]
+        assert current["cards"] == [empty_card_read(client, taken)]
 
         set_board(client, detail, False)
         assert assert_json(client.get(detail), 200, "project")["board_enabled"] is False
@@ -568,10 +577,9 @@ def test_project_board_access(
         assert_problem(
             client.get(f"{collection}/unknown-{uuid4().hex}/board"), 404, "project_not_found"
         )
-        assert (
-            assert_json(client.get(f"{first}/cards/{card['id']}"), 200, "project_board_card")
-            == card
-        )
+        assert assert_json(
+            client.get(f"{first}/cards/{card['id']}"), 200, "project_board_card"
+        ) == empty_card_read(client, card)
 
         if auth_headers():
             with httpx.Client(base_url=base_url, timeout=10) as anonymous:

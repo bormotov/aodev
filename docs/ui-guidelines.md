@@ -12,12 +12,12 @@ Give each datum a home. Show primary information where users act on it. Use quie
 | Participants | Second line in the sidebar and chips in the conversation header, when the API supplies names |
 | Message count and last activity | Secondary text in the sidebar and conversation header |
 | Backend | Backend for the next message on the composer chip, and configuration in Details |
-| Session panel, project board and OpenSpec | A panel control in the conversation header when the server supports the session panel and at least one tab is available; the board lives in the panel's Board tab and OpenSpec work in its OpenSpec tab |
+| Session panel, project board and OpenSpec | The conversation header opens available panel tabs. The project name and Board shortcut in the sidebar open project tabs without selecting a conversation. |
 
 Project board task types and Run controls appear only when the server advertises
 `project-board-runs`. Keep the type selector labelled and keyboard-operable. Run opens a
-reviewable participant selection initialized from the current session, with explicit Add and
-Remove controls and a visible one-to-four member bound. Explain a blank card description beside
+shared dialog with an empty project roster or the current chat's memberships and roles. Provide
+explicit Add and Remove controls and show the allowed member count. Explain a blank card description beside
 the disabled Run action. Keep retry errors and stale type conflicts beside the dialog controls;
 history links must identify unavailable chats without presenting dead links. Gate Ideas on
 `scenario-runs-ideas`, Review on `scenario-runs-review` and Debate on `scenario-runs-debate`;
@@ -56,7 +56,7 @@ or removing a relationship. Record where it is set or assigned and where the rev
 - Use the system light or dark preference. Reserve the accent for primary actions, selection and visible focus. Use muted text for secondary information and check WCAG AA contrast in both themes.
 - Let users resize the expanded desktop session sidebar with its separator. Keep a 260px default, bounded minimum and maximum, a visible focus and drag state, and a remembered width. Do not show the resize control while the sidebar is collapsed or when it is the narrow-screen drawer.
 - Put project-scoped tools in the session panel beside the conversation. Its open state and selected tab belong to the session; an item inside a tab belongs to the address. Resize the panel with the same separator semantics as the sidebar (arrow keys; Home or a double-click restores the default) and remember the width on the device. At narrow widths open it as an overlay drawer that closes on Escape or overlay activation and returns focus to its opener; dismissal must not add a history entry. When a stored tab is unavailable, treat the panel as closed without rewriting the stored tab, and offer no panel control when no tab is available.
-- Keep the OpenSpec tab inside the panel's list-and-detail flow: the list of changes in flight and the archive use the available width, selecting a change updates the session address (`/changes/<name>`), and Back walks the changes a participant opened. Show artifact status, the task checklist and the compatibility state before actions. Render artifact text through the shared safe Markdown surface. Start an available action through the ordinary composer turn path so the agent-turn indicator and transcript behave exactly as for typed input; keep an unavailable action disabled and show its reason. Offer a copyable change link, and refresh reads from `openspec.updated` plus an explicit refresh control.
+- Use the same OpenSpec list-and-detail flow in the project and conversation panel. Let the change list and archive use the available width. Selecting a change adds `/changes/<name>` to the tab address, and Back walks the changes that were opened. Show artifact status, tasks and compatibility notices. Render artifact text through the shared safe Markdown surface, offer a copyable change link and provide an explicit refresh control. In a conversation, start available actions through the ordinary composer turn path, explain disabled actions and refresh reads on `openspec.updated`. Project tabs have no conversation destination for actions.
 - Let message rows and rich blocks use the available content width. Apply the 120ch reading measure to running prose.
 
 ## Labels, counts and activity

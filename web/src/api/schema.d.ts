@@ -1243,7 +1243,7 @@ export interface paths {
         };
         /**
          * Get the project board
-         * @description Requires project-kanban-board. Returns the current board snapshot.
+         * @description Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions.
          */
         get: operations["getProjectBoard"];
         put?: never;
@@ -1320,7 +1320,7 @@ export interface paths {
         };
         /**
          * Get a board card
-         * @description Requires project-kanban-board. Returns a card from this board.
+         * @description Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions.
          */
         get: operations["getProjectBoardCard"];
         put?: never;
@@ -1350,7 +1350,7 @@ export interface paths {
         };
         /**
          * List linked sessions for a board card
-         * @description Requires project-board-runs and project access. Returns newest-first durable run history; unavailable sessions remain represented.
+         * @description Requires project-board-runs and project access. Returns newest-first durable run history; unavailable sessions remain represented. When project-board-session-summaries is advertised, available entries include current session metadata.
          */
         get: operations["listProjectBoardCardRuns"];
         put?: never;
@@ -4139,6 +4139,20 @@ export interface components {
             action: "take" | "finish";
             destination_column_id: string;
         };
+        ProjectBoardSessionSummary: {
+            session_id: string;
+            /**
+             * Format: date-time
+             * @description Latest launch timestamp for this session on this card.
+             */
+            created_at: string;
+            available: boolean;
+            /** @description Current session title. */
+            title?: string;
+            active_turn_id?: string | null;
+            /** @description Present for available sessions when user-input is advertised. */
+            waiting_for_user?: boolean;
+        };
         ProjectBoardCard: {
             id: string;
             column_id: string;
@@ -4150,6 +4164,10 @@ export interface components {
             task_type?: "task" | "bug" | "feature" | "improvement" | "ideas" | "review" | "debate";
             description: string | null;
             taker: components["schemas"]["Author"] | null;
+            /** @description Distinct launch sessions, including unavailable sessions. */
+            session_count?: number;
+            /** @description Available waiting sessions first, other available active sessions next, then all remaining sessions. Within each group, descending launch time then ascending session ID. */
+            recent_sessions?: components["schemas"]["ProjectBoardSessionSummary"][];
         };
         ProjectBoard: {
             project_id: string;
@@ -4403,6 +4421,11 @@ export interface components {
                 /** Format: date-time */
                 created_at: string;
                 available: boolean;
+                /** @description Current session title. */
+                title?: string;
+                active_turn_id?: string | null;
+                /** @description Present for available sessions when user-input is advertised. */
+                waiting_for_user?: boolean;
                 /** @enum {string} */
                 scenario_status?: "running" | "completed" | "failed" | "cancelled";
                 result_id?: string | null;
@@ -5137,10 +5160,10 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "project-board-runs" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
-        } & (unknown & unknown);
+        } & (unknown & unknown & unknown);
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
             /** @description The running storage implementation. */
@@ -9158,7 +9181,9 @@ export interface operations {
                      *           "taker": {
                      *             "kind": "agent",
                      *             "id": "agent-1"
-                     *           }
+                     *           },
+                     *           "session_count": 0,
+                     *           "recent_sessions": []
                      *         }
                      *       ]
                      *     }
@@ -9388,7 +9413,18 @@ export interface operations {
                      *       "taker": {
                      *         "kind": "agent",
                      *         "id": "agent-1"
-                     *       }
+                     *       },
+                     *       "session_count": 1,
+                     *       "recent_sessions": [
+                     *         {
+                     *           "session_id": "session-1",
+                     *           "created_at": "2026-12-27T12:00:00Z",
+                     *           "available": true,
+                     *           "title": "Draft notes",
+                     *           "active_turn_id": null,
+                     *           "waiting_for_user": false
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": components["schemas"]["ProjectBoardCard"];
@@ -9498,6 +9534,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "launch_id": "launch-2",
+                     *           "session_id": "session-2",
+                     *           "task_type": "task",
+                     *           "created_at": "2026-12-27T13:00:00Z",
+                     *           "available": false
+                     *         },
+                     *         {
+                     *           "launch_id": "launch-1",
+                     *           "session_id": "session-1",
+                     *           "task_type": "task",
+                     *           "created_at": "2026-12-27T12:00:00Z",
+                     *           "available": true,
+                     *           "title": "Draft notes",
+                     *           "active_turn_id": null,
+                     *           "waiting_for_user": false
+                     *         }
+                     *       ]
+                     *     }
+                     */
                     "application/json": components["schemas"]["ProjectBoardCardRunHistory"];
                 };
             };

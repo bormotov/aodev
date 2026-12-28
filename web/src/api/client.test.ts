@@ -122,3 +122,77 @@ describe("API boundary", () => {
     ).toThrow();
   });
 });
+
+it.each([
+  false,
+  true,
+])("reads board responses with summaries enabled: %s", async (summaries) => {
+  const preview = {
+    session_id: "session",
+    created_at: "2026-12-27T12:00:00Z",
+    available: true,
+    title: "Current session title",
+    active_turn_id: null,
+    waiting_for_user: false,
+  };
+  const card = {
+    id: "card",
+    column_id: "backlog",
+    title: "Work",
+    description: null,
+    taker: null,
+    ...(summaries ? { session_count: 1, recent_sessions: [preview] } : {}),
+  };
+  const history = {
+    items: [
+      {
+        launch_id: "launch",
+        task_type: "task",
+        session_id: preview.session_id,
+        created_at: preview.created_at,
+        available: true,
+        ...(summaries ? preview : {}),
+      },
+    ],
+  };
+  const fixture = [
+    { project_id: "project", columns: [], transitions: [], cards: [card] },
+    card,
+    history,
+  ];
+  const fetch = vi.fn();
+  for (const body of fixture) {
+    fetch.mockResolvedValueOnce(
+      new Response(JSON.stringify(body), {
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  }
+  vi.stubGlobal("fetch", fetch);
+  const api = createApi("https://example.test/v1", "", () => {});
+  const path = { workspace_id: "workspace", project_id: "project" };
+  const cardPath = { ...path, card_id: "card" };
+  const board = await api.GET(
+    "/workspaces/{workspace_id}/projects/{project_id}/board",
+    {
+      params: { path },
+    },
+  );
+  const detail = await api.GET(
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}",
+    {
+      params: { path: cardPath },
+    },
+  );
+  const runs = await api.GET(
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/runs",
+    {
+      params: { path: cardPath },
+    },
+  );
+  expect(board.data?.cards[0].session_count).toBe(summaries ? 1 : undefined);
+  expect(detail.data?.recent_sessions).toEqual(
+    summaries ? [preview] : undefined,
+  );
+  expect(runs.data?.items[0].title).toBe(summaries ? preview.title : undefined);
+});

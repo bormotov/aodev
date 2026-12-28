@@ -24,6 +24,7 @@ export function Page({
   title,
   breadcrumbs,
   actions,
+  navigation,
   footer,
   panel,
   contentRef,
@@ -35,6 +36,7 @@ export function Page({
   title: string | ReactNode;
   breadcrumbs?: readonly Breadcrumb[];
   actions?: ReactNode;
+  navigation?: ReactNode;
   footer?: ReactNode;
   panel?: ReactNode;
   contentRef?: Ref<HTMLDivElement>;
@@ -74,6 +76,7 @@ export function Page({
           </h1>
           {actions && <div className="page-actions">{actions}</div>}
         </div>
+        {navigation}
       </header>
       {panel ? (
         <div className="page-body page-body-split">

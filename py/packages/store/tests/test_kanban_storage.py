@@ -2,14 +2,14 @@ import asyncio
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from aodev_core.authors import agent_author, local_human_author
-from aodev_core.domain import Agent, AgentConfig, Project, SessionAgentMemberConfig
+from aodev_core.domain import Agent, AgentConfig, Project, SessionAgentMemberConfig, Turn
 from aodev_core.errors import ProjectInUse, ProjectNotFound
 from aodev_core.kanban import (
     BoardCard,
@@ -21,13 +21,16 @@ from aodev_core.kanban import (
     BoardRunAdmission,
     BoardRunConflict,
     BoardRunLaunch,
+    BoardSessionLaunch,
+    BoardSessionState,
     BoardTaskType,
     BoardTaskTypeConflict,
     BoardUnavailable,
     ProjectBoardStore,
+    recent_board_sessions,
 )
 from aodev_core.scenario_runs import ScenarioPhase, ScenarioStatus
-from aodev_store import SqliteSessionStore
+from aodev_store import InMemorySessionStore, SqliteSessionStore
 from aodev_store import sqlite as sqlite_store
 
 
@@ -712,10 +715,17 @@ async def test_board_task_type_event_scope_and_run_history_availability(
     history = await store.list_board_card_runs(*first_scope, card.id)
     assert [item.launch_id for item in history] == ["launch-new", "launch-old"]
     assert all(item.available for item in history)
+    assert await store.list_board_session_launches(*first_scope) == {
+        card.id: (BoardSessionLaunch(session.id, history[0].created_at),)
+    }
     await store.delete(session.id)
     unavailable = await store.list_board_card_runs(*first_scope, card.id)
     assert [item.available for item in unavailable] == [False, False]
     assert [item.task_type for item in unavailable] == [BoardTaskType.FEATURE, BoardTaskType.TASK]
+    assert await store.get_board_session_states({session.id}) == {}
+    assert await store.list_board_session_launches(*first_scope, card.id) == {
+        card.id: (BoardSessionLaunch(session.id, history[0].created_at),)
+    }
 
     await store.set_board_enabled(*first_scope, False)
     with pytest.raises(BoardUnavailable):
@@ -732,6 +742,121 @@ async def test_board_task_type_event_scope_and_run_history_availability(
             assert (await cursor.fetchone())[0] == 0
     assert sibling_card.id != card.id
     await store.aclose()
+
+
+async def test_board_session_states_match_in_memory_sqlite_and_reopen(tmp_path: Path) -> None:
+    path = tmp_path / "board.db"
+    sqlite = SqliteSessionStore(path)
+    memory = InMemorySessionStore()
+    expected = BoardSessionState("session", None, "Current title", "active")
+    for store in (sqlite, memory):
+        session = await store.create(AgentConfig("agent", "Agent"))
+        await store.set_title(session.id, expected.title)
+        await store.create_turn(Turn("active", session.id, "running"))
+        states = await store.get_board_session_states({session.id, "deleted"})
+        assert list(states) == [session.id]
+        assert states[session.id] == replace(expected, id=session.id)
+        if store is sqlite:
+            stored_id = session.id
+        await store.aclose()
+
+    reopened = SqliteSessionStore(path)
+    assert await reopened.get_board_session_states({stored_id}) == {
+        stored_id: replace(expected, id=stored_id)
+    }
+    await reopened.aclose()
+
+
+async def test_board_session_launch_query_count_is_independent_of_cards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "board.db"
+    scope = ("workspace", "project")
+    store = SqliteSessionStore(path)
+    await store.create_project(Project("project", "workspace", "Board"))
+    await store.set_board_enabled(*scope, True)
+    cards = [
+        await store.create_board_card(*scope, creation_id=f"card-{index}", title="Card")
+        for index in range(8)
+    ]
+    sessions = [await store.create(AgentConfig("agent", "Agent")) for _ in cards]
+    created_at = "2026-12-27T12:00:00Z"
+
+    async def add_link(card: BoardCard, session_id: str) -> None:
+        async with store._agent_transaction() as conn:
+            await conn.execute(
+                """
+                INSERT INTO project_board_runs
+                    (project_id, card_id, launch_id, request_digest, task_type,
+                     session_id, turn_id, created_at)
+                VALUES (?, ?, 'launch', 'digest', 'task', ?, ?, ?)
+                """,
+                (scope[1], card.id, session_id, f"turn-{card.id}", created_at),
+            )
+
+    queries: list[str] = []
+    connect = store._connect
+
+    @asynccontextmanager
+    async def traced_connect():
+        async with connect() as conn:
+            await conn.set_trace_callback(queries.append)
+            yield conn
+
+    async def read():
+        queries.clear()
+        links = await store.list_board_session_launches(*scope)
+        states = await store.get_board_session_states(
+            {link.session_id for card_links in links.values() for link in card_links}
+        )
+        selects = sum(query.lstrip().upper().startswith("SELECT") for query in queries)
+        return links, states, selects
+
+    monkeypatch.setattr(store, "_connect", traced_connect)
+    first = sessions[0].id
+    await add_link(cards[0], first)
+    links, states, selects = await read()
+    assert links == {cards[0].id: (BoardSessionLaunch(first, created_at),)}
+    assert states.keys() == {first}
+    for card, session in zip(cards[1:], sessions[1:], strict=True):
+        await add_link(card, session.id)
+    all_links, all_states, all_selects = await read()
+    assert all_links == {
+        card.id: (BoardSessionLaunch(session.id, created_at),)
+        for card, session in zip(cards, sessions, strict=True)
+    }
+    assert all_states.keys() == {session.id for session in sessions}
+    assert all_states[first] == states[first]
+    assert all_selects == selects
+    await store.aclose()
+
+    reopened = SqliteSessionStore(path)
+    assert await reopened.list_board_session_launches(*scope) == all_links
+    await reopened.aclose()
+
+
+def test_recent_board_sessions_prioritizes_activity_and_breaks_ties_by_session_id() -> None:
+    viewer = local_human_author()
+    oldest = "2026-12-27T10:00:00Z"
+    latest = "2026-12-27T12:00:00Z"
+    launches = (
+        BoardSessionLaunch("z", latest),
+        BoardSessionLaunch("a", latest),
+        BoardSessionLaunch("deleted", latest),
+        BoardSessionLaunch("running", oldest),
+        BoardSessionLaunch("waiting", oldest),
+    )
+    states = {
+        "z": BoardSessionState("z", None, "Z", None),
+        "a": BoardSessionState("a", None, "A", None),
+        "running": BoardSessionState("running", None, "Running", "turn", agent_author("other")),
+        "waiting": BoardSessionState("waiting", None, "Waiting", "turn", viewer),
+    }
+    assert [link.session_id for link in recent_board_sessions(launches, states, viewer)] == [
+        "waiting",
+        "running",
+        "a",
+    ]
 
 
 async def test_atomic_board_run_replay_group_admission_and_second_launch(

@@ -112,6 +112,7 @@ it("keeps the route table and href builder in sync", () => {
       "roles",
       "skills",
       "projects",
+      "project-workspace",
       "change-plans",
       "change-plan",
       "integrations",
@@ -198,7 +199,9 @@ it("round-trips every canonical href", () => {
               ? ({ name: "integration", integrationId: "i-1" } as const)
               : definition.name === "change-plan"
                 ? ({ name: "change-plan", planId: "plan-1" } as const)
-                : ({ name: definition.name } as const);
+                : definition.name === "project-workspace"
+                  ? ({ name: "project-workspace", projectId: "p-1" } as const)
+                  : ({ name: definition.name } as const);
     expect(resolveRoute(routeHref(sample))).toEqual(sample);
   }
 });
@@ -250,4 +253,45 @@ it("replaces the address and notifies route listeners without a new entry", () =
     window.removeEventListener("hashchange", listener);
     window.history.replaceState(null, "", "/");
   }
+});
+
+it.each([
+  [
+    "#/projects/project/workspace",
+    { name: "project-workspace", projectId: "project" },
+  ],
+  [
+    "#/projects/project/sessions",
+    { name: "project-workspace", projectId: "project", tab: "sessions" },
+  ],
+  [
+    "#/projects/project/board/cards/card-1",
+    {
+      name: "project-workspace",
+      projectId: "project",
+      tab: "board",
+      cardId: "card-1",
+    },
+  ],
+  [
+    "#/projects/project/openspec/changes/add%20greeting",
+    {
+      name: "project-workspace",
+      projectId: "project",
+      tab: "openspec",
+      changeName: "add greeting",
+    },
+  ],
+] as const)("round trips %s", (hash, route) => {
+  expect(resolveRoute(hash)).toEqual(route);
+  expect(routeHref(route)).toBe(hash);
+});
+
+it.each([
+  "#/projects/p/board/changes/a",
+  "#/projects/p/sessions/cards/a",
+  "#/projects/p/openspec/changes/a%2Fb",
+  "#/projects/p/board/cards/%ZZ",
+])("rejects a malformed project destination %s", (hash) => {
+  expect(resolveRoute(hash).name).toBe("not-found");
 });

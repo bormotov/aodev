@@ -2,10 +2,22 @@
 
 Project board cards use the `project-board-runs` capability for task type selection and run
 history. On supporting servers, card creation and type edits preserve the existing workflow fields.
-Run starts a fresh session with the description as its first user message and the memberships
-confirmed in the dialog. The dialog starts from the current viewing session on each opening. A
-launch retry reuses its launch ID and history links navigate to the original session. Older servers
-continue to use the board actions without task types, Run controls or run-history requests.
+On the project Board, Backlog, In progress and Done appear side by side with their current labels
+and counts. Use the card menu to change its type, copy its project link or open previous runs inline.
+The conversation panel offers a link to the full board and keeps its session-specific card links.
+
+Run opens the same dialog from either view. From the project, add agents to an empty roster.
+From a chat, the dialog starts with that chat's agent memberships and session roles. Confirm to
+start a fresh session using the card description as the first user message. Cancel or Escape
+returns to the board. Retrying the same launch input reuses its launch ID. If the card type changed,
+the dialog reloads it and asks you to review it before running again.
+
+With `project-board-session-summaries`, document icons link to up to three related chats.
+Each link includes the chat title and launch time in its accessible name and tooltip. Activity markers show running
+and waiting sessions. Unavailable chats have muted icons. Select **+N** or **Previous runs** to
+see the complete history and saved results. Boards refresh on return, on focus and periodically
+while visible. Run history remains available on demand on servers that support runs without
+summaries.
 
 ## UI modules and action placement
 
@@ -41,19 +53,40 @@ styling in `web/src/style.css`.
 - Sidebar sessions are grouped by stored project via
   `web/src/features/sessions/groupSessionsByProject.ts`: every project in the active workspace appears
   in server order, projectless sessions follow in a final No project section, and each project
-  row has its own disclosure, New chat action, settings menu and (when enabled) inert board shortcut.
+  row has a separate disclosure, project name link, New chat action and settings menu.
+  An enabled board adds a direct Board link, including for projects with no chats.
   Root sessions are indented under their project while branch nesting, activity sections and Older
   sessions remain intact. Disclosure state is scoped to the API connection and workspace; filtering
   temporarily reveals matches. With `session-project-move`, a session's overflow menu offers Move to
   with every workspace project followed by No project. The current membership is marked and disabled;
   a move patches only `project_id`, keeps the conversation open, expands its destination and refreshes
-  the session and sidebar data. Legacy connections do not show the action. Filtering
+  the session, sidebar and project Sessions data. Legacy connections do not show the action. Filtering
   searches only already-loaded pages and says so; it is not server-side search. Local calendar date
   buckets remain only in compact last-activity labels. Keep paging, rename and delete working
   alongside them. The expanded desktop sidebar is resizable through its separator, with a 260-pixel
   default, 220–420 pixel bounds and a width remembered under `aodev.sidebarWidth`; Home or a
   double-click restores the default, and the control is hidden while collapsed or in the narrow
   drawer.
+
+## Project workspace
+
+Select a project name in the sidebar to open its last available tab. The preference is saved
+per server connection, active workspace and project. Board is the default when enabled.
+Sessions is the default for other projects. The Board shortcut always opens Board directly.
+Use Project settings in the project header or the sidebar menu to open the project editor.
+
+| Address under `#/projects/<project-id>` | Destination |
+| --- | --- |
+| `/board` | The project's enabled board |
+| `/board/cards/<card-id>` | A card on that board |
+| `/sessions` | All current project sessions, with cursor pagination and New chat when supported |
+| `/openspec` | Changes and archive for a directory-backed project with OpenSpec enabled |
+| `/openspec/changes/<change-name>` | A change and its artifacts |
+
+Tab addresses restore the selected project and destination on reload. Sessions includes agent
+memberships, message counts, activity and the same row menu as the sidebar. Sidebar filtering
+and pagination are independent. The project OpenSpec tab offers Refresh and change links.
+Chat actions are available from OpenSpec in the conversation panel.
 
 ## Capability gates
 
@@ -89,7 +122,7 @@ styling in `web/src/style.css`.
 | Agent selects an integration | Agent settings, Integrations (Native or MCP) | System → Integrations, Agents selecting this integration |
 | Agent directly attaches a managed Skill | Agent settings, Skills | Managed Skill settings, Agents directly attaching this Skill |
 | Integration references a managed Skill | System → Integrations, saved Markdown instructions | Managed Skill settings, Integrations referencing this Skill |
-| Session belongs to a project | New chat, Project selection, project new-chat action or session menu → Move to | Project settings, Project sessions in the sidebar |
+| Session belongs to a project | New chat, Project selection, project new-chat action or session menu → Move to | Project settings, project Sessions tab and grouped sidebar |
 | Disk Skill belongs to a project | Skill file in a stored project's configured directory | Project settings, Project Skills |
 | Session uses an agent | New chat, Agent selection | Agent settings, Chats affected by these settings. The summary uses a 24-hour cutoff, shows up to five recent titles, and counts the remaining chats. |
 | Session selects extra roles | New chat, Agent role in this chat | Role settings, Agents and sessions referencing this role. Archived roles stay referenced by sessions and are reported as unavailable until restored. |

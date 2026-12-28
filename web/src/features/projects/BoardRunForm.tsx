@@ -1,6 +1,6 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Play, X } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import {
@@ -8,13 +8,15 @@ import {
   FormActions,
   InlineActions,
 } from "../../components/actions";
+import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
 
 import { useBoardResults } from "./useProjectBoard";
 
 type Api = ReturnType<typeof createApi>;
-type Session = components["schemas"]["Session"];
+type RunInput = components["schemas"]["ProjectBoardCardRunCreate"];
+export type InitialBoardRunMember = components["schemas"]["SessionParticipant"];
 type Member = {
   key: string;
   agent_id: string;
@@ -22,13 +24,18 @@ type Member = {
   session_role_ids?: string[];
 };
 
-function validName(value: string): boolean {
-  const name = value.trim();
-  const folded = name
-    .toLocaleLowerCase()
+function foldName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
     .replaceAll("ß", "ss")
     .replaceAll("ς", "σ")
     .replaceAll("ſ", "s");
+}
+
+function validName(value: string): boolean {
+  const name = value.trim();
+  const folded = foldName(name);
   return (
     /^[\p{L}\p{Nd}][\p{L}\p{Nd}\p{M}_-]{0,63}$/u.test(name) &&
     folded !== "user" &&
@@ -38,7 +45,11 @@ function validName(value: string): boolean {
 
 export function BoardRunForm({
   api,
-  session,
+  initialMembers = [],
+  baseUrl,
+  workspaceId,
+  sessionRoles,
+  blocked,
   description,
   taskType,
   pending,
@@ -47,22 +58,27 @@ export function BoardRunForm({
   onRun,
 }: {
   api: Api;
-  session: Session;
+  initialMembers?: readonly InitialBoardRunMember[];
+  baseUrl: string;
+  workspaceId: string;
+  sessionRoles: boolean;
+  blocked: boolean;
   description: string | null;
   taskType: components["schemas"]["ProjectBoardTaskType"];
   pending: boolean;
   resultScope?: { workspaceId: string; projectId: string };
   onCancel: () => void;
-  onRun: (body: components["schemas"]["ProjectBoardCardRunCreate"]) => void;
+  onRun: (body: RunInput) => void;
 }) {
   const agents = useInfiniteQuery({
-    queryKey: ["board-run-agents", session.id],
+    queryKey: ["board-run-agents", baseUrl, workspaceId],
     initialPageParam: "",
-    queryFn: async ({ pageParam }) => {
+    queryFn: async ({ pageParam, signal }) => {
       const result = await api.GET("/agents", {
         params: {
           query: { limit: 100, ...(pageParam ? { cursor: pageParam } : {}) },
         },
+        signal,
       });
       if (!result.data)
         throw new ApiError(result.response.status, result.error);
@@ -73,19 +89,56 @@ export function BoardRunForm({
   const active = useMemo(
     () =>
       (agents.data?.pages.flatMap((page) => page.items) ?? []).filter(
-        (item) => !item.archived,
+        (item) =>
+          !item.archived &&
+          (!item.workspace_id || item.workspace_id === workspaceId),
       ),
-    [agents.data],
+    [agents.data, workspaceId],
   );
+  const roles = useInfiniteQuery({
+    queryKey: ["board-run-roles", baseUrl, workspaceId],
+    enabled: sessionRoles,
+    initialPageParam: "",
+    queryFn: async ({ pageParam, signal }) => {
+      const result = await api.GET("/roles", {
+        params: {
+          query: { limit: 100, ...(pageParam ? { cursor: pageParam } : {}) },
+        },
+        signal,
+      });
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+    getNextPageParam: (page) => page.next_cursor || undefined,
+  });
+  useEffect(() => {
+    if (agents.hasNextPage && !agents.isFetching && !agents.isError)
+      void agents.fetchNextPage({ cancelRefetch: false });
+  }, [agents]);
+  useEffect(() => {
+    if (
+      sessionRoles &&
+      roles.hasNextPage &&
+      !roles.isFetching &&
+      !roles.isError
+    )
+      void roles.fetchNextPage({ cancelRefetch: false });
+  }, [roles, sessionRoles]);
+  const activeRoles = (
+    roles.data?.pages.flatMap((page) => page.items) ?? []
+  ).filter((role) => !role.archived);
   const [members, setMembers] = useState<Member[]>(() =>
-    session.session_participants.flatMap((item) =>
+    initialMembers.flatMap((item) =>
       item.kind === "agent" && item.agent_id
         ? [
             {
               key: item.id,
               agent_id: item.agent_id,
               display_name: item.display_name,
-              session_role_ids: item.session_role_ids,
+              session_role_ids: sessionRoles
+                ? item.session_role_ids
+                : undefined,
             },
           ]
         : [],
@@ -93,9 +146,8 @@ export function BoardRunForm({
   );
   const [holderKey, setHolderKey] = useState<string | null>(
     () =>
-      session.session_participants.find(
-        (item) => item.kind === "agent" && item.agent_id,
-      )?.id ?? null,
+      initialMembers.find((item) => item.kind === "agent" && item.agent_id)
+        ?.id ?? null,
   );
   const ideas = taskType === "ideas";
   const review = taskType === "review";
@@ -116,12 +168,14 @@ export function BoardRunForm({
   const inputAvailable =
     !inputResultId ||
     Boolean(results.data?.items.some((item) => item.id === inputResultId));
-  const attempt = useRef<{ key: string; id: string } | null>(null);
+  const attempts = useRef(new Map<string, string>());
   const memberName = (member: Member, index: number) =>
     member.display_name ??
     active.find((agent) => agent.id === member.agent_id)?.name ??
     `Member ${index + 1}`;
   const valid =
+    !agents.isError &&
+    !agents.hasNextPage &&
     members.length >= (ideas || review || debate ? 2 : 1) &&
     (!ideas ||
       (Number.isInteger(limitNumber) &&
@@ -138,6 +192,12 @@ export function BoardRunForm({
       const agent = active.find((item) => item.id === member.agent_id);
       return (
         agent &&
+        (!member.session_role_ids?.length ||
+          (!roles.isError &&
+            !roles.hasNextPage &&
+            member.session_role_ids.every((id) =>
+              activeRoles.some((role) => role.id === id),
+            ))) &&
         (members.length === 1 || validName(member.display_name ?? agent.name))
       );
     }) &&
@@ -147,71 +207,67 @@ export function BoardRunForm({
           member.display_name ??
           active.find((agent) => agent.id === member.agent_id)?.name ??
           "";
-        return name.trim().toLocaleLowerCase();
+        return foldName(name);
       }),
     ).size === members.length;
   const launch = () => {
-    if (!valid || pending || !description?.trim()) return;
-    const key = JSON.stringify([
-      taskType,
-      members,
-      ideas ? limitNumber : null,
-      review ? holderIndex : null,
-      needsRoundLimit ? roundsNumber : null,
-      inputResultId,
-    ]);
-    if (attempt.current?.key !== key) {
-      attempt.current = {
-        key,
-        id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-          byte.toString(16).padStart(2, "0"),
-        ).join(""),
-      };
-    }
-    const id = attempt.current.id;
-    const attachment =
-      resultScope && inputResultId ? { input_result_id: inputResultId } : {};
-
-    onRun(
-      members.length === 1
+    if (!valid || pending || blocked || !description?.trim()) return;
+    const payload: Omit<RunInput, "launch_id"> = {
+      task_type: taskType,
+      ...(resultScope && inputResultId
+        ? { input_result_id: inputResultId }
+        : {}),
+      ...(members.length === 1
         ? {
-            launch_id: id,
-            task_type: taskType,
-            ...attachment,
             agent_id: members[0].agent_id,
             ...(members[0].session_role_ids?.length
               ? { session_role_ids: members[0].session_role_ids }
               : {}),
           }
         : {
-            launch_id: id,
-            task_type: taskType,
-            ...attachment,
             ...(ideas ? { max_proposals: limitNumber } : {}),
             ...(review ? { holder_index: holderIndex } : {}),
             ...(needsRoundLimit ? { max_rounds: roundsNumber } : {}),
             agent_participants: members.map((member, index) => ({
               agent_id: member.agent_id,
-              display_name:
-                member.display_name ??
-                active.find((agent) => agent.id === member.agent_id)?.name ??
-                `Member ${index + 1}`,
+              display_name: memberName(member, index).trim(),
               ...(member.session_role_ids?.length
                 ? { session_role_ids: member.session_role_ids }
                 : {}),
             })),
-          },
-    );
+          }),
+    };
+    const key = JSON.stringify(payload);
+    let id = attempts.current.get(key);
+    if (!id) {
+      id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join("");
+      attempts.current.set(key, id);
+    }
+    onRun({ ...payload, launch_id: id });
   };
   return (
     <section className="board-form board-run-form" aria-label={ui.boardRun}>
       {!description?.trim() && (
         <output>{ui.boardRunDescriptionRequired}</output>
       )}
-      {agents.isLoading ? (
+      {agents.isLoading || (agents.hasNextPage && !agents.isError) ? (
         <p>{ui.loadingAgents}</p>
       ) : agents.isError ? (
-        <p role="alert">{ui.agentLoadError}</p>
+        <div role="alert">
+          {ui.agentLoadError}{" "}
+          <Button
+            size="sm"
+            onClick={() =>
+              void (agents.isFetchNextPageError
+                ? agents.fetchNextPage()
+                : agents.refetch())
+            }
+          >
+            {ui.retry}
+          </Button>
+        </div>
       ) : (
         <>
           {members.map((member, index) => (
@@ -234,6 +290,12 @@ export function BoardRunForm({
                     )
                   }
                 >
+                  {!active.some((agent) => agent.id === member.agent_id) && (
+                    <option value={member.agent_id} disabled>
+                      {member.display_name ?? member.agent_id} (
+                      {ui.boardAgentUnavailable})
+                    </option>
+                  )}
                   {active.map((agent) => (
                     <option key={agent.id} value={agent.id}>
                       {agent.name}
@@ -257,10 +319,74 @@ export function BoardRunForm({
                   }
                 />
               </label>
+              {sessionRoles && (
+                <details className="board-run-member-roles">
+                  <summary>{ui.roles}</summary>
+                  {roles.isPending && <output>{ui.loadingRoles}</output>}
+                  {roles.isError && (
+                    <div role="alert">
+                      {ui.rolesLoadError}{" "}
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          void (roles.isFetchNextPageError
+                            ? roles.fetchNextPage()
+                            : roles.refetch())
+                        }
+                      >
+                        {ui.retry}
+                      </Button>
+                    </div>
+                  )}
+                  {!roles.isPending &&
+                    !roles.isError &&
+                    [
+                      ...activeRoles.map((role) => ({
+                        id: role.id,
+                        name: role.name,
+                      })),
+                      ...(member.session_role_ids ?? [])
+                        .filter(
+                          (id) => !activeRoles.some((role) => role.id === id),
+                        )
+                        .map((id) => ({
+                          id,
+                          name: `${id} (${ui.boardAgentUnavailable})`,
+                        })),
+                    ].map((role) => (
+                      <label key={role.id}>
+                        <input
+                          type="checkbox"
+                          disabled={pending}
+                          checked={
+                            member.session_role_ids?.includes(role.id) ?? false
+                          }
+                          onChange={(event) => {
+                            const roleIds = member.session_role_ids ?? [];
+                            const next = event.target.checked
+                              ? [...roleIds, role.id]
+                              : roleIds.filter((id) => id !== role.id);
+                            setMembers((current) =>
+                              current.map((item) =>
+                                item.key === member.key
+                                  ? { ...item, session_role_ids: next }
+                                  : item,
+                              ),
+                            );
+                          }}
+                        />
+                        {role.name}
+                      </label>
+                    ))}
+                </details>
+              )}
               <InlineActions>
                 <Button
                   size="sm"
-                  disabled={pending || members.length <= 1}
+                  disabled={
+                    pending ||
+                    (initialMembers.length > 0 && members.length <= 1)
+                  }
                   onClick={() => {
                     setMembers((current) =>
                       current.filter((_, position) => position !== index),
@@ -362,28 +488,29 @@ export function BoardRunForm({
               {results.isError && <output>{ui.ideasResultUnavailable}</output>}
             </label>
           )}
-          <FormActions
-            optOut={
-              <ActionButton
-                icon={<X size={16} />}
-                disabled={pending}
-                onClick={onCancel}
-              >
-                {ui.cancel}
-              </ActionButton>
-            }
-          >
-            <ActionButton
-              icon={<Play size={16} />}
-              variant="primary"
-              disabled={pending || !valid || !description?.trim()}
-              onClick={launch}
-            >
-              {ui.boardRun}
-            </ActionButton>
-          </FormActions>
         </>
       )}
+      <FormActions
+        optOut={
+          <ActionButton
+            icon={<X size={16} />}
+            disabled={pending}
+            onClick={onCancel}
+            data-dialog-cancel
+          >
+            {ui.cancel}
+          </ActionButton>
+        }
+      >
+        <ActionButton
+          icon={<MaterialSymbol name="play_arrow" size={16} />}
+          variant="primary"
+          disabled={pending || blocked || !valid || !description?.trim()}
+          onClick={launch}
+        >
+          {ui.boardRun}
+        </ActionButton>
+      </FormActions>
     </section>
   );
 }

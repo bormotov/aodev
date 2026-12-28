@@ -694,8 +694,12 @@ def _seed_openspec_fixtures(workspace_root: Path) -> None:
 
 def _serve_authenticated() -> None:
     """Compose the test backend with normal bearer authentication."""
+    from contextvars import ContextVar
+    from datetime import UTC, datetime
+
     import uvicorn
     from aodev_core.domain import BackendConfig, MemoryInput, MemorySource
+    from aodev_core.kanban import BoardRunAdmission, BoardRunLaunch
     from aodev_core.protocols import InferenceBackend
     from aodev_core.runtime import SystemClock, Uuid4IdGenerator
     from aodev_server.api.app import create_app
@@ -739,7 +743,25 @@ def _serve_authenticated() -> None:
             "---\ndescription: Review files and concerns.\n---\n🔎 $1 / $2 / $1\n",
             encoding="utf-8",
         )
-    store = SqliteSessionStore(Path(data_dir) / "conformance.db")
+    tied_launch = ContextVar("tied_board_launch", default=False)
+
+    class FixtureClock(SystemClock):
+        def now(self) -> datetime:
+            if tied_launch.get():
+                return datetime(2100, 1, 1, tzinfo=UTC)
+            return super().now()
+
+    class FixtureStore(SqliteSessionStore):
+        async def create_board_run(
+            self, workspace_id: str, project_id: str, card_id: str, launch: BoardRunLaunch
+        ) -> BoardRunAdmission:
+            token = tied_launch.set(launch.launch_id.startswith("board-summary-tie-"))
+            try:
+                return await super().create_board_run(workspace_id, project_id, card_id, launch)
+            finally:
+                tied_launch.reset(token)
+
+    store = FixtureStore(Path(data_dir) / "conformance.db", clock=FixtureClock())
     memory = SqliteMemoryStore(Path(data_dir) / "memory.db") if memory_fixture else None
     if memory is not None:
         history_marker = Path(data_dir) / "memory-history-id"
@@ -1173,6 +1195,7 @@ def _run_suite(base_url: str, port: str, env: dict[str, str]) -> int:
     env.setdefault("CONFORMANCE_REVIEW_BACKEND_ID", "conformance")
     env.setdefault("CONFORMANCE_DEBATE_BACKEND_ID", "conformance")
     if env.get("CONFORMANCE_TOKEN"):
+        env.setdefault("CONFORMANCE_BOARD_SUMMARY_TIES", "1")
         command = ["python", __file__, "--serve-authenticated", port]
     else:
         command = [

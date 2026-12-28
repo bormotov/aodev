@@ -4,7 +4,15 @@ import {
   useInfiniteQuery,
 } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createApi } from "./api/client";
 import { Page } from "./app/Page";
 import {
@@ -14,17 +22,35 @@ import {
   resolveRoute,
 } from "./app/routes";
 import { Shell } from "./app/Shell";
-import { Agents } from "./features/agents/Agents";
-import { Roles } from "./features/agents/Roles";
-import {
-  AppliedChangePlan,
-  AppliedChangePlans,
-} from "./features/changePlans/AppliedChangePlans";
+
+const Agents = lazy(() =>
+  import("./features/agents/Agents").then(({ Agents }) => ({
+    default: Agents,
+  })),
+);
+const Roles = lazy(() =>
+  import("./features/agents/Roles").then(({ Roles }) => ({ default: Roles })),
+);
+const AppliedChangePlan = lazy(() =>
+  import("./features/changePlans/AppliedChangePlans").then(
+    ({ AppliedChangePlan }) => ({ default: AppliedChangePlan }),
+  ),
+);
+const AppliedChangePlans = lazy(() =>
+  import("./features/changePlans/AppliedChangePlans").then(
+    ({ AppliedChangePlans }) => ({ default: AppliedChangePlans }),
+  ),
+);
+
 import {
   appliedChangePlansOptions,
   supportsChangePlanReview,
 } from "./features/changePlans/queries";
-import { Chat } from "./features/chat/Chat";
+
+const Chat = lazy(() =>
+  import("./features/chat/Chat").then(({ Chat }) => ({ default: Chat })),
+);
+
 import {
   Connection,
   type ConnectionInfo,
@@ -33,12 +59,36 @@ import {
   useRequestStatus,
 } from "./features/connection/Connection";
 
-import { Projects } from "./features/projects/Projects";
+const Projects = lazy(() =>
+  import("./features/projects/Projects").then(({ Projects }) => ({
+    default: Projects,
+  })),
+);
+const ProjectWorkspace = lazy(() =>
+  import("./features/projects/ProjectWorkspace").then(
+    ({ ProjectWorkspace }) => ({ default: ProjectWorkspace }),
+  ),
+);
+
 import { projectWorkspaceId } from "./features/projects/useProjects";
-import { NewChat } from "./features/sessions/NewChat";
 import { Sessions } from "./features/sessions/Sessions";
-import { Skills } from "./features/skills/Skills";
-import { System } from "./features/system/System";
+
+const NewChat = lazy(() =>
+  import("./features/sessions/NewChat").then(({ NewChat }) => ({
+    default: NewChat,
+  })),
+);
+const Skills = lazy(() =>
+  import("./features/skills/Skills").then(({ Skills }) => ({
+    default: Skills,
+  })),
+);
+const System = lazy(() =>
+  import("./features/system/System").then(({ System }) => ({
+    default: System,
+  })),
+);
+
 import { text as ui } from "./strings";
 
 const client = new QueryClient({
@@ -298,6 +348,20 @@ export function App() {
       );
       break;
     }
+    case "project-workspace":
+      content = (
+        <ProjectWorkspace
+          key={JSON.stringify([
+            connection.baseUrl,
+            projectWorkspaceId(connection),
+            route.projectId,
+          ])}
+          connection={connection}
+          route={route}
+          onUnauthorized={unauthorized}
+        />
+      );
+      break;
     case "change-plans":
     case "change-plan":
       content = !changePlanReviewAvailable ? (
@@ -395,7 +459,9 @@ export function App() {
         />
       )}
     >
-      {content}
+      <Suspense fallback={<Page title={ui.loadingMessages} />}>
+        {content}
+      </Suspense>
     </Shell>
   );
 }

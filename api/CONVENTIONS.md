@@ -151,6 +151,21 @@ input returns the original session; changed input conflicts. GET on the same pat
 first history and marks deleted sessions unavailable. Successful edits and launches publish one
 `board.updated` event.
 
+Servers advertising `project-board-session-summaries` also advertise `project-board-runs`.
+Board and single-card GET responses include `session_count` and `recent_sessions` for each card.
+The count includes distinct launch sessions even after deletion or loss of access. The preview
+uses each session's latest launch and returns up to three entries. Available sessions waiting
+for the caller come first, followed by other available sessions with an active turn, then all
+remaining entries. Within each group, sort by descending launch time and ascending session ID.
+An empty card has a count of zero and an empty array. Mutation responses may omit both fields.
+
+Preview entries and full history use launch times. Available entries include the current session
+title and nullable `active_turn_id`, plus `waiting_for_user` when `user-input` is advertised.
+Unavailable entries retain their identifiers and launch times and omit these session details.
+Project and session authorization apply independently. Moving a session preserves the source
+card's launch history and adds no launch to the destination project. The full history retains
+its existing newest-first order and scenario status and result fields.
+
 Ideas and Review require two to four memberships. Review requires
 `scenario-runs-review`, which depends on both `scenario-runs-ideas` and
 `project-board-runs`. Select the holder with the zero-based `holder_index` in

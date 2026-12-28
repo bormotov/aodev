@@ -128,7 +128,15 @@
         },
         "task_type": {
           "type": "string",
-        "enum": ["task", "bug", "feature", "improvement", "ideas", "review", "debate"]
+          "enum": [
+            "task",
+            "bug",
+            "feature",
+            "improvement",
+            "ideas",
+            "review",
+            "debate"
+          ]
         },
         "description": {
           "type": [
@@ -145,6 +153,17 @@
               "type": "null"
             }
           ]
+        },
+        "session_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recent_sessions": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/ProjectBoardSessionSummary"
+          }
         }
       },
       "required": [
@@ -153,7 +172,83 @@
         "title",
         "description",
         "taker"
-      ]
+      ],
+      "dependentRequired": {
+        "session_count": [
+          "recent_sessions"
+        ],
+        "recent_sessions": [
+          "session_count"
+        ]
+      }
+    },
+    "ProjectBoardSessionSummary": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "active_turn_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "waiting_for_user": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "created_at",
+        "available"
+      ],
+      "if": {
+        "properties": {
+          "available": {
+            "const": false
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "title"
+              ]
+            },
+            {
+              "required": [
+                "active_turn_id"
+              ]
+            },
+            {
+              "required": [
+                "waiting_for_user"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "title",
+          "active_turn_id"
+        ]
+      }
     }
   }
 }

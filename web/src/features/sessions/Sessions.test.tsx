@@ -381,7 +381,7 @@ it("groups loaded sessions by project, shows empty projects and filters rows", a
   expect(screen.getByText("No loaded sessions match.")).toBeTruthy();
 });
 
-it("keeps project disclosures independent and exposes inert board and settings actions", async () => {
+it("keeps project disclosure, workspace, board and settings actions independent", async () => {
   const user = userEvent.setup();
   const projectConnection = {
     ...connection,
@@ -395,6 +395,7 @@ it("keeps project disclosures independent and exposes inert board and settings a
             items: [
               { id: "p1", name: "Alpha", board_enabled: true },
               { id: "p2", name: "Beta", board_enabled: false },
+              { id: "p3", name: "Empty project", board_enabled: true },
             ],
             next_cursor: null,
           },
@@ -430,13 +431,24 @@ it("keeps project disclosures independent and exposes inert board and settings a
   );
   renderSessions(projectConnection);
   expect(await screen.findByText("Alpha chat")).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Board for Beta" })).toBeNull();
+  await user.click(screen.getByRole("link", { name: "Empty project" }));
+  expect(window.location.hash).toBe("#/projects/p3/workspace");
+  await user.click(
+    screen.getByRole("link", { name: "Board for Empty project" }),
+  );
+  expect(window.location.hash).toBe("#/projects/p3/board");
   expect(
-    screen.getByRole("button", { name: "Board for Alpha" }),
-  ).toBeDisabled();
-  expect(screen.queryByRole("button", { name: "Board for Beta" })).toBeNull();
+    screen.getByRole("button", { name: "Collapse Empty project" }),
+  ).toHaveAttribute("aria-expanded", "true");
   expect(
-    screen.getByRole("button", { name: "Board for Alpha" }),
-  ).toHaveAttribute("disabled");
+    screen.getByRole("link", { name: "New session in Empty project" }),
+  ).toHaveAttribute("href", "#/new/p3");
+  await user.click(screen.getByRole("link", { name: "Board for Alpha" }));
+  expect(window.location.hash).toBe("#/projects/p1/board");
+  expect(
+    screen.getByRole("button", { name: "Collapse Alpha" }),
+  ).toHaveAttribute("aria-expanded", "true");
   await user.click(
     screen.getByRole("button", { name: "Project actions for Alpha" }),
   );

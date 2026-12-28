@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
@@ -217,6 +218,55 @@ class BoardRunHistoryRef:
             raise ValueError("run history requires a creation timestamp")
         if not isinstance(self.available, bool):
             raise ValueError("run history availability must be boolean")
+
+
+@dataclass(frozen=True, slots=True)
+class BoardSessionLaunch:
+    session_id: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class BoardSessionState:
+    id: str
+    project_id: str | None
+    title: str
+    active_turn_id: str | None
+    waiting_actor: Author | None = None
+
+
+def recent_board_sessions(
+    launches: tuple[BoardSessionLaunch, ...],
+    visible_sessions: dict[str, BoardSessionState],
+    viewer: Author,
+) -> list[BoardSessionLaunch]:
+    """Rank distinct launch links using only session state visible to the caller."""
+
+    def priority(launch: BoardSessionLaunch) -> tuple[int, datetime]:
+        session = visible_sessions.get(launch.session_id)
+        activity = 0
+        if session is not None and session.active_turn_id is not None:
+            activity = 2 if session.waiting_actor == viewer else 1
+        return activity, datetime.fromisoformat(launch.created_at)
+
+    by_id = sorted(launches, key=lambda launch: launch.session_id)
+    return sorted(by_id, key=priority, reverse=True)[:3]
+
+
+@runtime_checkable
+class BoardSessionLaunchStore(Protocol):
+    async def list_board_session_launches(
+        self, workspace_id: str, project_id: str, card_id: str | None = None
+    ) -> dict[str, tuple[BoardSessionLaunch, ...]]:
+        """Return the newest launch per session, grouped by card."""
+        ...
+
+
+@runtime_checkable
+class BoardSessionStateStore(Protocol):
+    async def get_board_session_states(
+        self, session_ids: set[str]
+    ) -> dict[str, BoardSessionState]: ...
 
 
 @dataclass(frozen=True, slots=True)

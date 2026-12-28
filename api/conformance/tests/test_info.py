@@ -64,6 +64,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "session-project-move",
         "project-kanban-board",
         "project-board-runs",
+        "project-board-session-summaries",
         "scenario-runs-ideas",
         "scenario-runs-review",
         "scenario-runs-debate",
@@ -92,6 +93,8 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
     }
     for cap in body["capabilities"]:
         assert cap in known, f"unknown capability {cap!r}"
+    if "project-board-session-summaries" in body["capabilities"]:
+        assert {"project-board-runs", "project-kanban-board"} <= set(body["capabilities"])
 
 
 def test_core_capabilities_are_mandatory(base_url: str) -> None:

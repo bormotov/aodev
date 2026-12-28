@@ -152,6 +152,8 @@ from aodev_core.kanban import (
     BoardRunConflict,
     BoardRunHistoryRef,
     BoardRunLaunch,
+    BoardSessionLaunch,
+    BoardSessionState,
     BoardTaker,
     BoardTaskType,
     BoardTaskTypeConflict,
@@ -4365,6 +4367,62 @@ class SqliteSessionStore:
             await conn.execute("BEGIN")
             await self._require_enabled_board(conn, workspace_id, project_id)
             return await self._require_board_card(conn, project_id, card_id)
+
+    async def list_board_session_launches(
+        self, workspace_id: str, project_id: str, card_id: str | None = None
+    ) -> dict[str, tuple[BoardSessionLaunch, ...]]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            where = "project_id = ?"
+            params = (project_id,)
+            if card_id is not None:
+                await self._require_board_card(conn, project_id, card_id)
+                where += " AND card_id = ?"
+                params += (card_id,)
+            async with conn.execute(
+                f"""
+                SELECT card_id, session_id, MAX(created_at) AS created_at
+                FROM project_board_runs
+                WHERE {where}
+                GROUP BY card_id, session_id
+                """,
+                params,
+            ) as rows:
+                launches: dict[str, list[BoardSessionLaunch]] = {}
+                for row in await rows.fetchall():
+                    launches.setdefault(row["card_id"], []).append(
+                        BoardSessionLaunch(row["session_id"], row["created_at"])
+                    )
+            return {card_id: tuple(items) for card_id, items in launches.items()}
+
+    async def get_board_session_states(self, session_ids: set[str]) -> dict[str, BoardSessionState]:
+        if not session_ids:
+            return {}
+        async with self._connect() as conn:
+            async with conn.execute(
+                """
+                SELECT s.id, s.project_id, s.title, t.id AS active_turn_id,
+                       c.actor_kind, c.actor_id
+                FROM sessions AS s
+                LEFT JOIN turns AS t ON t.session_id = s.id AND t.status = 'running'
+                LEFT JOIN user_input_checkpoints AS c ON c.turn_id = t.id AND c.phase = 'pending'
+                WHERE s.id IN (SELECT value FROM json_each(?))
+                """,
+                (json.dumps(list(session_ids)),),
+            ) as rows:
+                return {
+                    row["id"]: BoardSessionState(
+                        row["id"],
+                        row["project_id"],
+                        row["title"],
+                        row["active_turn_id"],
+                        Author(row["actor_kind"], row["actor_id"])
+                        if row["actor_id"] is not None
+                        else None,
+                    )
+                    for row in await rows.fetchall()
+                }
 
     async def update_board_card_task_type(
         self,

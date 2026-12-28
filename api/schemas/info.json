@@ -49,6 +49,7 @@
           "session-project-move",
           "project-kanban-board",
           "project-board-runs",
+          "project-board-session-summaries",
           "scenario-runs-ideas",
           "scenario-runs-review",
           "scenario-runs-debate",
@@ -116,6 +117,27 @@
         "properties": {
           "active_workspace_id": {
             "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "contains": {
+              "const": "project-board-session-summaries"
+            }
+          }
+        },
+        "required": ["capabilities"]
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "contains": {
+              "const": "project-board-runs"
+            }
           }
         }
       }

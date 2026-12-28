@@ -84,7 +84,7 @@ export function ReviewDialog({
   title: string;
   description: string;
   children: ReactElement | ReactElement[];
-  actions: ReactNode;
+  actions?: ReactNode;
   optOut?: ReactNode;
   className?: string;
   onCloseAutoFocus?: ComponentPropsWithRef<
@@ -114,7 +114,9 @@ export function ReviewDialog({
             {description}
           </Dialog.Description>
           {children}
-          <FormActions optOut={optOut}>{actions}</FormActions>
+          {(actions || optOut) && (
+            <FormActions optOut={optOut}>{actions}</FormActions>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
