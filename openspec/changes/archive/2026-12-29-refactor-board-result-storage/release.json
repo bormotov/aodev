@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "refactor-board-result-storage",
+  "from": "4.0.0",
+  "to": "4.0.1",
+  "level": "patch",
+  "rationale": "Consolidates card-owned board result persistence, routes Ideas, Review and Debate publication through one transactional path, and migrates session storage to version 51 without changing public behavior.",
+  "archived_at": "2026-12-29T18:40:26.054210Z"
+}

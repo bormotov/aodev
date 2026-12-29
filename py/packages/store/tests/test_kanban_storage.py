@@ -350,11 +350,13 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
     )
     source_run = await store.create_board_run(*scope, source.id, source_launch)
     foreign_run = await store.create_board_run(*foreign_scope, foreign_card.id, foreign_launch)
+    tie_launch = replace(source_launch, launch_id="tie-launch")
+    tie_run = await store.create_board_run(*scope, source.id, tie_launch)
     async with store._connect() as conn:
         await conn.execute(
             """INSERT INTO project_board_results
-               (id, project_id, card_id, launch_id, session_id, created_at, document_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               (id, project_id, card_id, launch_id, session_id, created_at, document_json, kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'ideas')""",
             (
                 "result-local",
                 project.id,
@@ -367,8 +369,8 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
         )
         await conn.execute(
             """INSERT INTO project_board_results
-               (id, project_id, card_id, launch_id, session_id, created_at, document_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               (id, project_id, card_id, launch_id, session_id, created_at, document_json, kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'ideas')""",
             (
                 "result-foreign",
                 foreign_project.id,
@@ -379,8 +381,50 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
                 '{"title":"Foreign document"}',
             ),
         )
+        await conn.execute(
+            """INSERT INTO project_board_results
+               (id, project_id, card_id, launch_id, session_id, created_at, document_json, kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'ideas')""",
+            (
+                "result-z",
+                project.id,
+                source.id,
+                tie_launch.launch_id,
+                tie_run.session_id,
+                "2026-12-26T12:00:00Z",
+                '{"kind":"ideas","title":"Tagged document"}',
+            ),
+        )
+        await conn.execute(
+            """INSERT INTO project_board_results
+               (id, project_id, card_id, created_at, kind, summary)
+               VALUES ('summary-only', ?, ?, '2026-12-26T12:00:00Z', 'summary', 'Completed')""",
+            (project.id, source.id),
+        )
         await conn.commit()
 
+    tagged, legacy = await store.list_board_results(*scope)
+    assert [tagged["id"], legacy["id"]] == ["result-z", "result-local"]
+    assert tagged["kind"] == "ideas"
+    assert legacy == {
+        "id": "result-local",
+        "card_id": source.id,
+        "launch_id": source_launch.launch_id,
+        "created_at": "2026-12-26T12:00:00Z",
+    }
+    assert await store.get_board_result(*scope, "result-local") == {"title": "Saved document"}
+    with pytest.raises(BoardResultNotFound):
+        await store.get_board_result(*scope, "summary-only")
+    with pytest.raises(BoardResultNotFound):
+        await store.get_board_result(*foreign_scope, "result-local")
+    await store.finish_turn(source_run.turn_id, status="finished")
+    await store.delete(source_run.session_id)
+    assert await store.list_board_results(*scope) == [tagged, legacy]
+    await store.set_board_enabled(*scope, False)
+    with pytest.raises(BoardUnavailable):
+        await store.list_board_results(*scope)
+    with pytest.raises(BoardUnavailable):
+        await store.get_board_result(*scope, "result-local")
     members = (
         SessionAgentMemberConfig(agent.id, "First"),
         SessionAgentMemberConfig(agent.id, "Second"),
@@ -392,6 +436,10 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
         members,
         input_result_id="result-local",
     )
+    with pytest.raises(BoardUnavailable):
+        await store.create_board_run(*scope, target.id, launch)
+    await store.set_board_enabled(*scope, True)
+    assert await store.list_board_results(*scope) == [tagged, legacy]
     admission = await store.create_board_run(*scope, target.id, launch)
     assert admission.input_result_id == "result-local"
     assert admission.input_result_document == '{"title":"Saved document"}'
@@ -439,7 +487,7 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
             "SELECT COUNT(*) FROM project_board_events WHERE project_id = ?", (project.id,)
         ) as cursor:
             events_before = (await cursor.fetchone())[0]
-    for missing in ("missing-result", "result-foreign"):
+    for missing in ("missing-result", "result-foreign", "summary-only"):
         invalid_launch = BoardRunLaunch(
             f"invalid-{missing}",
             BoardTaskType.IDEAS,
@@ -472,7 +520,10 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
     await store.aclose()
 
 
-async def test_scenario_publication_races_stop_and_cleans_private_work(tmp_path: Path) -> None:
+@pytest.mark.parametrize("competing", ["stop", "duplicate", "restart"])
+async def test_scenario_publication_races_stop_and_cleans_private_work(
+    tmp_path: Path, competing, board_event_count, check_publication_rollback
+) -> None:
     store = SqliteSessionStore(tmp_path / "sessions.db")
     project = await store.create_project(Project("project", "workspace", "Project"))
     scope = ("workspace", project.id)
@@ -517,16 +568,32 @@ async def test_scenario_publication_races_stop_and_cleans_private_work(tmp_path:
         )
         assert progress is not None and progress.phase is following
 
-    published, stopped = await asyncio.gather(
-        store.publish_board_run_result(
-            admission.session_id,
-            "result-race",
-            datetime.now(UTC).isoformat(),
-            '{"title":"Published once"}',
-        ),
-        store.terminate_board_run(admission.session_id, ScenarioStatus.CANCELLED),
+    created_at = datetime.now(UTC).isoformat()
+
+    async def publish(result_id="result-race"):
+        return await store.publish_board_run_result(
+            admission.session_id, result_id, created_at, '{"title":"Published once"}'
+        )
+
+    if competing == "restart":
+        await check_publication_rollback(store, scope, card.id, admission.session_id, publish)
+        async with store._connect() as conn:
+            row = await (
+                await conn.execute("SELECT COUNT(*) FROM project_board_run_private")
+            ).fetchone()
+            assert row[0] == 0
+        await store.aclose()
+        return
+
+    events_before = await board_event_count(store, project.id)
+    other = (
+        store.terminate_board_run(admission.session_id, ScenarioStatus.CANCELLED)
+        if competing == "stop"
+        else publish("duplicate")
     )
-    assert published != stopped
+    first, second = await asyncio.gather(publish(), other)
+    assert first != second
+    published = first or competing == "duplicate"
     final = await store.get(admission.session_id)
     assert final.scenario is not None
     assert final.scenario.status is (
@@ -554,6 +621,9 @@ async def test_scenario_publication_races_stop_and_cleans_private_work(tmp_path:
     history = await store.list_board_card_runs(*scope, card.id)
     assert history[0].scenario_status == final.scenario.status.value
     assert (history[0].result_id is not None) is published
+    assert history[0].result_id == final.scenario.result_id
+    assert await board_event_count(store, project.id) == events_before + 1
+    assert await store.active_turn_for_session(admission.session_id) is None
     await store.aclose()
 
 

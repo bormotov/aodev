@@ -22,7 +22,6 @@ from aodev_core.domain import (
 )
 from aodev_core.errors import ProjectConflict, SessionBusy, SessionConflict, StorageError
 from aodev_core.kanban import BoardCardNotFound, BoardMoveConflict, BoardRunLaunch, BoardTaskType
-from aodev_core.scenario_runs import ScenarioPhase
 from aodev_core.task_session_links import (
     CardAddress,
     TaskChatAdmission,
@@ -264,13 +263,18 @@ async def test_take_chat_is_atomic_and_replays_original_admission(links_store) -
 
 @pytest.mark.parametrize("version", [48, 49])
 async def test_upgrade_duplicate_cards_backfills_moved_and_deleted_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: int,
+    seed_legacy_ideas_result,
+    use_legacy_board_result_reads,
 ) -> None:
     path = tmp_path / "legacy.db"
     ids = InjectedIds()
     first = ("workspace", "project")
     second = ("workspace", "peer")
     with monkeypatch.context() as legacy:
+        use_legacy_board_result_reads(legacy)
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", version)
         legacy.setattr(
             sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= version)
@@ -313,24 +317,7 @@ async def test_upgrade_duplicate_cards_backfills_moved_and_deleted_runs(
             update_project=True,
             title="Old user title",
         )
-        for before, after in (
-            (ScenarioPhase.PROPOSAL, ScenarioPhase.GROUPING),
-            (ScenarioPhase.GROUPING, ScenarioPhase.PUBLICATION),
-        ):
-            await old.update_board_run_progress(
-                missing.session_id,
-                expected_phase=before,
-                phase=after,
-                completed_steps=0,
-                total_steps=1,
-                failure_count=0,
-            )
-        await old.publish_board_run_result(
-            missing.session_id,
-            "old-result",
-            NOW,
-            '{"options":[],"failures":[],"unscored_option_ids":[]}',
-        )
+        await seed_legacy_ideas_result(old, missing.session_id, "old-result", NOW)
         old_result = await old.get_board_result(*second, "old-result")
         await old.delete(missing.session_id)
         pending = (
@@ -366,8 +353,12 @@ async def test_upgrade_duplicate_cards_backfills_moved_and_deleted_runs(
         ).session_id == missing.session_id
         [run] = await upgraded.list_board_card_runs(*second, "duplicate")
         assert not run.available and run.result_id == "old-result"
+        [canonical_run] = await upgraded.list_board_card_runs(*second, b.id)
+        assert canonical_run == run
+        [summary] = await upgraded.list_board_results(*second)
+        assert summary["card_id"] == b.id and summary["id"] == run.result_id
         result = await upgraded.get_board_result(*second, "old-result")
-        assert result == old_result
+        assert result == old_result and result["card_id"] == "duplicate"
         links = await upgraded.read_task_session_links(card_ids=[a.id, b.id])
         by_session = {link.session_id: link for link in links}
         assert by_session[moved.session_id].events[0].message_id == moved.turn.input_message_id
@@ -381,12 +372,10 @@ async def test_upgrade_duplicate_cards_backfills_moved_and_deleted_runs(
             assert resolution.receipt.card.id == a.id and resolution.receipt.card.title == "Renamed"
             assert resolution.request.preview == pending[1]
         async with upgraded._agent_transaction() as conn:
-            stored_result = await (
-                await conn.execute(
-                    "SELECT card_id FROM project_board_results WHERE id='old-result'"
-                )
-            ).fetchone()
-            assert stored_result[0] == b.id
+            stored_results = await (
+                await conn.execute("SELECT id, card_id, kind FROM project_board_results")
+            ).fetchall()
+            assert [tuple(row) for row in stored_results] == [("old-result", b.id, "ideas")]
             with pytest.raises(sqlite3.IntegrityError):
                 await conn.execute("UPDATE project_board_cards SET id=? WHERE id=?", (a.id, b.id))
             assert await (await conn.execute("PRAGMA foreign_key_check")).fetchall() == []
@@ -400,8 +389,12 @@ async def test_upgrade_duplicate_cards_backfills_moved_and_deleted_runs(
         assert conn.execute(
             "SELECT COUNT(*) FROM project_board_cards WHERE id='duplicate'"
         ).fetchone() == (2,)
+        assert conn.execute("SELECT id, card_id FROM project_board_results").fetchall() == [
+            ("old-result", "duplicate")
+        ]
     reopened = SqliteSessionStore(path)
     try:
+        assert await reopened.get_board_result(*second, "old-result") == old_result
         assert await reopened.read_task_session_links(card_ids=[a.id, b.id]) == links
     finally:
         await reopened.aclose()

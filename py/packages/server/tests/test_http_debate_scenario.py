@@ -269,6 +269,17 @@ def test_debate_phases_are_ordered_isolated_and_share_one_input(tmp_path: Path) 
             200,
             "project_board_result",
         )
+        [summary] = checked(client.get(f"{board}/results"), 200, "project_board_result_page")[
+            "items"
+        ]
+        assert summary == {
+            key: result[key] for key in ("id", "card_id", "launch_id", "created_at", "kind")
+        }
+        assert "author" not in result and "summary" not in result
+        [history] = checked(
+            client.get(f"{board}/cards/{card['id']}/runs"), 200, "project_board_card_run_history"
+        )["items"]
+        assert history["result_id"] == scenario["result_id"] == result["id"]
         [question] = result["debate"]["user_input"][0]["questions"]
         assert question["text"] == "How much will it cost?"
         assert {answer["author"]["name"] for answer in question["answers"]} == {"One", "Two"}

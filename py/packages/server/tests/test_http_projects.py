@@ -733,6 +733,12 @@ def test_ideas_phases_publish_and_release_session(
         result = checked(
             client.get(f"{board}/results/{scenario['result_id']}"), 200, "project_board_result"
         )
+        [summary] = checked(client.get(f"{board}/results"), 200, "project_board_result_page")[
+            "items"
+        ]
+        assert summary == {key: result[key] for key in ("id", "card_id", "launch_id", "created_at")}
+        assert "author" not in result and "summary" not in result
+        assert "kind" not in result
         if outcome == "degraded":
             assert len(result["failures"]) == 2
             assert [item["rank"] for item in result["options"]] == [1]

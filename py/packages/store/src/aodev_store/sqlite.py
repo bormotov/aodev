@@ -52,6 +52,7 @@ from aodev_core.board_edits import (
     StaleBoardEdit,
     validate_board_edit_decision,
 )
+from aodev_core.board_results import BoardResult, BoardResultSource
 from aodev_core.catalog_order import name_id_page
 from aodev_core.change_plans import (
     ChangePlanApproval,
@@ -289,7 +290,8 @@ REVIEW_SCHEMA_VERSION = 47
 DEBATE_SCHEMA_VERSION = 48
 BOARD_EDIT_SCHEMA_VERSION = 49
 TASK_SESSION_LINK_SCHEMA_VERSION = 50
-SCHEMA_VERSION = TASK_SESSION_LINK_SCHEMA_VERSION
+BOARD_RESULT_SCHEMA_VERSION = 51
+SCHEMA_VERSION = BOARD_RESULT_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT *
@@ -1954,6 +1956,59 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                 REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE
         );
         CREATE INDEX task_chat_receipts_by_card ON task_chat_receipts(project_id, card_id);
+        """,
+    ),
+    (
+        BOARD_RESULT_SCHEMA_VERSION,
+        """
+        ALTER TABLE project_board_results RENAME TO project_board_results_v50;
+        CREATE TABLE project_board_results (
+            id TEXT PRIMARY KEY NOT NULL,
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            launch_id TEXT,
+            session_id TEXT,
+            created_at TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (trim(kind) <> ''),
+            author_json TEXT CHECK (author_json IS NULL OR json_valid(author_json)),
+            summary TEXT CHECK (summary IS NULL OR trim(summary, char(9,10,11,12,13,32)) <> ''),
+            document_json TEXT CHECK (
+                CASE WHEN document_json IS NULL THEN 1
+                     WHEN json_valid(document_json) THEN
+                         json_type(document_json) = 'object' AND json(document_json) <> '{}'
+                     ELSE 0 END
+            ),
+            CHECK (document_json IS NOT NULL OR summary IS NOT NULL),
+            CHECK (
+                (launch_id IS NULL AND session_id IS NULL) OR
+                (launch_id IS NOT NULL AND session_id IS NOT NULL AND
+                 trim(launch_id, char(9,10,11,12,13,32)) <> '' AND
+                 trim(session_id, char(9,10,11,12,13,32)) <> '')
+            ),
+            CHECK (
+                kind NOT IN ('ideas', 'review', 'debate') OR
+                (document_json IS NOT NULL AND launch_id IS NOT NULL AND session_id IS NOT NULL)
+            ),
+            UNIQUE (project_id, id),
+            UNIQUE (project_id, card_id, launch_id),
+            FOREIGN KEY (project_id, card_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE,
+            FOREIGN KEY (project_id, card_id, launch_id)
+                REFERENCES project_board_runs(project_id, card_id, launch_id) ON DELETE CASCADE
+        );
+        INSERT INTO project_board_results
+            (id, project_id, card_id, launch_id, session_id, created_at, kind, document_json)
+        SELECT id, project_id, card_id, launch_id, session_id, created_at,
+               CASE
+                   WHEN json_type(document_json, '$.kind') IS NULL THEN 'ideas'
+                   WHEN json_extract(document_json, '$.kind') IN ('ideas', 'review', 'debate')
+                       THEN json_extract(document_json, '$.kind')
+               END,
+               document_json
+        FROM project_board_results_v50;
+        DROP TABLE project_board_results_v50;
+        CREATE INDEX project_board_results_project_created
+            ON project_board_results(project_id, created_at DESC, id DESC);
         """,
     ),
 )
@@ -5236,11 +5291,14 @@ class SqliteSessionStore:
         result_id = self._ids.new_id()
         scope = self._board_debate_scope(row)
         document = encode_debate_result(progress, result_id, scope[1], scope[2], created_at)
-        await conn.execute(
-            """INSERT INTO project_board_results
-               (id, project_id, card_id, launch_id, session_id, created_at, document_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (result_id, *scope, row["session_id"], created_at, json.dumps(document)),
+        await self._write_board_scenario_result(
+            conn,
+            scope,
+            row["session_id"],
+            BoardTaskType.DEBATE,
+            result_id,
+            created_at,
+            json.dumps(document),
         )
         return result_id
 
@@ -5764,11 +5822,14 @@ class SqliteSessionStore:
                 launch_id=scope[2],
                 created_at=created_at,
             )
-            await conn.execute(
-                """INSERT INTO project_board_results
-                   (id, project_id, card_id, launch_id, session_id, created_at, document_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (result_id, *scope, session_id, created_at, json.dumps(document)),
+            await self._write_board_scenario_result(
+                conn,
+                scope,
+                session_id,
+                BoardTaskType.REVIEW,
+                result_id,
+                created_at,
+                json.dumps(document),
             )
             await conn.execute(
                 """UPDATE project_board_runs SET scenario_status = 'completed',
@@ -5871,38 +5932,50 @@ class SqliteSessionStore:
             )
             return True
 
+    @staticmethod
+    async def _select_board_result_documents(
+        conn: aiosqlite.Connection, project_id: str, result_id: str | None = None
+    ) -> aiosqlite.Cursor:
+        # Only published scenario documents are exposed by the v1 result API.
+        scope = """FROM project_board_results WHERE project_id = ?
+                   AND kind IN ('ideas', 'review', 'debate')"""
+        if result_id is None:
+            return await conn.execute(
+                f"""SELECT id, card_id, launch_id, created_at,
+                           json_extract(document_json, '$.kind') AS kind
+                    {scope} ORDER BY created_at DESC, id DESC""",
+                (project_id,),
+            )
+        return await conn.execute(
+            f"SELECT document_json {scope} AND id = ?", (project_id, result_id)
+        )
+
+    async def _require_board_result_document(
+        self, conn: aiosqlite.Connection, project_id: str, result_id: str
+    ) -> str:
+        async with await self._select_board_result_documents(conn, project_id, result_id) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            raise BoardResultNotFound("project result is unavailable")
+        return row["document_json"]
+
     async def list_board_results(self, workspace_id: str, project_id: str) -> list[dict]:
         async with self._connect() as conn:
             await conn.execute("BEGIN")
             await self._require_enabled_board(conn, workspace_id, project_id)
-            rows = await (
-                await conn.execute(
-                    """SELECT id, card_id, launch_id, created_at,
-                          json_extract(document_json, '$.kind') AS kind
-                   FROM project_board_results
-                   WHERE project_id = ? ORDER BY created_at DESC, id DESC""",
-                    (project_id,),
-                )
-            ).fetchall()
-            return [
-                {key: value for key, value in dict(row).items() if value is not None}
-                for row in rows
-            ]
+            async with await self._select_board_result_documents(conn, project_id) as cursor:
+                return [
+                    {key: value for key, value in dict(row).items() if value is not None}
+                    async for row in cursor
+                ]
 
     async def get_board_result(self, workspace_id: str, project_id: str, result_id: str) -> dict:
         async with self._connect() as conn:
             await conn.execute("BEGIN")
             await self._require_enabled_board(conn, workspace_id, project_id)
-            row = await (
-                await conn.execute(
-                    """SELECT document_json FROM project_board_results
-                   WHERE project_id = ? AND id = ?""",
-                    (project_id, result_id),
-                )
-            ).fetchone()
-            if row is None:
-                raise BoardResultNotFound("project result is unavailable")
-            return json.loads(row["document_json"])
+            return json.loads(
+                await self._require_board_result_document(conn, project_id, result_id)
+            )
 
     async def board_input_for_turn(self, turn: Turn) -> str | None:
         if SCHEMA_VERSION < SCENARIO_RUNS_SCHEMA_VERSION or turn.input_message_id is None:
@@ -5978,6 +6051,43 @@ class SqliteSessionStore:
             (status, finished_at, session_id, session_id),
         )
 
+    @staticmethod
+    async def _write_board_scenario_result(
+        conn: aiosqlite.Connection,
+        scope: tuple[str, str, str],
+        session_id: str,
+        kind: BoardTaskType,
+        result_id: str,
+        created_at: str,
+        document_json: str,
+    ) -> None:
+        project_id, card_id, launch_id = scope
+        source = BoardResultSource(launch_id, session_id)
+        result = BoardResult.from_scenario(
+            id=result_id,
+            project_id=project_id,
+            card_id=card_id,
+            created_at=created_at,
+            kind=kind,
+            source=source,
+            document_json=document_json,
+        )
+        await conn.execute(
+            """INSERT INTO project_board_results
+               (id, project_id, card_id, launch_id, session_id, created_at, kind, document_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                result.id,
+                result.project_id,
+                result.card_id,
+                source.launch_id,
+                source.session_id,
+                result.created_at,
+                result.kind,
+                result.document_json,
+            ),
+        )
+
     async def publish_board_run_result(
         self,
         session_id: str,
@@ -5990,13 +6100,13 @@ class SqliteSessionStore:
         if not result_id.strip() or not created_at.strip():
             raise ValueError("scenario result requires an ID and creation time")
         try:
-            json.loads(document_json)
+            document = json.loads(document_json)
         except (TypeError, json.JSONDecodeError) as exc:
             raise ValueError("scenario result document must be valid JSON") from exc
         async with self._agent_transaction() as conn:
             run = await (
                 await conn.execute(
-                    """SELECT project_id, card_id, launch_id, scenario_total_steps
+                    """SELECT project_id, card_id, launch_id
                        FROM project_board_runs
                        WHERE session_id = ? AND task_type = 'ideas'
                          AND scenario_status = 'running' AND scenario_phase = 'publication'""",
@@ -6005,7 +6115,7 @@ class SqliteSessionStore:
             ).fetchone()
             if run is None:
                 return False
-            document = json.loads(document_json)
+            scope = (run["project_id"], run["card_id"], run["launch_id"])
             if isinstance(document, dict) and "options" in document:
                 document.update(
                     id=result_id,
@@ -6014,32 +6124,21 @@ class SqliteSessionStore:
                     launch_id=run["launch_id"],
                 )
                 document_json = json.dumps(document)
-            await conn.execute(
-                """INSERT INTO project_board_results
-                   (id, project_id, card_id, launch_id, session_id, created_at, document_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    result_id,
-                    run["project_id"],
-                    run["card_id"],
-                    run["launch_id"],
-                    session_id,
-                    created_at,
-                    document_json,
-                ),
+            await self._write_board_scenario_result(
+                conn, scope, session_id, BoardTaskType.IDEAS, result_id, created_at, document_json
             )
             await conn.execute(
                 """UPDATE project_board_runs SET scenario_status = 'completed',
                    scenario_completed_steps = scenario_total_steps
                    WHERE project_id = ? AND card_id = ? AND launch_id = ?
                      AND scenario_status = 'running' AND scenario_phase = 'publication'""",
-                (run["project_id"], run["card_id"], run["launch_id"]),
+                scope,
             )
             await self._close_scenario_turns(conn, session_id, last_turn_status, created_at)
             await conn.execute(
                 """DELETE FROM project_board_run_private
                    WHERE project_id = ? AND card_id = ? AND launch_id = ?""",
-                (run["project_id"], run["card_id"], run["launch_id"]),
+                scope,
             )
             await self._record_board_event(conn, run["project_id"])
             return True
@@ -6164,16 +6263,9 @@ class SqliteSessionStore:
 
             input_result_document = None
             if launch.input_result_id is not None:
-                input_result = await (
-                    await conn.execute(
-                        "SELECT document_json FROM project_board_results "
-                        "WHERE project_id = ? AND id = ?",
-                        (project_id, launch.input_result_id),
-                    )
-                ).fetchone()
-                if input_result is None:
-                    raise BoardResultNotFound("project result is unavailable")
-                input_result_document = input_result["document_json"]
+                input_result_document = await self._require_board_result_document(
+                    conn, project_id, launch.input_result_id
+                )
 
             title = card.title if SCHEMA_VERSION >= TASK_SESSION_LINK_SCHEMA_VERSION else None
             members = launch.participants

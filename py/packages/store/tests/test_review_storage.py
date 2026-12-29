@@ -24,12 +24,16 @@ from aodev_store import sqlite as sqlite_store
 
 
 async def test_review_migration_preserves_disabled_board_and_published_ideas(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seed_legacy_ideas_result,
+    use_legacy_board_result_reads,
 ) -> None:
     path = tmp_path / "sessions.db"
     scope = ("workspace", "project")
     old_version = sqlite_store.MCP_CALL_TIMEOUT_SCHEMA_VERSION
     with monkeypatch.context() as legacy:
+        use_legacy_board_result_reads(legacy)
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", old_version)
         legacy.setattr(
             sqlite_store,
@@ -54,23 +58,8 @@ async def test_review_migration_preserves_disabled_board_and_published_ideas(
             (SessionAgentMemberConfig(agent.id, "One"), SessionAgentMemberConfig(agent.id, "Two")),
         )
         admission = await old.create_board_run(*scope, card.id, launch)
-        for before, after in (
-            (ScenarioPhase.PROPOSAL, ScenarioPhase.GROUPING),
-            (ScenarioPhase.GROUPING, ScenarioPhase.PUBLICATION),
-        ):
-            await old.update_board_run_progress(
-                admission.session_id,
-                expected_phase=before,
-                phase=after,
-                completed_steps=0,
-                total_steps=1,
-                failure_count=0,
-            )
-        assert await old.publish_board_run_result(
-            admission.session_id,
-            "result",
-            datetime.now(UTC).isoformat(),
-            '{"options":[],"failures":[],"unscored_option_ids":[]}',
+        await seed_legacy_ideas_result(
+            old, admission.session_id, "result", datetime.now(UTC).isoformat()
         )
         document = await old.get_board_result(*scope, "result")
         await old.delete(admission.session_id)
@@ -226,7 +215,10 @@ async def test_review_failure_leaves_no_partial_draft(review_run) -> None:
     assert await store.list_board_results(*scope) == []
 
 
-async def test_review_close_retries_and_atomic_result_attachment(review_run) -> None:
+@pytest.mark.parametrize("competing", ["duplicate", "stop", "restart"])
+async def test_review_close_retries_and_atomic_result_attachment(
+    review_run, competing, board_event_count, check_publication_rollback
+) -> None:
     store, scope, card, launch, run = review_run
     review = await settle(
         store,
@@ -285,14 +277,36 @@ async def test_review_close_retries_and_atomic_result_attachment(review_run) -> 
     )
     assert publication.phase == ScenarioPhase.PUBLICATION
     when = datetime.now(UTC).isoformat()
-    first, second = await asyncio.gather(
-        store.publish_board_review_result(run.session_id, 2, "result", when),
-        store.publish_board_review_result(run.session_id, 2, "duplicate", when),
+
+    async def publish(result_id="result"):
+        return await store.publish_board_review_result(run.session_id, 2, result_id, when)
+
+    if competing == "restart":
+        await check_publication_rollback(store, scope, card.id, run.session_id, publish)
+        return
+
+    events = await board_event_count(store, scope[1])
+    other = (
+        store.terminate_board_run(run.session_id, ScenarioStatus.CANCELLED)
+        if competing == "stop"
+        else publish("duplicate")
     )
+    first, second = await asyncio.gather(publish(), other)
     assert first != second
+    assert not await publish("late")
+    assert not await store.terminate_board_run(run.session_id, ScenarioStatus.CANCELLED)
+    assert await board_event_count(store, scope[1]) == events + 1
+    assert await store.active_turn_for_session(run.session_id) is None
+    scenario = (await store.get(run.session_id)).scenario
+    if competing == "stop" and second:
+        assert scenario.status is ScenarioStatus.CANCELLED and scenario.result_id is None
+        assert await store.list_board_results(*scope) == []
+        return
+    assert scenario.status is ScenarioStatus.COMPLETED
     [summary] = await store.list_board_results(*scope)
     assert summary["kind"] == "review"
     result_id = summary["id"]
+    assert result_id == scenario.result_id
     result = await store.get_board_result(*scope, result_id)
     assert result["review"]["accepted_risk_ids"] == [accepted.id]
     assert result["review"]["open_disagreement_ids"] == [unresolved.id]

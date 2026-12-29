@@ -418,3 +418,21 @@ stop the service and restore the verified `<session-db>.bak-49` with matching
 code. For an upgrade from an earlier schema, restore its original-version
 backup and matching code. Restoring discards subsequent session database
 writes and leaves the separate memory database and external effects in place.
+
+## Session database version 51
+
+Version 51 makes the board card the direct owner of every saved result. It
+retains launch and historical session IDs, even when a chat has moved or been
+deleted. The migration takes ownership from the relational keys, including
+any canonical card IDs assigned in version 50. It takes the result kind from
+the saved document and records untagged Ideas internally as Ideas. Author and
+summary start empty. Result IDs, timestamps, document JSON and previously
+captured launch inputs are copied without changes.
+
+The ordered migration verifies a WAL-consistent backup of the starting
+schema and checks foreign keys before committing. An unexpected document
+kind or broken reference aborts the upgrade. To roll back from version 51,
+stop the service and restore the verified `<session-db>.bak-50` with matching
+version 50 code. When upgrading from an earlier schema, restore the backup
+and code for that starting version. Restoring discards later session database
+writes. The separate memory database and external effects remain in place.

@@ -189,6 +189,17 @@ def test_review_round_runs_role_specific_serial_phases(tmp_path: Path) -> None:
         result = checked(
             client.get(f"{board}/results/{scenario['result_id']}"), 200, "project_board_result"
         )
+        [summary] = checked(client.get(f"{board}/results"), 200, "project_board_result_page")[
+            "items"
+        ]
+        assert summary == {
+            key: result[key] for key in ("id", "card_id", "launch_id", "created_at", "kind")
+        }
+        assert "author" not in result and "summary" not in result
+        [history] = checked(
+            client.get(f"{board}/cards/{card['id']}/runs"), 200, "project_board_card_run_history"
+        )["items"]
+        assert history["result_id"] == scenario["result_id"] == result["id"]
         assert result["kind"] == "review"
         assert result["review"]["draft"] == "Launch draft final."
         assert result["review"]["open_disagreement_ids"] == []

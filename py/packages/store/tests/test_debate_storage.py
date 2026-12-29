@@ -4,7 +4,6 @@ import asyncio
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -46,12 +45,16 @@ async def launch_run(store: SqliteSessionStore, task_type: BoardTaskType, **sett
 
 
 async def test_debate_migration_preserves_legacy_runs_and_retries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seed_legacy_ideas_result,
+    use_legacy_board_result_reads,
 ) -> None:
     path = tmp_path / "sessions.db"
     legacy_version = sqlite_store.REVIEW_SCHEMA_VERSION
     migrations = sqlite_store.MIGRATIONS
     with monkeypatch.context() as legacy:
+        use_legacy_board_result_reads(legacy)
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", legacy_version)
         legacy.setattr(
             sqlite_store, "MIGRATIONS", tuple(m for m in migrations if m[0] <= legacy_version)
@@ -59,23 +62,8 @@ async def test_debate_migration_preserves_legacy_runs_and_retries(
         old = SqliteSessionStore(path)
         await setup_board(old)
         ideas, ideas_launch, ideas_run = await launch_run(old, BoardTaskType.IDEAS)
-        for before, after in (
-            (ScenarioPhase.PROPOSAL, ScenarioPhase.GROUPING),
-            (ScenarioPhase.GROUPING, ScenarioPhase.PUBLICATION),
-        ):
-            assert await old.update_board_run_progress(
-                ideas_run.session_id,
-                expected_phase=before,
-                phase=after,
-                completed_steps=1,
-                total_steps=1,
-                failure_count=0,
-            )
-        assert await old.publish_board_run_result(
-            ideas_run.session_id,
-            "ideas-result",
-            datetime.now(UTC).isoformat(),
-            '{"options":[],"failures":[],"unscored_option_ids":[]}',
+        await seed_legacy_ideas_result(
+            old, ideas_run.session_id, "ideas-result", "2026-12-29T12:00:00Z"
         )
         document = await old.get_board_result(*SCOPE, "ideas-result")
         await old.delete(ideas_run.session_id)
@@ -343,20 +331,35 @@ async def test_debate_pause_cancellation_and_restart_reject_late_continue(
     assert await reopened.list_board_results(*SCOPE) == []
 
 
-@pytest.mark.parametrize("race_stop", [False, True])
-async def test_debate_publication_is_single_and_atomic(debate_store, race_stop) -> None:
+@pytest.mark.parametrize("competing", ["duplicate", "stop", "restart"])
+async def test_debate_publication_is_single_and_atomic(
+    debate_store, competing, board_event_count, check_publication_rollback
+) -> None:
     store = debate_store
     card, launch, run = await launch_run(store, BoardTaskType.DEBATE, max_rounds=1)
     await first_round(store, run.session_id)
     final = await store.get_board_debate_turn(run.session_id)
     other = SqliteSessionStore(store.db_path)
     args = (run.session_id, final.turn.id, 1, ScenarioPhase.NEW_IDEAS, ["Last idea"])
-    competing = (
+
+    async def publish():
+        return await store.settle_board_debate_turn(*args)
+
+    if competing == "restart":
+        await check_publication_rollback(store, SCOPE, card.id, run.session_id, publish)
+        return
+
+    events = await board_event_count(store, SCOPE[1])
+    race = (
         other.terminate_board_run(run.session_id, ScenarioStatus.CANCELLED)
-        if race_stop
+        if competing == "stop"
         else other.settle_board_debate_turn(*args)
     )
-    results = await asyncio.gather(store.settle_board_debate_turn(*args), competing)
+    results = await asyncio.gather(publish(), race)
+    assert await publish() is None
+    assert not await store.terminate_board_run(run.session_id, ScenarioStatus.CANCELLED)
+    assert await board_event_count(store, SCOPE[1]) == events + 1
+    assert await store.active_turn_for_session(run.session_id) is None
     successful = [result for result in results if result]
     assert len(successful) == 1
     [entry] = await store.list_board_card_runs(*SCOPE, card.id)
