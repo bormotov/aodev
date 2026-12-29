@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/linked_session.json",
+  "title": "LinkedSession",
+  "type": "object",
+  "required": [
+    "session_id",
+    "available",
+    "latest_at",
+    "origins",
+    "events"
+  ],
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "available": {
+      "type": "boolean"
+    },
+    "latest_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "origins": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "run",
+          "creation",
+          "take",
+          "take_into_chat"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "title": {
+      "type": "string"
+    },
+    "active_turn_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "waiting_for_user": {
+      "type": "boolean"
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/task_session_event.json"
+      },
+      "minItems": 1,
+      "description": "Newest first, with equal timestamps ordered by ascending event ID. Message IDs are null for unavailable endpoints."
+    }
+  },
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "available": {
+        "const": true
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "title",
+      "active_turn_id",
+      "waiting_for_user"
+    ]
+  },
+  "else": {
+    "properties": {
+      "title": false,
+      "active_turn_id": false,
+      "waiting_for_user": false
+    }
+  }
+}

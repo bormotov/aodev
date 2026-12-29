@@ -59,7 +59,11 @@ async def test_board_edit_migration_retries_with_original_backup(
 
     migrations = sqlite_store.MIGRATIONS
     with monkeypatch.context() as failing:
-        failing.setattr(sqlite_store, "MIGRATIONS", (*migrations, (50, "INVALID SQL;")))
+        failing.setattr(
+            sqlite_store,
+            "MIGRATIONS",
+            (*migrations, (sqlite_store.SCHEMA_VERSION + 1, "INVALID SQL;")),
+        )
         interrupted = SqliteSessionStore(path)
         with pytest.raises((sqlite3.OperationalError, StorageError)):
             await interrupted.schema_version()
@@ -74,7 +78,7 @@ async def test_board_edit_migration_retries_with_original_backup(
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     for _ in range(2):
         upgraded = SqliteSessionStore(path)
-        assert await upgraded.schema_version() == sqlite_store.BOARD_EDIT_SCHEMA_VERSION
+        assert await upgraded.schema_version() == sqlite_store.SCHEMA_VERSION
         async with upgraded._connect() as conn:
             async with conn.execute(
                 """SELECT id, revision, creation_title, creation_description, creation_task_type
@@ -95,11 +99,11 @@ async def test_board_edit_migration_retries_with_original_backup(
 async def test_board_edit_schema_fresh_and_future_version(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
     store = SqliteSessionStore(path)
-    assert await store.schema_version() == sqlite_store.BOARD_EDIT_SCHEMA_VERSION
+    assert await store.schema_version() == sqlite_store.SCHEMA_VERSION
     await store.aclose()
     assert not await asyncio.to_thread(lambda: list(tmp_path.glob("*.bak-*")))
     with closing(sqlite3.connect(path)) as conn:
-        conn.execute(f"PRAGMA user_version = {sqlite_store.BOARD_EDIT_SCHEMA_VERSION + 1}")
+        conn.execute(f"PRAGMA user_version = {sqlite_store.SCHEMA_VERSION + 1}")
     future = SqliteSessionStore(path)
     with pytest.raises(StorageError, match="newer than this code understands"):
         await future.schema_version()

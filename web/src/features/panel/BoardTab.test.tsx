@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -94,6 +95,8 @@ function setup(
     review = false,
     debate = false,
     memberRoles,
+    links = false,
+    session: sessionOverrides,
   }: {
     cached?: boolean;
     cardId?: string;
@@ -102,6 +105,8 @@ function setup(
     review?: boolean;
     debate?: boolean;
     memberRoles?: string[];
+    links?: boolean;
+    session?: Partial<components["schemas"]["Session"]>;
   } = {},
 ) {
   const fetch = vi.fn(async (request: Request) =>
@@ -127,16 +132,17 @@ function setup(
     <QueryClientProvider client={cache}>
       <BoardTab
         connection={
-          runs
+          runs || links
             ? {
                 ...connection,
                 capabilities: [
                   ...connection.capabilities,
-                  "project-board-runs",
+                  ...(runs ? ["project-board-runs"] : []),
                   ...(memberRoles ? ["session-roles"] : []),
                   ...(ideas || review || debate ? ["scenario-runs-ideas"] : []),
                   ...(review ? ["scenario-runs-review"] : []),
                   ...(debate ? ["scenario-runs-debate"] : []),
+                  ...(links ? ["task-session-links"] : []),
                 ],
               }
             : connection
@@ -153,6 +159,7 @@ function setup(
                 session_role_ids: memberRoles,
               },
             ],
+            ...sessionOverrides,
           } as components["schemas"]["Session"]
         }
         sessionHref={(id) => `#/sessions/${id}`}
@@ -957,4 +964,442 @@ it("validates Debate roster and round limits and retries with the same launch ID
   await waitFor(() => expect(launches).toHaveLength(3));
   expect(launches[2].launch_id).not.toBe(launches[0].launch_id);
   expect(launches[2]).toMatchObject({ max_rounds: 2 });
+});
+
+const linkedSession = (
+  id: string,
+  overrides: Partial<components["schemas"]["LinkedSessionSummary"]> = {},
+): components["schemas"]["LinkedSessionSummary"] => ({
+  session_id: id,
+  available: true,
+  latest_at: "2026-12-27T12:00:00Z",
+  origins: ["creation", "take"],
+  title: `Linked ${id}`,
+  active_turn_id: null,
+  waiting_for_user: false,
+  ...overrides,
+});
+
+it("shows linked-session previews and a paginated complete view with origins in the compact board", async () => {
+  const board = structuredClone(initial);
+  const previews = [
+    linkedSession("waiting", {
+      title: "Waiting linked",
+      active_turn_id: "turn",
+      waiting_for_user: true,
+      origins: ["creation", "take"],
+    }),
+    linkedSession("running", {
+      title: "Running linked",
+      active_turn_id: "turn",
+      origins: ["run"],
+    }),
+    linkedSession("gone", {
+      available: false,
+      title: undefined,
+      active_turn_id: undefined,
+      waiting_for_user: undefined,
+      origins: ["take_into_chat"],
+    }),
+  ];
+  const all = [
+    ...previews.map((item, index) => ({
+      ...item,
+      events: [
+        {
+          event_id: `event-${index}`,
+          origin: item.origins[0],
+          created_at: item.latest_at,
+          message_id: item.available ? `message-${index}` : null,
+        },
+      ],
+    })),
+    {
+      ...linkedSession("fourth", {
+        title: "Fourth linked",
+        origins: ["run"],
+      }),
+      events: [
+        {
+          event_id: "event-fourth",
+          origin: "run",
+          created_at: "2026-12-27T12:00:00Z",
+          message_id: "message-fourth",
+        },
+      ],
+    },
+    {
+      ...linkedSession("fifth", {
+        title: "Fifth linked",
+        origins: ["creation"],
+      }),
+      events: [
+        {
+          event_id: "event-fifth",
+          origin: "creation",
+          created_at: "2026-12-27T12:00:00Z",
+          message_id: "message-fifth",
+        },
+      ],
+    },
+  ];
+  Object.assign(board.cards[0], {
+    linked_session_count: 5,
+    linked_sessions: previews,
+    session_count: 2,
+    recent_sessions: [],
+  });
+  const { fetch } = setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === `${path}/cards/notes/sessions`) {
+        const cursor = url.searchParams.get("cursor");
+        return Response.json(
+          cursor
+            ? { items: [all[1], all[3], all[4]], next_cursor: null }
+            : { items: all.slice(0, 3), next_cursor: "page-2" },
+        );
+      }
+      if (url.pathname === `${path}/cards/notes/runs`)
+        return Response.json({ items: [] });
+      return Response.json(board);
+    },
+    { links: true },
+  );
+  const heading = await screen.findByRole("heading", { name: "Write notes" });
+  const item = heading.closest("li") as HTMLElement;
+  expect(item.querySelectorAll(".board-session-preview")).toHaveLength(3);
+  expect(
+    within(item).getByRole("link", {
+      name: /Waiting linked.*Created here.*Taken by agent.*waiting for answer/i,
+    }),
+  ).toHaveAttribute("href", "#/sessions/waiting");
+  expect(
+    within(item).getByRole("button", {
+      name: "Show linked sessions (+2)",
+    }),
+  ).toBeVisible();
+  expect(
+    within(item).getByRole("button", { name: /Chat unavailable/ }),
+  ).toBeDisabled();
+  fireEvent.click(
+    within(item).getByRole("button", {
+      name: "Show linked sessions (+2)",
+    }),
+  );
+  const section = within(item).getByRole("region", {
+    name: "Linked sessions",
+  });
+  expect(await within(section).findByText("Waiting linked")).toBeVisible();
+  expect(within(section).getByText("Created here")).toBeVisible();
+  expect(within(section).getByText("Taken by agent")).toBeVisible();
+  expect(
+    within(section).getByRole("img", {
+      name: /Chat unavailable.*Taken into chat/,
+    }),
+  ).toBeVisible();
+  await within(section).findByRole("button", { name: "Load more" });
+  fireEvent.click(within(section).getByRole("button", { name: "Load more" }));
+  expect(await within(section).findByText("Fifth linked")).toBeVisible();
+  expect(
+    within(section)
+      .getAllByRole("listitem")
+      .map((row) => row.textContent),
+  ).toHaveLength(5);
+  const paths = (fetch.mock.calls as unknown as [Request][]).map(
+    ([request]) => new URL(request.url).pathname,
+  );
+  expect(
+    paths.filter((value) => value.endsWith("/cards/notes/sessions")),
+  ).toHaveLength(2);
+  expect(paths.some((value) => value.endsWith("/runs"))).toBe(false);
+});
+
+it("shows linked sessions alongside unchanged previous runs in compact details", async () => {
+  const board = structuredClone(initial);
+  const linked = linkedSession("linked", {
+    title: "Taken chat",
+    origins: ["take"],
+  });
+  Object.assign(board.cards[0], {
+    linked_session_count: 1,
+    linked_sessions: [linked],
+  });
+  setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === `${path}/cards/notes/sessions`)
+        return Response.json({
+          items: [
+            {
+              ...linked,
+              events: [
+                {
+                  event_id: "event-linked",
+                  origin: "take",
+                  created_at: linked.latest_at,
+                  message_id: "message-linked",
+                },
+              ],
+            },
+          ],
+          next_cursor: null,
+        });
+      if (url.pathname === `${path}/cards/notes/runs`)
+        return Response.json({
+          items: [
+            {
+              launch_id: "launch-1",
+              session_id: "s1",
+              task_type: "task",
+              created_at: "2026-12-27T12:00:00Z",
+              available: true,
+              title: "Previous launch",
+            },
+          ],
+        });
+      if (url.pathname === `${path}/cards/notes`)
+        return Response.json(board.cards[0]);
+      return Response.json(board);
+    },
+    { cardId: "notes", runs: true, links: true },
+  );
+  await screen.findByRole("heading", { name: "Write notes" });
+  const history = await screen.findByRole("region", { name: "Previous runs" });
+  expect(
+    await within(history).findByRole("link", { name: /Previous launch/ }),
+  ).toBeVisible();
+  const section = screen.getByRole("region", { name: "Linked sessions" });
+  fireEvent.click(
+    within(section).getByRole("button", { name: "Linked sessions" }),
+  );
+  expect(
+    await within(section).findByRole("link", {
+      name: /Taken chat.*Taken by agent/,
+    }),
+  ).toHaveAttribute("href", "#/sessions/linked");
+  expect(within(history).getByText(/Previous launch/)).toBeVisible();
+});
+
+it("keeps launch-only detail without linked previews or Take into chat when links are unsupported", async () => {
+  const board = structuredClone(initial);
+  Object.assign(board.cards[0], {
+    linked_session_count: 3,
+    linked_sessions: [linkedSession("hidden")],
+  });
+  const { fetch } = setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === `${path}/cards/notes/runs`)
+        return Response.json({
+          items: [
+            {
+              launch_id: "launch-1",
+              session_id: "s1",
+              task_type: "task",
+              created_at: "2026-12-27T12:00:00Z",
+              available: true,
+              title: "Previous launch",
+            },
+          ],
+        });
+      if (url.pathname === `${path}/cards/notes`)
+        return Response.json(board.cards[0]);
+      return Response.json(board);
+    },
+    { cardId: "notes", runs: true },
+  );
+  await screen.findByRole("heading", { name: "Write notes" });
+  expect(
+    await screen.findByRole("link", { name: /Previous launch/ }),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Take into chat" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Linked sessions" })).toBeNull();
+  expect(document.querySelector(".board-session-preview")).toBeNull();
+  const paths = (fetch.mock.calls as unknown as [Request][]).map(
+    ([request]) => new URL(request.url).pathname,
+  );
+  expect(
+    paths.some(
+      (value) =>
+        value.endsWith("/sessions") ||
+        value.includes("/board-cards/") ||
+        value.endsWith("/tasks") ||
+        value.endsWith("/take-into-chat"),
+    ),
+  ).toBe(false);
+});
+
+it("offers Take into chat first, sends literal card text directly, and reuses retry identity until admitted", async () => {
+  const board = structuredClone(initial);
+  const attempts: components["schemas"]["TakeIntoChatInput"][] = [];
+  let failFirst: (error: Error) => void = () => {};
+  const first = new Promise<Response>((_resolve, reject) => {
+    failFirst = reject;
+  });
+  let pendingFirst = true;
+  const { fetch } = setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === `${path}/cards/notes/take-into-chat`) {
+        expect(request.method).toBe("POST");
+        const body =
+          (await request.json()) as components["schemas"]["TakeIntoChatInput"];
+        attempts.push(body);
+        if (pendingFirst) {
+          pendingFirst = false;
+          return first;
+        }
+        return Response.json(
+          { id: "turn-1", status: "running", user_message_id: "message-1" },
+          { status: 202 },
+        );
+      }
+      return Response.json(board);
+    },
+    {
+      links: true,
+      session: { project_id: projectId },
+    },
+  );
+  const heading = await screen.findByRole("heading", { name: "Write notes" });
+  const item = heading.closest("li") as HTMLElement;
+  const actions = Array.from(
+    item.querySelectorAll<HTMLButtonElement>(".board-card-actions button"),
+  );
+  expect(actions.map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Take into chat",
+    "Take",
+    "Copy link to “Write notes”",
+  ]);
+  const take = actions[0];
+  expect(take).toHaveAttribute("title", "Take into chat");
+  expect(take.querySelector("svg path")).toHaveAttribute(
+    "transform",
+    "rotate(-90 480 -480)",
+  );
+  fireEvent.click(take);
+  await waitFor(() => expect(attempts).toHaveLength(1));
+  expect(attempts[0]).toEqual({
+    session_id: "s1",
+    request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+  });
+  expect(take).toBeDisabled();
+  expect(take).toHaveAttribute("aria-busy", "true");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () => {
+    failFirst(new TypeError("offline"));
+  });
+  expect(
+    await screen.findByText("Could not take this card into chat."),
+  ).toBeVisible();
+  expect(take).toBeEnabled();
+  fireEvent.click(take);
+  await waitFor(() => expect(attempts).toHaveLength(2));
+  expect(attempts[1].request_id).toBe(attempts[0].request_id);
+  await waitFor(() =>
+    expect(
+      screen.queryByText("Could not take this card into chat."),
+    ).toBeNull(),
+  );
+  await waitFor(() => expect(take).toBeEnabled());
+  fireEvent.click(take);
+  await waitFor(() => expect(attempts).toHaveLength(3));
+  expect(attempts[2].request_id).not.toBe(attempts[0].request_id);
+  const posts = (fetch.mock.calls as unknown as [Request][])
+    .map(([request]) => new URL(request.url).pathname)
+    .filter((value) => value.endsWith("/take-into-chat"));
+  expect(posts).toHaveLength(3);
+});
+
+it("takes a card into chat from compact details without opening the Run dialog", async () => {
+  const board = structuredClone(initial);
+  const attempts: components["schemas"]["TakeIntoChatInput"][] = [];
+  setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === `${path}/cards/notes/take-into-chat`) {
+        attempts.push(
+          (await request.json()) as components["schemas"]["TakeIntoChatInput"],
+        );
+        return Response.json(
+          { id: "turn-1", status: "running", user_message_id: "message-1" },
+          { status: 202 },
+        );
+      }
+      if (url.pathname === `${path}/cards/notes`)
+        return Response.json(board.cards[0]);
+      return Response.json(board);
+    },
+    {
+      cardId: "notes",
+      links: true,
+      session: { project_id: projectId },
+    },
+  );
+  await screen.findByRole("heading", { name: "Write notes" });
+  const action = screen.getByRole("button", { name: "Take into chat" });
+  expect(action.closest(".board-card-actions")?.querySelector("button")).toBe(
+    action,
+  );
+  fireEvent.click(action);
+  await waitFor(() => expect(attempts).toHaveLength(1));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it.each([
+  ["server lacks task-session-links", false, { project_id: projectId }],
+  ["session is in another project", true, { project_id: "other-project" }],
+  ["session is projectless", true, { project_id: null }],
+  [
+    "session is delegated",
+    true,
+    {
+      project_id: projectId,
+      assignment: {
+        id: "assignment-1",
+        parent_session_id: "parent",
+        child_session_id: "s1",
+        executor_id: "helper",
+        status: "active",
+        depth: 1,
+      },
+    },
+  ],
+  [
+    "session turn is active",
+    true,
+    { project_id: projectId, active_turn_id: "turn" },
+  ],
+  [
+    "session waits for input",
+    true,
+    { project_id: projectId, waiting_for_user: true },
+  ],
+  [
+    "session scenario is running",
+    true,
+    {
+      project_id: projectId,
+      scenario: {
+        message_id: "message-1",
+        phase: "proposal",
+        completed_steps: 0,
+        total_steps: 2,
+        failure_count: 0,
+        status: "running",
+      },
+    },
+  ],
+] as const)("hides Take into chat when the %s", async (_name, links, session) => {
+  const board = structuredClone(initial);
+  setup(async () => Response.json(board), {
+    links,
+    session: session as Partial<components["schemas"]["Session"]>,
+  });
+  await screen.findByRole("heading", { name: "Write notes" });
+  expect(screen.queryByRole("button", { name: "Take into chat" })).toBeNull();
+  expect(
+    screen.getAllByRole("button", { name: "Take" }).length,
+  ).toBeGreaterThan(0);
 });

@@ -283,6 +283,8 @@ def test_shipped_guides_load_on_demand_and_use_live_board_workflow(tmp_path: Pat
                 }
                 for name, result in results.items():
                     assert f"`{BOARD_GUIDES[name]}`" in result
+                    if name != "finishing-project-board-card":
+                        assert "`linked_sessions`" in result
                 await store.rename_board_column(
                     self.workspace_id, self.project_id, self.doing_id, "Building"
                 )

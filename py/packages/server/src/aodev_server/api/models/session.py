@@ -37,6 +37,23 @@ class Panel(BaseModel):
     )
 
 
+class Origin(Enum):
+    run = "run"
+    creation = "creation"
+    take = "take"
+    take_into_chat = "take_into_chat"
+
+
+class ProjectBoardTaskType(Enum):
+    task = "task"
+    bug = "bug"
+    feature = "feature"
+    improvement = "improvement"
+    ideas = "ideas"
+    review = "review"
+    debate = "debate"
+
+
 class SessionLineage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -339,6 +356,21 @@ class Agent(BaseModel):
     )
 
 
+class LinkedTaskSummary(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    card_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    available: bool
+    latest_at: AwareDatetime
+    origins: list[Origin] = Field(..., min_length=1)
+    title: str | None = None
+    task_type: ProjectBoardTaskType | None = None
+    column_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    column_label: str | None = None
+
+
 class ReviewThread(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -444,6 +476,12 @@ class Session(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    task_link_count: int | None = Field(
+        None,
+        description=("Distinct linked endpoints. Present on reads with task-session-links."),
+        ge=0,
+    )
+    linked_tasks: list[LinkedTaskSummary] | None = Field(None, max_length=3)
     id: str = Field(..., description="Opaque session identifier.", pattern="^[A-Za-z0-9_-]{1,128}$")
     agent_id: str | None = Field(
         None,

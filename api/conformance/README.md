@@ -151,3 +151,16 @@ through `CONFORMANCE_BOARD_SUMMARY_TIES=1`. The same suite covers session moves
 and deletion. The summary cases skip on servers without
 `project-board-session-summaries`, while the existing board and history cases
 continue to run under their own capabilities.
+
+### Task-session links
+
+The authenticated `just conformance-py` fixture runs
+`tests/test_task_session_links.py`. The tests discover the active workspace and
+gate capable cases on `task-session-links`. The legacy HTTP fixture advertises
+projects and boards and verifies gating before the first link request.
+
+The scripted `conformance` backend supports JSON arguments for `/board-add`,
+`/board-take` and `/board-inspect` in ordinary turns. Link cases use both commands, the Run endpoint
+and Take into chat. The group case uses `/slow` to keep one answer active while
+checking admission rejection. All tests use disposable boards and conversations
+and observe them through HTTP.

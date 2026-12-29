@@ -898,3 +898,79 @@ def test_restarted_ideas_run_is_interrupted_without_redispatch(tmp_path: Path) -
         assert not reopened.get("pending_turns")
         assert backend.calls == 0
         assert client.post(f"{session}/turns", json={"text": "Follow up"}).status_code == 202
+
+
+def test_legacy_card_address_resolves_only_with_its_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aodev_server.skill_discovery import resolve_skill_context
+    from aodev_store import sqlite as sqlite_store
+
+    path = tmp_path / "legacy-board.db"
+    workspace = resolve_skill_context(tmp_path).workspace_id
+    assert workspace
+
+    async def seed_legacy_cards() -> None:
+        store = SqliteSessionStore(path)
+        try:
+            for owner in ("first", "second"):
+                await store.create_project(Project(owner, workspace, owner))
+                await store.set_board_enabled(workspace, owner, True)
+                await store.create_board_card(workspace, owner, creation_id="create", title=owner)
+            async with store._agent_transaction() as conn:
+                await conn.execute("UPDATE project_board_cards SET id='shared-old-id'")
+        finally:
+            await store.aclose()
+
+    with monkeypatch.context() as legacy:
+        version = sqlite_store.BOARD_EDIT_SCHEMA_VERSION
+        legacy.setattr(sqlite_store, "SCHEMA_VERSION", version)
+        legacy.setattr(
+            sqlite_store, "MIGRATIONS", tuple(m for m in sqlite_store.MIGRATIONS if m[0] <= version)
+        )
+        asyncio.run(seed_legacy_cards())
+
+    store = SqliteSessionStore(path)
+    app = _build_app(
+        store=store,
+        backends={"stub": FakeBackend()},
+        workspace_root=tmp_path,
+        settings=_settings(auth_enabled=True, token="secret"),
+    )
+    with TestClient(app, headers={"Authorization": "Bearer secret"}) as client:
+        root = f"/v1/workspaces/{workspace}"
+        first = f"{root}/projects/first/board/cards"
+        second = f"{root}/projects/second/board/cards"
+        first_card = checked(client.get(f"{first}/shared-old-id"), 200, "project_board_card")
+        second_card = checked(client.get(f"{second}/shared-old-id"), 200, "project_board_card")
+        assert (first_card["title"], second_card["title"]) == ("first", "second")
+        assert len({first_card["id"], second_card["id"], "shared-old-id"}) == 3
+        assert client.get(f"{root}/board-cards/shared-old-id").status_code == 404
+        assert client.get(f"{second}/{first_card['id']}").status_code == 404
+        assert checked(
+            client.get(f"{root}/board-cards/{first_card['id']}"), 200, "board_card_owner"
+        ) == {
+            "card_id": first_card["id"],
+            "project_id": "first",
+        }
+
+        session = checked(
+            client.post("/v1/sessions", json={"backend_id": "stub", "project_id": "first"}),
+            201,
+            "session",
+        )
+        payload = {"session_id": session["id"], "request_id": "receipt"}
+        received = checked(
+            client.post(f"{first}/shared-old-id/take-into-chat", json=payload), 202, "turn"
+        )
+        assert (
+            checked(
+                client.post(f"{first}/{first_card['id']}/take-into-chat", json=payload), 202, "turn"
+            )
+            == received
+        )
+        [linked] = checked(
+            client.get(f"{first}/shared-old-id/sessions"), 200, "linked_session_page"
+        )["items"]
+        assert linked["session_id"] == session["id"]
+        assert [event["message_id"] for event in linked["events"]] == [received["user_message_id"]]

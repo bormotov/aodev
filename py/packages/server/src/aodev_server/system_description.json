@@ -150,6 +150,22 @@
       "description": "A conversation context and its ordered history. The session references an agent and resolves its current configuration when read.",
       "fields": [
         {
+          "name": "task_link_count",
+          "type": "integer",
+          "required": false,
+          "description": "Distinct linked endpoints. Present on reads with task-session-links.",
+          "inspection": "Schema metadata only.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
+          "name": "linked_tasks",
+          "type": "array",
+          "required": false,
+          "description": "",
+          "inspection": "Schema metadata only.",
+          "proposal": "Excluded from configuration proposals."
+        },
+        {
           "name": "id",
           "type": "string",
           "required": true,
@@ -730,6 +746,7 @@
         "projects",
         "session-project-move",
         "project-board-edit-approval",
+        "task-session-links",
         "project-kanban-board",
         "project-board-runs",
         "project-board-session-summaries",

@@ -46,5 +46,23 @@
       "id": "p2",
       "agent_id": "agent-1"
     }
+  ],
+  "project_id": null,
+  "task_link_count": 1,
+  "linked_tasks": [
+    {
+      "card_id": "task-1",
+      "project_id": "project-a",
+      "available": true,
+      "latest_at": "2026-12-27T12:00:00Z",
+      "origins": [
+        "take",
+        "creation"
+      ],
+      "title": "Check the rollout",
+      "task_type": "task",
+      "column_id": "in-progress",
+      "column_label": "In progress"
+    }
   ]
 }

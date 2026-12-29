@@ -13,7 +13,7 @@ import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { type CardAction, useBoardCardLink } from "./BoardCardContent";
-import { BoardSessionPreview } from "./BoardSessionLinks";
+import { BoardSessionPreview, boardSessionPreview } from "./BoardSessionLinks";
 import { BoardTaker } from "./BoardTaker";
 import {
   type BoardCard,
@@ -37,7 +37,9 @@ export function ProjectBoardCard({
   selected,
   extraActions,
   summaries,
+  linkedSessions = false,
   renderHistory,
+  renderLinkedSessions,
 }: {
   api: ReturnType<typeof createApi>;
   connection: ConnectionInfo;
@@ -52,7 +54,9 @@ export function ProjectBoardCard({
   selected: boolean;
   extraActions?: ReactNode;
   summaries: boolean;
+  linkedSessions?: boolean;
   renderHistory?: () => ReactNode;
+  renderLinkedSessions?: () => ReactNode;
 }) {
   const type = card.task_type ?? "task";
   const typeIcon = Object.hasOwn(boardTypeSymbols, type)
@@ -64,13 +68,19 @@ export function ProjectBoardCard({
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [linkedOpen, setLinkedOpen] = useState(false);
   const historyId = useId();
+  const linkedId = useId();
   const showDescriptionToggle = !!card.description && (clipped || expanded);
+  const sessionPreview = boardSessionPreview(card, linkedSessions);
   const showSessionPreviews =
-    summaries && (!!card.recent_sessions?.length || !!card.session_count);
+    sessionPreview.show && (sessionPreview.linked || summaries);
   const hasHistory =
     !!renderHistory && (!summaries || card.session_count !== 0);
+  const hasLinkedSessions =
+    !!renderLinkedSessions && sessionPreview.linked && showSessionPreviews;
   const toggleHistory = () => setHistoryOpen((value) => !value);
+  const toggleLinked = () => setLinkedOpen((value) => !value);
   useEffect(() => {
     const text = paragraph.current;
     if (!card.description || !text || expanded) return;
@@ -130,6 +140,12 @@ export function ProjectBoardCard({
               <Menu.Item onSelect={() => void copy()}>
                 <MaterialSymbol name="content_copy" /> {ui.copyBoardCardLink}
               </Menu.Item>
+              {hasLinkedSessions && (
+                <Menu.Item onSelect={toggleLinked}>
+                  <MaterialSymbol name="description" />{" "}
+                  {linkedOpen ? ui.hideLinkedSessions : ui.linkedSessions}
+                </Menu.Item>
+              )}
               {hasHistory && (
                 <Menu.Item onSelect={toggleHistory}>
                   <MaterialSymbol name="description" />{" "}
@@ -190,6 +206,15 @@ export function ProjectBoardCard({
         </IconButton>
       )}
       {feedback}
+      {hasLinkedSessions && (
+        <section
+          id={linkedId}
+          aria-label={ui.linkedSessions}
+          hidden={!linkedOpen}
+        >
+          {linkedOpen && renderLinkedSessions?.()}
+        </section>
+      )}
       {hasHistory && (
         <section
           id={historyId}
@@ -206,10 +231,12 @@ export function ProjectBoardCard({
           )}
           {showSessionPreviews && (
             <BoardSessionPreview
-              card={card}
-              expanded={historyOpen}
-              controls={historyId}
-              toggle={toggleHistory}
+              previews={sessionPreview.previews}
+              count={sessionPreview.count}
+              linked={sessionPreview.linked}
+              expanded={sessionPreview.linked ? linkedOpen : historyOpen}
+              controls={sessionPreview.linked ? linkedId : historyId}
+              toggle={sessionPreview.linked ? toggleLinked : toggleHistory}
             />
           )}
         </div>

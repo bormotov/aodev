@@ -3015,7 +3015,7 @@ paths:
         - projects
       operationId: getProjectBoard
       summary: Get the project board
-      description: Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions.
+      description: Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions.
       security:
         - bearerAuth: []
       responses:
@@ -3214,7 +3214,7 @@ paths:
         - projects
       operationId: getProjectBoardCard
       summary: Get a board card
-      description: Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions.
+      description: Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions.
       security:
         - bearerAuth: []
       responses:
@@ -3293,6 +3293,121 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
+  /sessions/{session_id}/tasks:
+    get:
+      tags:
+        - sessions
+      operationId: listSessionTasks
+      summary: List tasks linked to a session
+      description: Requires task-session-links. Returns one item per card, including historical links after a move
+        or detachment. Sort by latest association descending, then card ID ascending. Events are complete within each
+        item. Unavailable boards omit live metadata and message IDs are null.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/sessionId'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/sessionCursor'
+      responses:
+        '200':
+          description: Page of distinct links
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkedTaskPage'
+        '400':
+          description: Invalid pagination input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Source resource missing or unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/sessions:
+    get:
+      tags:
+        - projects
+      operationId: listProjectBoardCardSessions
+      summary: List sessions linked to a board card
+      description: Requires task-session-links. Returns one item per session, with all origin events. Available waiting
+        sessions come first, then available running sessions, then all remaining sessions. Sort within each tier by
+        latest association descending, then session ID ascending. Unavailable sessions omit live metadata and message
+        IDs are null.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/workspaceIdPath'
+        - $ref: '#/components/parameters/projectIdPath'
+        - $ref: '#/components/parameters/projectBoardCardIdPath'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/sessionCursor'
+      responses:
+        '200':
+          description: Page of distinct links
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkedSessionPage'
+        '400':
+          description: Invalid pagination input.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Source resource missing or unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /workspaces/{workspace_id}/board-cards/{card_id}:
+    get:
+      tags:
+        - projects
+      operationId: resolveProjectBoardCard
+      summary: Resolve the owner and canonical address of a board card
+      description: Requires task-session-links. Resolves within the authorized workspace independently of any chat.
+        Missing, disabled, inaccessible and ambiguous IDs return the same 404.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/workspaceIdPath'
+        - $ref: '#/components/parameters/projectBoardCardIdPath'
+      responses:
+        '200':
+          description: Canonical card address
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoardCardOwner'
+        '401':
+          description: Unauthorized.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Source resource missing or unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/runs:
     parameters:
       - {$ref: '#/components/parameters/workspaceIdPath'}
@@ -3301,7 +3416,7 @@ paths:
     get:
       tags: [projects]
       operationId: listProjectBoardCardRuns
-      summary: List linked sessions for a board card
+      summary: List launch history for a board card
       description: Requires project-board-runs and project access. Returns newest-first durable run history; unavailable sessions remain represented. When project-board-session-summaries is advertised, available entries include current session metadata.
       security:
         - bearerAuth: []
@@ -3516,6 +3631,68 @@ paths:
         '401': {$ref: '#/components/responses/UnauthorizedProjectRequest'}
         '404':
           description: Result missing, incomplete, inaccessible or owned by another project (project_board_result_not_found)
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+  /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take-into-chat:
+    post:
+      tags: [projects]
+      operationId: takeProjectBoardCardIntoChat
+      summary: Submit board card text to an existing conversation
+      description: |
+        Requires task-session-links and an authenticated human with access to the
+        board and session. The session must currently belong to the card's project
+        for a new admission. Submit the current card title as literal text, followed
+        by two line breaks and the original description when nonblank. This action
+        bypasses command dispatch and mention routing. Ordinary group recipient
+        selection applies, including persisted defaults when omitted. A Backlog card
+        moves to In progress with the caller as taker. Other cards retain their state
+        and taker. No launch is created.
+        The same caller, session, request_id, canonical target and recipient input
+        return the original Turn and Location after access is checked. Reusing the
+        receipt key with a different target or recipient input conflicts. Use a
+        fresh request_id to deliberately submit again.
+      security:
+        - bearerAuth: []
+      parameters:
+        - {$ref: '#/components/parameters/workspaceIdPath'}
+        - {$ref: '#/components/parameters/projectIdPath'}
+        - {$ref: '#/components/parameters/projectBoardCardIdPath'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TakeIntoChatInput'}
+            example: {session_id: session-1, request_id: request-1}
+      responses:
+        '202':
+          description: Original turn admission with a non-null user_message_id
+          headers:
+            Location:
+              description: URL of the admitted turn
+              required: true
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Turn'}
+                  - required: [user_message_id]
+                    properties:
+                      user_message_id: {type: string}
+        '400':
+          description: Invalid request or recipient selection (validation_error).
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '401': {$ref: '#/components/responses/UnauthorizedProjectRequest'}
+        '404':
+          description: Workspace, board, card or session missing or inaccessible.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '409':
+          description: Session belongs to another project or no project (task_chat_project_mismatch), conflicting replay (task_chat_request_conflict), session_busy, answers_pending or delegated_session_read_only.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -3991,7 +4168,8 @@ paths:
       description: |
         Returns sessions newest-updated first, cursor-paginated. Optionally
         filter by agent ID and, with projects, by project_id in the active workspace.
-        Both filters intersect before pagination.
+        Both filters intersect before pagination. With task-session-links, each session
+        includes task_link_count and the latest three linked_tasks.
       security:
         - bearerAuth: []
       parameters:
@@ -4118,7 +4296,7 @@ paths:
       tags: [sessions]
       operationId: getSession
       summary: Get a session
-      description: Returns the session summary including active_turn_id (or null), group recipient defaults and queued turns when multi-agent-chats is advertised, and assignment state for delegated sessions.
+      description: Returns the session summary including active_turn_id (or null), group recipient defaults and queued turns when multi-agent-chats is advertised, and assignment state for delegated sessions. With task-session-links, includes task_link_count and the latest three linked_tasks.
       security:
         - bearerAuth: []
       parameters:
@@ -10183,6 +10361,8 @@ components:
             - project_board_column_not_found
             - project_board_creation_conflict
             - project_board_run_conflict
+            - task_chat_project_mismatch
+            - task_chat_request_conflict
             - project_board_result_not_found
             - project_board_review_comment_not_found
             - project_board_review_comment_conflict
@@ -10502,6 +10682,328 @@ components:
             - required: [waiting_for_user]
       else:
         required: [title, active_turn_id]
+    TaskSessionEvent:
+      type: object
+      required:
+        - event_id
+        - origin
+        - created_at
+        - message_id
+      properties:
+        event_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        origin:
+          type: string
+          enum:
+            - run
+            - creation
+            - take
+            - take_into_chat
+        created_at:
+          type: string
+          format: date-time
+        message_id:
+          type:
+            - string
+            - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    LinkedTaskSummary:
+      type: object
+      required:
+        - card_id
+        - project_id
+        - available
+        - latest_at
+        - origins
+      properties:
+        card_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        project_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        available:
+          type: boolean
+        latest_at:
+          type: string
+          format: date-time
+        origins:
+          type: array
+          items:
+            type: string
+            enum:
+              - run
+              - creation
+              - take
+              - take_into_chat
+          minItems: 1
+          uniqueItems: true
+        title:
+          type: string
+        task_type:
+          $ref: '#/components/schemas/ProjectBoardTaskType'
+        column_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        column_label:
+          type: string
+      additionalProperties: false
+      if:
+        properties:
+          available:
+            const: true
+      then:
+        required:
+          - title
+          - task_type
+          - column_id
+          - column_label
+      else:
+        properties:
+          title: false
+          task_type: false
+          column_id: false
+          column_label: false
+    LinkedSessionSummary:
+      type: object
+      required:
+        - session_id
+        - available
+        - latest_at
+        - origins
+      properties:
+        session_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        available:
+          type: boolean
+        latest_at:
+          type: string
+          format: date-time
+        origins:
+          type: array
+          items:
+            type: string
+            enum:
+              - run
+              - creation
+              - take
+              - take_into_chat
+          minItems: 1
+          uniqueItems: true
+        title:
+          type: string
+        active_turn_id:
+          type:
+            - string
+            - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        waiting_for_user:
+          type: boolean
+      additionalProperties: false
+      if:
+        properties:
+          available:
+            const: true
+      then:
+        required:
+          - title
+          - active_turn_id
+          - waiting_for_user
+      else:
+        properties:
+          title: false
+          active_turn_id: false
+          waiting_for_user: false
+    LinkedTask:
+      type: object
+      required:
+        - card_id
+        - project_id
+        - available
+        - latest_at
+        - origins
+        - events
+      properties:
+        card_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        project_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        available:
+          type: boolean
+        latest_at:
+          type: string
+          format: date-time
+        origins:
+          type: array
+          items:
+            type: string
+            enum:
+              - run
+              - creation
+              - take
+              - take_into_chat
+          minItems: 1
+          uniqueItems: true
+        title:
+          type: string
+        task_type:
+          $ref: '#/components/schemas/ProjectBoardTaskType'
+        column_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        column_label:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskSessionEvent'
+          minItems: 1
+          description: Newest first, with equal timestamps ordered by ascending event ID. Message IDs are null for unavailable
+            endpoints.
+      additionalProperties: false
+      if:
+        properties:
+          available:
+            const: true
+      then:
+        required:
+          - title
+          - task_type
+          - column_id
+          - column_label
+      else:
+        properties:
+          title: false
+          task_type: false
+          column_id: false
+          column_label: false
+    LinkedSession:
+      type: object
+      required:
+        - session_id
+        - available
+        - latest_at
+        - origins
+        - events
+      properties:
+        session_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        available:
+          type: boolean
+        latest_at:
+          type: string
+          format: date-time
+        origins:
+          type: array
+          items:
+            type: string
+            enum:
+              - run
+              - creation
+              - take
+              - take_into_chat
+          minItems: 1
+          uniqueItems: true
+        title:
+          type: string
+        active_turn_id:
+          type:
+            - string
+            - 'null'
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        waiting_for_user:
+          type: boolean
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskSessionEvent'
+          minItems: 1
+          description: Newest first, with equal timestamps ordered by ascending event ID. Message IDs are null for unavailable
+            endpoints.
+      additionalProperties: false
+      if:
+        properties:
+          available:
+            const: true
+      then:
+        required:
+          - title
+          - active_turn_id
+          - waiting_for_user
+      else:
+        properties:
+          title: false
+          active_turn_id: false
+          waiting_for_user: false
+    LinkedTaskPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LinkedTask'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+      additionalProperties: false
+    LinkedSessionPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LinkedSession'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+      additionalProperties: false
+    BoardCardOwner:
+      type: object
+      required:
+        - card_id
+        - project_id
+      properties:
+        card_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        project_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+    TakeIntoChatInput:
+      type: object
+      required:
+        - session_id
+        - request_id
+      properties:
+        session_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        request_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        recipient_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,128}$
+          minItems: 1
+          uniqueItems: true
+      additionalProperties: false
     ProjectBoardCard:
       type: object
       properties:
@@ -10527,6 +11029,15 @@ components:
           anyOf:
             - $ref: '#/components/schemas/Author'
             - type: 'null'
+        linked_session_count:
+          type: integer
+          minimum: 0
+          description: Distinct linked endpoints. Present on reads with task-session-links.
+        linked_sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/LinkedSessionSummary'
+          maxItems: 3
         session_count:
           type: integer
           minimum: 0
@@ -10538,6 +11049,10 @@ components:
             $ref: '#/components/schemas/ProjectBoardSessionSummary'
           description: Available waiting sessions first, other available active sessions next, then all remaining sessions. Within each group, descending launch time then ascending session ID.
       dependentRequired:
+        linked_session_count:
+          - linked_sessions
+        linked_sessions:
+          - linked_session_count
         session_count: [recent_sessions]
         recent_sessions: [session_count]
       required:
@@ -11632,7 +12147,21 @@ components:
     Session:
       type: object
       required: [id, title, created_at, updated_at, message_count, participants, session_participants]
+      dependentRequired:
+        task_link_count:
+          - linked_tasks
+        linked_tasks:
+          - task_link_count
       properties:
+        task_link_count:
+          type: integer
+          minimum: 0
+          description: Distinct linked endpoints. Present on reads with task-session-links.
+        linked_tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/LinkedTaskSummary'
+          maxItems: 3
         id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
@@ -12919,10 +13448,10 @@ components:
           description: Implementation name (e.g. python-mvp, rust-cluster).
         capabilities:
           type: array
-          description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
+          description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Task-session-links enables bidirectional task links and literal Take into chat and requires projects and project-kanban-board. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, session-project-move, project-kanban-board, project-board-edit-approval, project-board-runs, project-board-session-summaries, scenario-runs-ideas, scenario-runs-review, scenario-runs-debate, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, session-project-move, project-kanban-board, task-session-links, project-board-edit-approval, project-board-runs, project-board-session-summaries, scenario-runs-ideas, scenario-runs-review, scenario-runs-debate, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -12931,6 +13460,15 @@ components:
       additionalProperties: false
 
       allOf:
+        - if:
+            properties:
+              capabilities: {contains: {const: task-session-links}}
+          then:
+            properties:
+              capabilities:
+                allOf:
+                  - {contains: {const: projects}}
+                  - {contains: {const: project-kanban-board}}
         - if:
             properties:
               capabilities:

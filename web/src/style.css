@@ -1113,11 +1113,15 @@ button[title][aria-label]:is(
 .project-workspace-tabs a:hover {
   color: var(--ink);
 }
+.project-sessions-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
 .project-sessions-table {
   width: 100%;
+  min-width: 34rem;
   margin-block: var(--space-3);
   border-collapse: collapse;
-  overflow-wrap: anywhere;
 }
 .project-sessions-table th,
 .project-sessions-table td {
@@ -1125,6 +1129,10 @@ button[title][aria-label]:is(
   border-bottom: 1px solid var(--border);
   text-align: start;
   vertical-align: top;
+}
+.project-sessions-table td:first-child,
+.project-session-tasks {
+  overflow-wrap: anywhere;
 }
 .project-sessions-table th:last-child,
 .project-sessions-table td:last-child {
@@ -3862,4 +3870,122 @@ a.board-session-preview:hover {
 }
 .project-board-card-actions button[aria-disabled="true"] {
   opacity: 0.65;
+}
+
+/* Task and session links */
+.project-chip-link {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.project-chip-link:hover {
+  background: var(--panel);
+  color: var(--ink);
+}
+.linked-task-links {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+.linked-task-link {
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--muted);
+  text-decoration: none;
+}
+.linked-task-link:hover {
+  background: var(--panel-muted);
+  color: var(--ink);
+}
+.linked-task-link:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.linked-task-overflow {
+  cursor: pointer;
+}
+.linked-task-menu {
+  max-width: min(26rem, calc(100vw - 2rem));
+}
+.linked-task-menu a {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: inherit;
+  text-decoration: none;
+}
+.linked-task-single {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  text-decoration: none;
+}
+.linked-task-single-icon {
+  display: inline-flex;
+  flex: none;
+}
+.linked-task-unavailable {
+  color: var(--muted);
+}
+.project-session-tasks {
+  min-width: 8rem;
+}
+.board-card-sessions {
+  display: grid;
+  gap: var(--space-1);
+}
+.board-card-session-controls,
+.board-linked-session-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.board-linked-sessions {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.board-linked-session-line a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.board-linked-session-unavailable {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--muted);
+}
+.board-linked-origins {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.board-take-into-chat[aria-busy="true"] {
+  opacity: 0.65;
+}
+
+@media (max-width: 700px) {
+  .chat-page .page-heading {
+    flex-wrap: wrap;
+  }
+  .chat-page .page-heading > .page-actions > .page-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }

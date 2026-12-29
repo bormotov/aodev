@@ -8,10 +8,20 @@ import { Button, IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { BoardCard, BoardTaskType } from "./boardPresentation";
 import { ScenarioResultDisclosure } from "./ScenarioResult";
-import { boardAccessError, useBoardRuns } from "./useProjectBoard";
+import { linkedOriginLabels } from "./TaskLinks";
+import {
+  boardAccessError,
+  useBoardCardSessions,
+  useBoardRuns,
+} from "./useProjectBoard";
 
 type Run = components["schemas"]["ProjectBoardCardRunHistory"]["items"][number];
 type SessionLink = components["schemas"]["ProjectBoardSessionSummary"];
+type LinkedSessionSummary = components["schemas"]["LinkedSessionSummary"];
+type LinkedSession = components["schemas"]["LinkedSession"];
+type PreviewItem = SessionLink | LinkedSessionSummary;
+export type TaskSessionOrigin =
+  components["schemas"]["TaskSessionEvent"]["origin"];
 
 const sessionHref = (sessionId: string) =>
   routeHref({ name: "session", sessionId });
@@ -20,34 +30,77 @@ function launchTime(value: string): string {
   return new Date(value).toLocaleString();
 }
 
-function sessionActivity(item: SessionLink | Run): string | undefined {
+function sessionActivity(
+  item: Pick<SessionLink, "available" | "active_turn_id" | "waiting_for_user">,
+): string | undefined {
   if (!item.available) return undefined;
   if (item.waiting_for_user) return ui.waitingForUserLabel;
   if (item.active_turn_id) return ui.running;
   return undefined;
 }
 
+function previewTime(item: PreviewItem): string {
+  return "latest_at" in item ? item.latest_at : item.created_at;
+}
+
+function previewOrigins(item: PreviewItem): readonly TaskSessionOrigin[] {
+  return "origins" in item ? item.origins : [];
+}
+
+export function boardSessionPreview(
+  card: Pick<
+    BoardCard,
+    | "linked_session_count"
+    | "linked_sessions"
+    | "session_count"
+    | "recent_sessions"
+  >,
+  linkedAvailable: boolean,
+) {
+  const linked = linkedAvailable;
+  const all: readonly PreviewItem[] = linked
+    ? (card.linked_sessions ?? [])
+    : (card.recent_sessions ?? []);
+  const count = linked
+    ? (card.linked_session_count ?? all.length)
+    : (card.session_count ?? all.length);
+  const previews = all.slice(0, 3);
+  return {
+    linked,
+    previews,
+    count,
+    overflow: Math.max(0, count - previews.length),
+    show: previews.length > 0 || count > 0,
+  };
+}
+
 export function BoardSessionPreview({
-  card,
+  previews,
+  count,
+  linked = false,
   expanded,
   controls,
   toggle,
 }: {
-  card: BoardCard;
+  previews: readonly PreviewItem[];
+  count: number;
+  linked?: boolean;
   expanded: boolean;
   controls: string;
   toggle: () => void;
 }) {
-  const previews = card.recent_sessions?.slice(0, 3) ?? [];
-  const overflow = Math.max(0, (card.session_count ?? 0) - previews.length);
+  const overflow = Math.max(0, count - previews.length);
   if (!previews.length && !overflow) return null;
   return (
     <>
       {previews.map((link) => {
         const activity = sessionActivity(link);
+        const time = launchTime(previewTime(link));
+        const origins = linked ? linkedOriginLabels(previewOrigins(link)) : [];
         const hint = [
           link.available ? link.title || ui.untitled : ui.boardRunUnavailable,
-          launchTime(link.created_at),
+          time,
+          ...origins,
           activity,
         ]
           .filter(Boolean)
@@ -85,7 +138,11 @@ export function BoardSessionPreview({
       {overflow > 0 && (
         <Button
           size="sm"
-          aria-label={ui.boardSessionOverflow(overflow)}
+          aria-label={
+            linked
+              ? ui.showLinkedSessions(overflow)
+              : ui.boardSessionOverflow(overflow)
+          }
           aria-controls={controls}
           aria-expanded={expanded}
           onClick={toggle}
@@ -229,5 +286,120 @@ export function ExpandedBoardRuns({
           : undefined
       }
     />
+  );
+}
+
+export function LinkedSessionItem({
+  item,
+  href = sessionHref,
+}: {
+  item: LinkedSession | LinkedSessionSummary;
+  href?: (id: string) => string;
+}) {
+  const activity = sessionActivity(item);
+  const time = launchTime(item.latest_at);
+  const origins = linkedOriginLabels(item.origins);
+  const label = [
+    item.available ? item.title || ui.untitled : ui.boardRunUnavailable,
+    time,
+    ...origins,
+    activity,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <li>
+      <div className="board-linked-session-line">
+        {item.available ? (
+          <a href={href(item.session_id)} title={label} aria-label={label}>
+            <MaterialSymbol name="description" />
+            <span>{item.title || ui.untitled}</span>
+          </a>
+        ) : (
+          <span
+            className="board-linked-session-unavailable"
+            title={label}
+            role="img"
+            aria-label={label}
+          >
+            <MaterialSymbol name="description" />
+            <span>{ui.boardRunUnavailable}</span>
+          </span>
+        )}
+        {activity && (
+          <span className={item.waiting_for_user ? "waiting-label" : "running"}>
+            {activity}
+          </span>
+        )}
+        <time dateTime={item.latest_at}>{time}</time>
+      </div>
+      <div className="board-linked-origins">
+        {origins.map((origin) => (
+          <span key={origin}>{origin}</span>
+        ))}
+      </div>
+    </li>
+  );
+}
+
+export function ExpandedBoardLinkedSessions({
+  api,
+  baseUrl,
+  workspaceId,
+  projectId,
+  cardId,
+  href = sessionHref,
+}: {
+  api: ReturnType<typeof createApi>;
+  baseUrl: string;
+  workspaceId: string;
+  projectId: string;
+  cardId: string;
+  href?: (id: string) => string;
+}) {
+  const query = useBoardCardSessions(
+    api,
+    baseUrl,
+    workspaceId,
+    projectId,
+    cardId,
+    true,
+    true,
+  );
+  if (boardAccessError(query.error))
+    return <ProblemNotice message={ui.linkedSessionsLoadError} />;
+  if (query.isError)
+    return (
+      <ProblemNotice
+        message={ui.linkedSessionsLoadError}
+        onRetry={() => void query.refetch()}
+      />
+    );
+  if (!query.isFetchedAfterMount || !query.data)
+    return <output>{ui.loadingLinkedSessions}</output>;
+  const items = Array.from(
+    new Map(
+      query.data.pages.flatMap((page) =>
+        page.items.map((item) => [item.session_id, item] as const),
+      ),
+    ).values(),
+  );
+  if (!items.length) return <p>{ui.noLinkedSessions}</p>;
+  return (
+    <>
+      <ul className="board-linked-sessions">
+        {items.map((item) => (
+          <LinkedSessionItem key={item.session_id} item={item} href={href} />
+        ))}
+      </ul>
+      {query.hasNextPage && (
+        <Button
+          disabled={query.isFetchingNextPage}
+          onClick={() => void query.fetchNextPage()}
+        >
+          {query.isFetchingNextPage ? ui.loadingLinkedSessions : ui.loadMore}
+        </Button>
+      )}
+    </>
   );
 }

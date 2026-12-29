@@ -107,6 +107,11 @@ from aodev_core.protocols import (
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_core.scenario_runs import ScenarioStatus
 from aodev_core.skill_refs import SkillRef
+from aodev_core.task_session_links import (
+    TaskChatProjectMismatch,
+    TaskChatRequest,
+    TaskSessionLinkStore,
+)
 from aodev_core.tool_approvals import (
     ToolApprovalRequest,
     ToolApprovalRequestStatus,
@@ -590,6 +595,26 @@ class TurnRunner:
             group_mentions=group_mentions,
         )
 
+    async def start_task_chat(self, request: TaskChatRequest) -> Turn:
+        if self._store is not self._turn_store or not isinstance(self._store, TaskSessionLinkStore):
+            raise StorageError("Atomic task chat admission is unavailable.")
+        if (receipt := await self._store.get_task_chat_receipt(request)) is not None:
+            return receipt.turn
+        session = await self._store.get(request.session_id)
+        if session.project_id != request.card.project_id:
+            raise TaskChatProjectMismatch("session is outside the card's project")
+        message = UserMessage(
+            id=self._ids.new_id(),
+            content=(),
+            author=request.actor,
+        )
+        return await self._start_session_turn(
+            session,
+            message,
+            recipient_ids=request.recipient_ids,
+            task_chat=request,
+        )
+
     async def deliver_system_input(
         self, session_id: str, delivery_id: str, text: str, author: Author
     ) -> bool:
@@ -709,6 +734,7 @@ class TurnRunner:
         participant_id: str | None = None,
         recipient_ids: Sequence[str] | None = None,
         group_mentions: bool = False,
+        task_chat: TaskChatRequest | None = None,
     ) -> Turn:
         if self._closed:
             raise RuntimeError("server is shutting down")
@@ -751,6 +777,10 @@ class TurnRunner:
             raise KeyError(f"unknown backend {agent.backend_id!r}")
 
         async with self._lock:
+            if task_chat is not None:
+                assert isinstance(self._store, TaskSessionLinkStore)
+                if (receipt := await self._store.get_task_chat_receipt(task_chat)) is not None:
+                    return receipt.turn
             active_turn_id = self._active_by_session.get(session_id)
             if active_turn_id is not None:
                 active = self._turns.get(active_turn_id)
@@ -814,6 +844,7 @@ class TurnRunner:
                 participant_id=actor_id,
                 max_steps_override=max_steps,
             )
+            queued = ()
             if is_group:
                 if stored_user.command is not None:
                     raise ValueError("recipient targeting is unavailable for commands")
@@ -829,6 +860,20 @@ class TurnRunner:
                     )
                     for member_id in selected[1:]
                 )
+            if task_chat is not None:
+                assert isinstance(self._store, TaskSessionLinkStore)
+                admission = await self._store.admit_task_chat(
+                    task_chat,
+                    turn,
+                    stored_user,
+                    expected_count=expected_count,
+                    selected_recipients=selected if is_group else (),
+                    queued_turns=queued,
+                )
+                if admission.message is None:
+                    return admission.receipt.turn
+                stored_user = admission.message
+            elif is_group:
                 await self._store.admit_group_turn(
                     turn,
                     stored_user,
@@ -1753,6 +1798,7 @@ class TurnRunner:
                     session,
                     backend.capabilities.tool_mode,
                     agent.id,
+                    turn_id=state.turn.id,
                     task_types=self._board_types,
                     review_available=state.board_edit_user is not None,
                 ),

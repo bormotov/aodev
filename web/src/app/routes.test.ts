@@ -49,6 +49,16 @@ it.each([
     { name: "session", sessionId: "abc", cardId: "card-3" },
   ],
   [
+    "#/sessions/abc/panel/board/projects/project%2D1/cards/card%2D3",
+    {
+      name: "session",
+      sessionId: "abc",
+      panelTab: "board",
+      cardId: "card-3",
+      cardProjectId: "project-1",
+    },
+  ],
+  [
     "#/sessions/abc/panel/openspec/changes/add%20greeting",
     {
       name: "session",
@@ -89,6 +99,10 @@ it.each([
   "#/sessions/a/panel/not%20an%20id",
   "#/sessions/a/cards/",
   "#/sessions/a/panel/board/cards/invalid%2Fcard",
+  "#/sessions/a/panel/board/projects/",
+  "#/sessions/a/panel/board/projects/p/cards/",
+  "#/sessions/a/panel/board/projects/invalid%2Fp/cards/c",
+  "#/sessions/a/panel/board/projects/p/cards/invalid%2Fc",
   "#/sessions/a/panel/openspec/changes/",
   "#/sessions/a/panel/openspec/changes/invalid%2Fchange",
   "#/projects/workspace/project/board",
@@ -166,6 +180,16 @@ it.each([
     {
       name: "session",
       sessionId: "a b",
+      panelTab: "board",
+      cardId: "c d",
+      cardProjectId: "p-1",
+    } as const,
+    "#/sessions/a%20b/panel/board/projects/p-1/cards/c%20d",
+  ],
+  [
+    {
+      name: "session",
+      sessionId: "a b",
       panelTab: "openspec",
       changeName: "add greeting",
     } as const,
@@ -214,6 +238,13 @@ it("round-trips a session panel and selected card", () => {
       sessionId: "s-1",
       panelTab: "board",
       cardId: "c-1",
+    },
+    {
+      name: "session",
+      sessionId: "s-1",
+      panelTab: "board",
+      cardId: "c-1",
+      cardProjectId: "p-1",
     },
     {
       name: "session",

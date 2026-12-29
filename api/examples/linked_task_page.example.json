@@ -1,0 +1,33 @@
+{
+  "items": [
+    {
+      "card_id": "task-1",
+      "project_id": "project-a",
+      "available": true,
+      "latest_at": "2026-12-27T12:00:00Z",
+      "origins": [
+        "take",
+        "creation"
+      ],
+      "title": "Check the rollout",
+      "task_type": "task",
+      "column_id": "in-progress",
+      "column_label": "In progress",
+      "events": [
+        {
+          "event_id": "event-take",
+          "origin": "take",
+          "created_at": "2026-12-27T12:00:00Z",
+          "message_id": "message-2"
+        },
+        {
+          "event_id": "event-create",
+          "origin": "creation",
+          "created_at": "2026-12-27T11:00:00Z",
+          "message_id": "message-1"
+        }
+      ]
+    }
+  ],
+  "next_cursor": null
+}

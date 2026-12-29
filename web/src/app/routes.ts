@@ -27,6 +27,7 @@ export type Route =
       sessionId: string;
       panelTab?: string;
       cardId?: string;
+      cardProjectId?: string;
       changeName?: string;
     }
   | { name: "agents" }
@@ -81,7 +82,7 @@ function decodeName(raw: string): string | null {
 
 function sessionRoute(path: string): Route | null {
   const match =
-    /^\/sessions\/([^/]+)(?:\/panel\/([^/]+))?(?:(?:\/cards\/([^/]+))|(?:\/changes\/([^/]+)))?$/.exec(
+    /^\/sessions\/([^/]+)(?:\/panel\/([^/]+))?(?:(?:\/projects\/([^/]+)\/cards\/([^/]+))|(?:\/cards\/([^/]+))|(?:\/changes\/([^/]+)))?$/.exec(
       path,
     );
   if (!match) return null;
@@ -94,12 +95,18 @@ function sessionRoute(path: string): Route | null {
     route.panelTab = panelTab;
   }
   if (match[3] !== undefined) {
-    const cardId = decodeId(match[3]);
+    const cardProjectId = decodeId(match[3]);
+    if (cardProjectId === null) return null;
+    route.cardProjectId = cardProjectId;
+  }
+  const rawCard = match[4] ?? match[5];
+  if (rawCard !== undefined) {
+    const cardId = decodeId(rawCard);
     if (cardId === null) return null;
     route.cardId = cardId;
   }
-  if (match[4] !== undefined) {
-    const changeName = decodeName(match[4]);
+  if (match[6] !== undefined) {
+    const changeName = decodeName(match[6]);
     if (changeName === null) return null;
     route.changeName = changeName;
   }
@@ -293,7 +300,11 @@ export function routeHref(route: Route): string {
       let href = `#/sessions/${encodeURIComponent(route.sessionId)}`;
       if (route.panelTab)
         href += `/panel/${encodeURIComponent(route.panelTab)}`;
-      if (route.cardId) href += `/cards/${encodeURIComponent(route.cardId)}`;
+      if (route.cardId) {
+        href += route.cardProjectId
+          ? `/projects/${encodeURIComponent(route.cardProjectId)}/cards/${encodeURIComponent(route.cardId)}`
+          : `/cards/${encodeURIComponent(route.cardId)}`;
+      }
       if (route.changeName)
         href += `/changes/${encodeURIComponent(route.changeName)}`;
       return href;

@@ -395,3 +395,26 @@ the verified `<session-db>.bak-48` with matching version 48 code. If the
 upgrade skipped versions, restore the backup and code for the starting version.
 The restored database excludes later card edits, approvals, launches and
 other session database writes.
+
+## Session database version 50
+
+Version 50 reserves project, session and card identities, including deleted
+sessions still referenced by board runs. It assigns new canonical IDs to every
+card in a duplicate-ID set and keeps each original project-qualified address as
+an alias. The unqualified ambiguous ID stays reserved. Other card IDs are
+preserved. The upgrade rewrites owning references in run, result and review
+tables together and retains historical snapshots and receipt inputs.
+
+Each existing run contributes one origin event using its recorded time. Its
+input message is linked if it still exists. Moved chats retain their original
+card owners, and deleted chats retain an unavailable historical entry. Earlier
+agent actions have no reliable provenance. Existing titles are preserved.
+An empty title with no known association remains eligible for first-link naming
+because old records cannot distinguish an untouched title from a manual clear.
+
+The ordered upgrade verifies a WAL-consistent backup of the starting schema
+and checks foreign keys before committing. To roll back a version 49 upgrade,
+stop the service and restore the verified `<session-db>.bak-49` with matching
+code. For an upgrade from an earlier schema, restore its original-version
+backup and matching code. Restoring discards subsequent session database
+writes and leaves the separate memory database and external effects in place.

@@ -55,6 +55,26 @@ class TaskType(Enum):
     debate = "debate"
 
 
+class Origin(Enum):
+    run = "run"
+    creation = "creation"
+    take = "take"
+    take_into_chat = "take_into_chat"
+
+
+class LinkedSessionSummary(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    available: bool
+    latest_at: AwareDatetime
+    origins: list[Origin] = Field(..., min_length=1)
+    title: str | None = None
+    active_turn_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    waiting_for_user: bool | None = None
+
+
 class ProjectBoardSessionSummary(BaseModel):
     session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     created_at: AwareDatetime
@@ -71,6 +91,12 @@ class ProjectBoardCard(BaseModel):
     task_type: TaskType | None = None
     description: str | None
     taker: Author | None
+    linked_session_count: int | None = Field(
+        None,
+        description=("Distinct linked sessions. Present on reads with task-session-links."),
+        ge=0,
+    )
+    linked_sessions: list[LinkedSessionSummary] | None = Field(None, max_length=3)
     session_count: int | None = Field(None, ge=0)
     recent_sessions: list[ProjectBoardSessionSummary] | None = Field(None, max_length=3)
 

@@ -53,11 +53,20 @@ import {
 import { SessionChangePlans } from "../changePlans/SessionChangePlans";
 import type { ConnectionInfo } from "../connection/Connection";
 import { SessionPanel } from "../panel/SessionPanel";
-import { availablePanelTabs, panelTabAvailable } from "../panel/tabs";
+import {
+  availablePanelTabs,
+  type PanelTab,
+  panelTabAvailable,
+} from "../panel/tabs";
 import { useSessionPanelEvents } from "../panel/useSessionPanelEvents";
 import { DebateProgress } from "../projects/DebateProgress";
 import { ReviewProgress } from "../projects/ReviewProgress";
 import { ScenarioResult } from "../projects/ScenarioResult";
+import { LinkedTaskLinks } from "../projects/TaskLinks";
+import {
+  type TaskChatTurn,
+  useBoardCardOwner,
+} from "../projects/useProjectBoard";
 import { projectWorkspaceId, useProject } from "../projects/useProjects";
 import {
   formatLastActivity,
@@ -1158,6 +1167,7 @@ export function Chat({
   sessionId,
   panelTab,
   cardId,
+  cardProjectId,
   changeName,
   onUnauthorized,
   onMissing,
@@ -1166,6 +1176,7 @@ export function Chat({
   sessionId: string;
   panelTab?: string;
   cardId?: string;
+  cardProjectId?: string;
   changeName?: string;
   onUnauthorized: () => void;
   onMissing?: (id: string) => void;
@@ -1375,6 +1386,21 @@ export function Chat({
     previousMessageCount.current = count;
   }, [cache, delegationSupported, session.data?.message_count, sessionId]);
   const project = useProject(api, connection, session.data?.project_id ?? null);
+  const workspaceId = projectWorkspaceId(connection);
+  const taskSessionLinks =
+    connection.capabilities.includes("task-session-links");
+  const barePanelCard = Boolean(
+    panelTab === "board" && cardId && !cardProjectId,
+  );
+  const resolveLegacyOwner =
+    barePanelCard && taskSessionLinks && Boolean(workspaceId);
+  const legacyOwner = useBoardCardOwner(
+    api,
+    connection.baseUrl,
+    workspaceId,
+    cardId,
+    resolveLegacyOwner,
+  );
   const messages = useQuery({
     queryKey: ["messages", sessionId],
     queryFn: async () => {
@@ -1950,6 +1976,30 @@ export function Chat({
       setStoppingAssignment(false);
     }
   }
+  const acceptTaskChatTurn = useCallback(
+    (turn: TaskChatTurn, text: string) => {
+      cache.setQueryData<components["schemas"]["Session"]>(
+        ["session", sessionId],
+        (current) =>
+          current ? { ...current, active_turn_id: turn.id } : current,
+      );
+      setDraft(emptyTurn);
+      setPending({
+        id: turn.user_message_id,
+        role: "user",
+        content: [{ type: "text", text }],
+        author: VIEWER,
+      });
+      setTurnId(turn.id);
+      setAnnouncement("");
+      setError("");
+      setProblem(undefined);
+      void cache.invalidateQueries({ queryKey: ["messages", sessionId] });
+      void cache.invalidateQueries({ queryKey: ["session", sessionId] });
+      void cache.invalidateQueries({ queryKey: ["sessions"] });
+    },
+    [cache, sessionId],
+  );
   const systemCommands = sessionCommands.invocations
     .filter((entry) => entry.kind === "system")
     .sort((a, b) => compareAdmissionTime(a.created_at, b.created_at));
@@ -1971,6 +2021,11 @@ export function Chat({
             sessionId,
             panelTab: "board",
             cardId: id,
+            cardProjectId:
+              cardProjectId ??
+              project.data?.id ??
+              sessionData.project_id ??
+              undefined,
           }),
         boardHref: routeHref({
           name: "session",
@@ -1993,6 +2048,7 @@ export function Chat({
         submitText: (text: string) => {
           void send(text);
         },
+        onTakeIntoChat: acceptTaskChatTurn,
         onUnauthorized,
       }
     : null;
@@ -2015,6 +2071,74 @@ export function Chat({
       ? storedTab
       : undefined;
   const panelOpen = Boolean(activePanelTab && panelTabs.length > 0);
+  const legacyOwnerUnavailable = Boolean(
+    resolveLegacyOwner && (!workspaceId || legacyOwner.isError),
+  );
+  const legacyPanelPending = Boolean(
+    resolveLegacyOwner &&
+      workspaceId &&
+      legacyOwner.isPending &&
+      !legacyOwnerUnavailable,
+  );
+  useEffect(() => {
+    if (!sessionData || !panelTab || panelTab !== "board" || !cardId) return;
+    if (cardProjectId) {
+      if (
+        sessionData.project_id === null ||
+        cardProjectId !== sessionData.project_id
+      ) {
+        replaceRoute({
+          name: "project-workspace",
+          projectId: cardProjectId,
+          tab: "board",
+          cardId,
+        });
+      }
+      return;
+    }
+    if (!legacyOwner.data || !barePanelCard) return;
+    const owner = legacyOwner.data;
+    if (
+      sessionData.project_id === null ||
+      owner.project_id !== sessionData.project_id
+    ) {
+      replaceRoute({
+        name: "project-workspace",
+        projectId: owner.project_id,
+        tab: "board",
+        cardId: owner.card_id,
+      });
+    } else if (owner.card_id !== cardId || !cardProjectId) {
+      replaceRoute({
+        name: "session",
+        sessionId,
+        panelTab: "board",
+        cardProjectId: owner.project_id,
+        cardId: owner.card_id,
+      });
+    }
+  }, [
+    barePanelCard,
+    cardId,
+    cardProjectId,
+    legacyOwner.data,
+    panelTab,
+    sessionId,
+    sessionData,
+  ]);
+  const displayedPanelTabs: PanelTab[] =
+    legacyOwnerUnavailable && activePanelTab === "board"
+      ? panelTabs.map((tab) =>
+          tab.id === "board"
+            ? {
+                ...tab,
+                content: (
+                  <ProblemNotice message={ui.projectBoardCardUnavailable} />
+                ),
+              }
+            : tab,
+        )
+      : panelTabs;
 
   const patchPanel = useCallback(
     (panel: components["schemas"]["Session"]["panel"]): void => {
@@ -2373,6 +2497,16 @@ export function Chat({
       </Page>
     );
   }
+  const taskLinks = sessionData ? (
+    <LinkedTaskLinks
+      api={api}
+      connection={connection}
+      sessionId={sessionId}
+      session={sessionData}
+      workspaceId={projectWorkspaceId(connection)}
+      panelBoardAvailable={panelTabs.some((tab) => tab.id === "board")}
+    />
+  ) : null;
   const headerActions = (
     <div className="page-actions">
       {sessionData?.lineage && (
@@ -2427,12 +2561,20 @@ export function Chat({
               {agentLabel}
             </span>
           )}
-      {sessionData?.project_id &&
-        (project.data ? (
+      {sessionData?.project_id ? (
+        project.data ? (
           <>
-            <span className="chip" title={ui.project}>
+            <a
+              className="chip project-chip-link"
+              href={routeHref({
+                name: "project-workspace",
+                projectId: sessionData.project_id,
+              })}
+              title={ui.project}
+            >
               {project.data.name}
-            </span>
+            </a>
+            {taskLinks}
             {panelTabs.length > 0 && (
               <button
                 ref={panelToggleRef}
@@ -2450,8 +2592,16 @@ export function Chat({
             )}
           </>
         ) : project.isError ? (
-          <output className="chip">{ui.projectUnavailable}</output>
-        ) : null)}
+          <>
+            <output className="chip">{ui.projectUnavailable}</output>
+            {taskLinks}
+          </>
+        ) : (
+          taskLinks
+        )
+      ) : (
+        taskLinks
+      )}
       {sessionData && (
         <>
           <span>{formatMessageCount(sessionData.message_count)}</span>
@@ -2665,12 +2815,18 @@ export function Chat({
       actions={headerActions}
       panel={
         panelOpen && activePanelTab ? (
-          <SessionPanel
-            tabs={panelTabs}
-            activeTab={activePanelTab}
-            onSelectTab={selectPanelTab}
-            onClose={closePanel}
-          />
+          legacyPanelPending ? (
+            <aside className="session-panel" aria-label={ui.sessionPanel}>
+              <output>{ui.loadingProjectBoardCard}</output>
+            </aside>
+          ) : (
+            <SessionPanel
+              tabs={displayedPanelTabs}
+              activeTab={activePanelTab}
+              onSelectTab={selectPanelTab}
+              onClose={closePanel}
+            />
+          )
         ) : undefined
       }
       focusKey={sessionId}

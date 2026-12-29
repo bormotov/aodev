@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { ApiError, createApi } from "../../api/client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { routeHref } from "../../app/routes";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
@@ -15,9 +15,13 @@ import {
 import { CreateCardForm, RenameColumnForm } from "../projects/BoardForms";
 import { useBoardRunDialog } from "../projects/BoardRunDialog";
 import { BoardScenarioResult } from "../projects/BoardSessionLinks";
+import type { BoardCard } from "../projects/boardPresentation";
 import {
   boardAccessError,
   boardKey,
+  sessionTasksKey,
+  type TaskChatTurn,
+  takeProjectBoardCardIntoChat,
   useBoardCard,
   useBoardMutation,
   useBoardRuns,
@@ -39,6 +43,7 @@ export function BoardTab({
   boardHref,
   session,
   sessionHref,
+  onTakeIntoChat,
 }: {
   connection: ConnectionInfo;
   onUnauthorized: () => void;
@@ -50,6 +55,7 @@ export function BoardTab({
   boardHref: string;
   session?: components["schemas"]["Session"];
   sessionHref: (id: string) => string;
+  onTakeIntoChat?: (turn: TaskChatTurn, text: string) => void;
 }) {
   const api = useMemo(
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
@@ -70,6 +76,14 @@ export function BoardTab({
   const [editor, setEditor] = useState<
     { kind: "create" } | { kind: "rename"; columnId: string } | null
   >(null);
+  const takeAttempts = useRef(
+    new Map<string, { fingerprint: string; requestId: string }>(),
+  );
+  const [takingCards, setTakingCards] = useState<Set<string>>(() => new Set());
+  const [takeError, setTakeError] = useState<{
+    problem?: Problem;
+    failed: boolean;
+  }>();
   const enabled = !accessLost && projectWorkspaceId(connection) === workspaceId;
   const query = useProjectBoard(
     api,
@@ -91,6 +105,78 @@ export function BoardTab({
     workspaceId,
     projectId,
   );
+  const taskSessionLinks =
+    connection.capabilities.includes("task-session-links");
+  const canTakeIntoChat = Boolean(
+    taskSessionLinks &&
+      session &&
+      session.project_id === projectId &&
+      !session.assignment &&
+      !session.active_turn_id &&
+      !session.waiting_for_user &&
+      session.scenario?.status !== "running",
+  );
+  const takeIntoChat = (card: BoardCard) => {
+    if (!canTakeIntoChat || !session || takingCards.has(card.id)) return;
+    const fingerprint = [
+      session.id,
+      card.id,
+      card.title,
+      card.description ?? "",
+    ].join("\u0000");
+    let attempt = takeAttempts.current.get(card.id);
+    if (!attempt || attempt.fingerprint !== fingerprint) {
+      attempt = {
+        fingerprint,
+        requestId: Array.from(
+          crypto.getRandomValues(new Uint8Array(16)),
+          (byte) => byte.toString(16).padStart(2, "0"),
+        ).join(""),
+      };
+      takeAttempts.current.set(card.id, attempt);
+    }
+    const { requestId } = attempt;
+    const literal = card.description?.trim()
+      ? `${card.title}\n\n${card.description}`
+      : card.title;
+    setTakingCards((current) => new Set(current).add(card.id));
+    setTakeError(undefined);
+    void takeProjectBoardCardIntoChat(api, workspaceId, projectId, card.id, {
+      session_id: session.id,
+      request_id: requestId,
+    })
+      .then((turn) => {
+        takeAttempts.current.delete(card.id);
+        onTakeIntoChat?.(turn, literal);
+        void Promise.all([
+          cache.invalidateQueries({
+            queryKey: boardKey(connection.baseUrl, workspaceId, projectId),
+          }),
+          cache.invalidateQueries({
+            queryKey: sessionTasksKey(
+              connection.baseUrl,
+              workspaceId,
+              session.id,
+            ),
+          }),
+          cache.invalidateQueries({ queryKey: ["session", session.id] }),
+          cache.invalidateQueries({ queryKey: ["sessions"] }),
+        ]);
+      })
+      .catch((error: unknown) => {
+        setTakeError({
+          problem: error instanceof ApiError ? error.problem : undefined,
+          failed: true,
+        });
+      })
+      .finally(() => {
+        setTakingCards((current) => {
+          const next = new Set(current);
+          next.delete(card.id);
+          return next;
+        });
+      });
+  };
   const runEnabled = connection.capabilities.includes("project-board-runs");
   const ideasEnabled =
     runEnabled && connection.capabilities.includes("scenario-runs-ideas");
@@ -197,6 +283,12 @@ export function BoardTab({
           message={ui.projectBoardSaveError}
         />
       )}
+      {takeError?.failed && (
+        <ProblemNotice
+          problem={takeError.problem}
+          message={ui.takeIntoChatError}
+        />
+      )}
       {dialog}
       {cardId ? (
         <div className="board-detail">
@@ -217,9 +309,18 @@ export function BoardTab({
                 connection={connection}
                 card={card}
                 board={board}
+                workspaceId={workspaceId}
                 pending={mutation.isPending}
                 move={move}
                 href={cardHref(card.id)}
+                takeIntoChat={
+                  canTakeIntoChat
+                    ? {
+                        pending: takingCards.has(card.id),
+                        onTake: () => takeIntoChat(card),
+                      }
+                    : undefined
+                }
                 runEnabled={runEnabled}
                 ideasEnabled={ideasEnabled}
                 reviewEnabled={reviewEnabled}
@@ -343,8 +444,17 @@ export function BoardTab({
                             href={cardHref(item.id)}
                             card={item}
                             board={board}
+                            workspaceId={workspaceId}
                             pending={mutation.isPending || !!editor}
                             move={move}
+                            takeIntoChat={
+                              canTakeIntoChat
+                                ? {
+                                    pending: takingCards.has(item.id),
+                                    onTake: () => takeIntoChat(item),
+                                  }
+                                : undefined
+                            }
                           />
                         </li>
                       ))}

@@ -1243,7 +1243,7 @@ export interface paths {
         };
         /**
          * Get the project board
-         * @description Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions.
+         * @description Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions.
          */
         get: operations["getProjectBoard"];
         put?: never;
@@ -1320,7 +1320,7 @@ export interface paths {
         };
         /**
          * Get a board card
-         * @description Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions.
+         * @description Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions.
          */
         get: operations["getProjectBoardCard"];
         put?: never;
@@ -1333,6 +1333,66 @@ export interface paths {
          * @description Requires project-board-runs. Updates the card task type in any column without changing its identity, workflow, taker or run history.
          */
         patch: operations["updateProjectBoardCard"];
+        trace?: never;
+    };
+    "/sessions/{session_id}/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List tasks linked to a session
+         * @description Requires task-session-links. Returns one item per card, including historical links after a move or detachment. Sort by latest association descending, then card ID ascending. Events are complete within each item. Unavailable boards omit live metadata and message IDs are null.
+         */
+        get: operations["listSessionTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List sessions linked to a board card
+         * @description Requires task-session-links. Returns one item per session, with all origin events. Available waiting sessions come first, then available running sessions, then all remaining sessions. Sort within each tier by latest association descending, then session ID ascending. Unavailable sessions omit live metadata and message IDs are null.
+         */
+        get: operations["listProjectBoardCardSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/board-cards/{card_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve the owner and canonical address of a board card
+         * @description Requires task-session-links. Resolves within the authorized workspace independently of any chat. Missing, disabled, inaccessible and ambiguous IDs return the same 404.
+         */
+        get: operations["resolveProjectBoardCard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/runs": {
@@ -1349,7 +1409,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List linked sessions for a board card
+         * List launch history for a board card
          * @description Requires project-board-runs and project access. Returns newest-first durable run history; unavailable sessions remain represented. When project-board-session-summaries is advertised, available entries include current session metadata.
          */
         get: operations["listProjectBoardCardRuns"];
@@ -1465,6 +1525,37 @@ export interface paths {
         get: operations["getProjectBoardResult"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take-into-chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit board card text to an existing conversation
+         * @description Requires task-session-links and an authenticated human with access to the
+         *     board and session. The session must currently belong to the card's project
+         *     for a new admission. Submit the current card title as literal text, followed
+         *     by two line breaks and the original description when nonblank. This action
+         *     bypasses command dispatch and mention routing. Ordinary group recipient
+         *     selection applies, including persisted defaults when omitted. A Backlog card
+         *     moves to In progress with the caller as taker. Other cards retain their state
+         *     and taker. No launch is created.
+         *     The same caller, session, request_id, canonical target and recipient input
+         *     return the original Turn and Location after access is checked. Reusing the
+         *     receipt key with a different target or recipient input conflicts. Use a
+         *     fresh request_id to deliberately submit again.
+         */
+        post: operations["takeProjectBoardCardIntoChat"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1754,7 +1845,8 @@ export interface paths {
          * List sessions
          * @description Returns sessions newest-updated first, cursor-paginated. Optionally
          *     filter by agent ID and, with projects, by project_id in the active workspace.
-         *     Both filters intersect before pagination.
+         *     Both filters intersect before pagination. With task-session-links, each session
+         *     includes task_link_count and the latest three linked_tasks.
          */
         get: operations["listSessions"];
         put?: never;
@@ -1797,7 +1889,7 @@ export interface paths {
         };
         /**
          * Get a session
-         * @description Returns the session summary including active_turn_id (or null), group recipient defaults and queued turns when multi-agent-chats is advertised, and assignment state for delegated sessions.
+         * @description Returns the session summary including active_turn_id (or null), group recipient defaults and queued turns when multi-agent-chats is advertised, and assignment state for delegated sessions. With task-session-links, includes task_link_count and the latest three linked_tasks.
          */
         get: operations["getSession"];
         put?: never;
@@ -4062,7 +4154,7 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_run_conflict" | "project_board_result_not_found" | "project_board_review_comment_not_found" | "project_board_review_comment_conflict" | "project_board_debate_human_required" | "project_board_debate_invalid" | "project_board_debate_conflict" | "project_board_debate_not_found" | "project_board_task_type_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "answers_pending" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "mcp_operator_required" | "mcp_integration_not_found" | "mcp_integration_in_use" | "mcp_revision_conflict" | "mcp_invalid_oauth_state" | "integration_credential_unavailable" | "integration_not_found" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "tool_approval_request_not_found" | "tool_approval_not_found" | "tool_approval_not_pending" | "tool_approval_ineligible" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_run_conflict" | "task_chat_project_mismatch" | "task_chat_request_conflict" | "project_board_result_not_found" | "project_board_review_comment_not_found" | "project_board_review_comment_conflict" | "project_board_debate_human_required" | "project_board_debate_invalid" | "project_board_debate_conflict" | "project_board_debate_not_found" | "project_board_task_type_conflict" | "project_board_move_conflict" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "answers_pending" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "mcp_operator_required" | "mcp_integration_not_found" | "mcp_integration_in_use" | "mcp_revision_conflict" | "mcp_invalid_oauth_state" | "integration_credential_unavailable" | "integration_not_found" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "tool_approval_request_not_found" | "tool_approval_not_found" | "tool_approval_not_pending" | "tool_approval_ineligible" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
             /** @description Accessible active assignment sessions blocking deletion. */
             blocking_session_ids?: string[];
             /** @description Active turn blocking session admission, when known. */
@@ -4184,6 +4276,79 @@ export interface components {
             /** @description Present for available sessions when user-input is advertised. */
             waiting_for_user?: boolean;
         };
+        TaskSessionEvent: {
+            event_id: string;
+            /** @enum {string} */
+            origin: "run" | "creation" | "take" | "take_into_chat";
+            /** Format: date-time */
+            created_at: string;
+            message_id: string | null;
+        };
+        LinkedTaskSummary: {
+            card_id: string;
+            project_id: string;
+            available: boolean;
+            /** Format: date-time */
+            latest_at: string;
+            origins: ("run" | "creation" | "take" | "take_into_chat")[];
+            title?: string;
+            task_type?: components["schemas"]["ProjectBoardTaskType"];
+            column_id?: string;
+            column_label?: string;
+        };
+        LinkedSessionSummary: {
+            session_id: string;
+            available: boolean;
+            /** Format: date-time */
+            latest_at: string;
+            origins: ("run" | "creation" | "take" | "take_into_chat")[];
+            title?: string;
+            active_turn_id?: string | null;
+            waiting_for_user?: boolean;
+        };
+        LinkedTask: {
+            card_id: string;
+            project_id: string;
+            available: boolean;
+            /** Format: date-time */
+            latest_at: string;
+            origins: ("run" | "creation" | "take" | "take_into_chat")[];
+            title?: string;
+            task_type?: components["schemas"]["ProjectBoardTaskType"];
+            column_id?: string;
+            column_label?: string;
+            /** @description Newest first, with equal timestamps ordered by ascending event ID. Message IDs are null for unavailable endpoints. */
+            events: components["schemas"]["TaskSessionEvent"][];
+        };
+        LinkedSession: {
+            session_id: string;
+            available: boolean;
+            /** Format: date-time */
+            latest_at: string;
+            origins: ("run" | "creation" | "take" | "take_into_chat")[];
+            title?: string;
+            active_turn_id?: string | null;
+            waiting_for_user?: boolean;
+            /** @description Newest first, with equal timestamps ordered by ascending event ID. Message IDs are null for unavailable endpoints. */
+            events: components["schemas"]["TaskSessionEvent"][];
+        };
+        LinkedTaskPage: {
+            items: components["schemas"]["LinkedTask"][];
+            next_cursor: string | null;
+        };
+        LinkedSessionPage: {
+            items: components["schemas"]["LinkedSession"][];
+            next_cursor: string | null;
+        };
+        BoardCardOwner: {
+            card_id: string;
+            project_id: string;
+        };
+        TakeIntoChatInput: {
+            session_id: string;
+            request_id: string;
+            recipient_ids?: string[];
+        };
         ProjectBoardCard: {
             id: string;
             column_id: string;
@@ -4195,6 +4360,9 @@ export interface components {
             task_type?: "task" | "bug" | "feature" | "improvement" | "ideas" | "review" | "debate";
             description: string | null;
             taker: components["schemas"]["Author"] | null;
+            /** @description Distinct linked endpoints. Present on reads with task-session-links. */
+            linked_session_count?: number;
+            linked_sessions?: components["schemas"]["LinkedSessionSummary"][];
             /** @description Distinct launch sessions, including unavailable sessions. */
             session_count?: number;
             /** @description Available waiting sessions first, other available active sessions next, then all remaining sessions. Within each group, descending launch time then ascending session ID. */
@@ -4639,6 +4807,9 @@ export interface components {
             session_role_ids?: string[];
         };
         Session: {
+            /** @description Distinct linked endpoints. Present on reads with task-session-links. */
+            task_link_count?: number;
+            linked_tasks?: components["schemas"]["LinkedTaskSummary"][];
             /** @description Opaque session identifier. */
             id: string;
             /** @description Persisted agent identifier. Present when the agents capability is advertised. */
@@ -5239,11 +5410,11 @@ export interface components {
             server_version?: string;
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
-            /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "project-board-edit-approval" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
+            /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Task-session-links enables bidirectional task links and literal Take into chat and requires projects and project-kanban-board. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "task-session-links" | "project-board-edit-approval" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
-        } & (unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown);
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
             /** @description The running storage implementation. */
@@ -9593,6 +9764,161 @@ export interface operations {
             };
         };
     };
+    listSessionTasks: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor returned by a previous session page. */
+                cursor?: components["parameters"]["sessionCursor"];
+            };
+            header?: never;
+            path: {
+                /** @description Opaque session identifier. */
+                session_id: components["parameters"]["sessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of distinct links */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkedTaskPage"];
+                };
+            };
+            /** @description Invalid pagination input. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Source resource missing or unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listProjectBoardCardSessions: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return (1-200, default 50). */
+                limit?: components["parameters"]["limit"];
+                /** @description Opaque cursor returned by a previous session page. */
+                cursor?: components["parameters"]["sessionCursor"];
+            };
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                card_id: components["parameters"]["projectBoardCardIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of distinct links */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkedSessionPage"];
+                };
+            };
+            /** @description Invalid pagination input. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Source resource missing or unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resolveProjectBoardCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                card_id: components["parameters"]["projectBoardCardIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Canonical card address */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardCardOwner"];
+                };
+            };
+            /** @description Unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Source resource missing or unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listProjectBoardCardRuns: {
         parameters: {
             query?: never;
@@ -9903,6 +10229,74 @@ export interface operations {
             401: components["responses"]["UnauthorizedProjectRequest"];
             /** @description Result missing, incomplete, inaccessible or owned by another project (project_board_result_not_found) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    takeProjectBoardCardIntoChat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+                card_id: components["parameters"]["projectBoardCardIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "session_id": "session-1",
+                 *       "request_id": "request-1"
+                 *     }
+                 */
+                "application/json": components["schemas"]["TakeIntoChatInput"];
+            };
+        };
+        responses: {
+            /** @description Original turn admission with a non-null user_message_id */
+            202: {
+                headers: {
+                    /** @description URL of the admitted turn */
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Turn"] & {
+                        user_message_id: string;
+                    };
+                };
+            };
+            /** @description Invalid request or recipient selection (validation_error). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Workspace, board, card or session missing or inaccessible. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Session belongs to another project or no project (task_chat_project_mismatch), conflicting replay (task_chat_request_conflict), session_busy, answers_pending or delegated_session_read_only. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1,0 +1,21 @@
+{
+  "items": [
+    {
+      "session_id": "session-removed",
+      "available": false,
+      "latest_at": "2026-12-27T12:00:00Z",
+      "origins": [
+        "run"
+      ],
+      "events": [
+        {
+          "event_id": "event-run",
+          "origin": "run",
+          "created_at": "2026-12-27T12:00:00Z",
+          "message_id": null
+        }
+      ]
+    }
+  ],
+  "next_cursor": null
+}

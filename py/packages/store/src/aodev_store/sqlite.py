@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
+from itertools import groupby
 from pathlib import Path
 from typing import Any, cast
 
@@ -202,6 +203,21 @@ from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.scenario_runs import ScenarioPhase, ScenarioProgress, ScenarioStatus
 from aodev_core.session_panel import BoardSessionEvent, SessionPanel
 from aodev_core.skill_refs import SkillAttachment, SkillRef, managed_skill_paths
+from aodev_core.task_session_links import (
+    CardAddress,
+    LinkedTaskState,
+    TaskChatAdmission,
+    TaskChatProjectMismatch,
+    TaskChatReceipt,
+    TaskChatRequest,
+    TaskChatRequestConflict,
+    TaskLinkEvent,
+    TaskLinkOrigin,
+    TaskLinkSource,
+    TaskSessionLink,
+    task_chat_text,
+    validate_task_chat_admission,
+)
 from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
 from aodev_core.user_input import (
     ChoiceMode,
@@ -272,7 +288,8 @@ MCP_CALL_TIMEOUT_SCHEMA_VERSION = 46
 REVIEW_SCHEMA_VERSION = 47
 DEBATE_SCHEMA_VERSION = 48
 BOARD_EDIT_SCHEMA_VERSION = 49
-SCHEMA_VERSION = BOARD_EDIT_SCHEMA_VERSION
+TASK_SESSION_LINK_SCHEMA_VERSION = 50
+SCHEMA_VERSION = TASK_SESSION_LINK_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT *
@@ -1861,6 +1878,84 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             WHERE edit_outcome IS NULL;
         """,
     ),
+    (
+        TASK_SESSION_LINK_SCHEMA_VERSION,
+        """
+        CREATE TABLE session_resource_ids (
+            kind TEXT NOT NULL CHECK (kind IN ('project', 'session', 'card', 'event')),
+            id TEXT NOT NULL,
+            PRIMARY KEY (kind, id)
+        );
+        INSERT INTO session_resource_ids
+            SELECT 'project', id FROM projects
+            UNION SELECT 'session', id FROM sessions
+            UNION SELECT 'session', session_id FROM project_board_runs
+            UNION SELECT 'card', id FROM project_board_cards;
+
+        CREATE TABLE project_board_card_aliases (
+            project_id TEXT NOT NULL,
+            alias_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            PRIMARY KEY (project_id, alias_id),
+            FOREIGN KEY (project_id, card_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE
+        );
+
+        ALTER TABLE sessions ADD COLUMN task_title_eligible INTEGER NOT NULL DEFAULT 0
+            CHECK (task_title_eligible IN (0, 1));
+        UPDATE sessions SET task_title_eligible = 1
+        WHERE title = '' AND NOT EXISTS (
+            SELECT 1 FROM project_board_runs AS run WHERE run.session_id = sessions.id
+        );
+
+        CREATE TABLE task_session_links (
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            first_at TEXT NOT NULL,
+            latest_at TEXT NOT NULL,
+            PRIMARY KEY (card_id, session_id),
+            FOREIGN KEY (project_id, card_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX task_session_links_by_session
+            ON task_session_links(session_id, latest_at DESC, card_id);
+        CREATE INDEX task_session_links_by_card
+            ON task_session_links(card_id, latest_at DESC, session_id);
+        CREATE INDEX task_session_links_owner
+            ON task_session_links(project_id, card_id);
+
+        CREATE TABLE task_session_events (
+            id TEXT PRIMARY KEY NOT NULL,
+            card_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            origin TEXT NOT NULL CHECK (origin IN ('run', 'creation', 'take', 'take_into_chat')),
+            operation_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            message_id TEXT,
+            UNIQUE (card_id, session_id, origin, operation_id),
+            FOREIGN KEY (card_id, session_id)
+                REFERENCES task_session_links(card_id, session_id) ON DELETE CASCADE
+        );
+        CREATE INDEX task_session_events_by_pair
+            ON task_session_events(card_id, session_id, created_at DESC, id);
+
+        CREATE TABLE task_chat_receipts (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            actor_kind TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            recipient_ids TEXT NOT NULL,
+            turn_json TEXT NOT NULL,
+            PRIMARY KEY (session_id, actor_kind, actor_id, request_id),
+            FOREIGN KEY (project_id, card_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX task_chat_receipts_by_card ON task_chat_receipts(project_id, card_id);
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -2462,6 +2557,8 @@ class SqliteSessionStore:
                         await self._backfill_agents(conn)
                     if version == CHANGE_PLAN_LIFECYCLE_SCHEMA_VERSION:
                         await self._backfill_change_plan_sort_keys(conn)
+                    if version == TASK_SESSION_LINK_SCHEMA_VERSION:
+                        await self._migrate_task_session_links(conn)
                     if version == MEMORY_PERMISSIONS_SCHEMA_VERSION:
                         await self._migrate_memory_permissions(conn)
             if migration_pragmas_changed:
@@ -2476,6 +2573,78 @@ class SqliteSessionStore:
             if migration_pragmas_changed:
                 await conn.execute("PRAGMA legacy_alter_table=OFF")
                 await conn.execute("PRAGMA foreign_keys=ON")
+
+    async def _migrate_task_session_links(self, conn: aiosqlite.Connection) -> None:
+        collisions = await (
+            await conn.execute(
+                """SELECT project_id, id FROM project_board_cards WHERE id IN (
+                       SELECT id FROM project_board_cards GROUP BY id HAVING COUNT(*) > 1
+                   ) ORDER BY id, project_id"""
+            )
+        ).fetchall()
+        for project_id, old_id in collisions:
+            canonical = await self._allocate_resource_id(conn, "card")
+            await conn.execute(
+                "UPDATE project_board_cards SET id = ? WHERE project_id = ? AND id = ?",
+                (canonical, project_id, old_id),
+            )
+            for table in (
+                "project_board_runs",
+                "project_board_results",
+                "project_board_run_private",
+                "project_board_review",
+                "project_board_review_decisions",
+                "project_board_debate",
+                "project_board_debate_continuations",
+                "project_board_edit_requests",
+            ):
+                # These tables all use the old qualified pair. Snapshots and
+                # approval previews retain the IDs the original caller saw.
+                await conn.execute(
+                    f"UPDATE {table} SET card_id = ? WHERE project_id = ? AND card_id = ?",
+                    (canonical, project_id, old_id),
+                )
+            await conn.execute(
+                "INSERT INTO project_board_card_aliases VALUES (?, ?, ?)",
+                (project_id, old_id, canonical),
+            )
+        await conn.execute(
+            "CREATE UNIQUE INDEX project_board_cards_global_id ON project_board_cards(id)"
+        )
+        await conn.execute(
+            """INSERT INTO task_session_links
+               SELECT project_id, card_id, session_id, MIN(created_at), MAX(created_at)
+               FROM project_board_runs GROUP BY project_id, card_id, session_id"""
+        )
+        await conn.execute(
+            """INSERT INTO task_session_events
+               SELECT lower(hex(randomblob(16))), run.card_id, run.session_id,
+                      'run', run.launch_id, run.created_at,
+                      (SELECT message.id FROM messages AS message
+                       WHERE message.session_id = run.session_id
+                         AND message.id = turn.input_message_id
+                       LIMIT 1)
+               FROM project_board_runs AS run
+               LEFT JOIN turns AS turn
+                 ON turn.id = run.turn_id AND turn.session_id = run.session_id"""
+        )
+
+        await conn.execute(
+            "INSERT INTO session_resource_ids SELECT 'event', id FROM task_session_events"
+        )
+
+    async def _allocate_resource_id(self, conn: aiosqlite.Connection, kind: str) -> str:
+        if SCHEMA_VERSION < TASK_SESSION_LINK_SCHEMA_VERSION:
+            return self._ids.new_id()
+        for _ in range(8):
+            candidate = self._ids.new_id()
+            cursor = await conn.execute(
+                "INSERT INTO session_resource_ids VALUES (?, ?) ON CONFLICT DO NOTHING",
+                (kind, candidate),
+            )
+            if cursor.rowcount:
+                return candidate
+        raise StorageError(f"could not allocate an unused {kind} identifier")
 
     @staticmethod
     async def _verify_participant_state_owners(conn: aiosqlite.Connection) -> None:
@@ -4239,6 +4408,13 @@ class SqliteSessionStore:
             raise ValueError("new projects start with OpenSpec disabled")
         project = replace(project, name=project.name.strip())
         async with self._agent_transaction() as conn:
+            if SCHEMA_VERSION >= TASK_SESSION_LINK_SCHEMA_VERSION:
+                reserved = await conn.execute(
+                    "INSERT INTO session_resource_ids VALUES ('project', ?) ON CONFLICT DO NOTHING",
+                    (project.id,),
+                )
+                if not reserved.rowcount:
+                    raise ProjectConflict(project.id)
             await self._require_available_project_name(conn, project)
             cursor = await conn.execute(
                 """
@@ -4408,9 +4584,256 @@ class SqliteSessionStore:
             await self._record_board_event(conn, project_id)
             return renamed
 
+    async def resolve_board_card_owner(self, workspace_id: str, card_id: str) -> CardAddress:
+        async with self._connect() as conn:
+            row = await (
+                await conn.execute(
+                    """SELECT card.project_id FROM project_board_cards AS card
+                       JOIN projects AS project ON project.id = card.project_id
+                       JOIN project_boards AS board ON board.project_id = card.project_id
+                       WHERE card.id = ? AND project.workspace_id = ? AND board.enabled = 1""",
+                    (card_id, workspace_id),
+                )
+            ).fetchone()
+            if row is None:
+                raise BoardCardNotFound("card is unavailable")
+            return CardAddress(row["project_id"], card_id)
+
+    @staticmethod
+    async def _canonical_board_card_id(
+        conn: aiosqlite.Connection, project_id: str, card_id: str
+    ) -> str:
+        if SCHEMA_VERSION < TASK_SESSION_LINK_SCHEMA_VERSION:
+            return card_id
+        row = await (
+            await conn.execute(
+                "SELECT card_id FROM project_board_card_aliases "
+                "WHERE project_id = ? AND alias_id = ?",
+                (project_id, card_id),
+            )
+        ).fetchone()
+        return row[0] if row is not None else card_id
+
+    async def read_task_session_links(
+        self, *, session_ids: Sequence[str] = (), card_ids: Sequence[str] = ()
+    ) -> tuple[TaskSessionLink, ...]:
+        if not (session_ids or card_ids):
+            return ()
+        column = "session_id" if session_ids else "card_id"
+        async with self._connect() as conn:
+            rows = await (
+                await conn.execute(
+                    f"""SELECT link.*, event.id AS event_id, event.origin,
+                               event.created_at, event.message_id
+                        FROM task_session_links AS link
+                        JOIN task_session_events AS event
+                          ON event.card_id = link.card_id AND event.session_id = link.session_id
+                        WHERE link.{column} IN (SELECT value FROM json_each(?))
+                        ORDER BY link.card_id, link.session_id, event.created_at DESC, event.id""",
+                    (json.dumps(list(session_ids or card_ids)),),
+                )
+            ).fetchall()
+        links = []
+        for _, group in groupby(rows, lambda row: (row["card_id"], row["session_id"])):
+            events = tuple(group)
+            row = events[0]
+            links.append(
+                TaskSessionLink(
+                    CardAddress(row["project_id"], row["card_id"]),
+                    row["session_id"],
+                    row["first_at"],
+                    row["latest_at"],
+                    tuple(
+                        TaskLinkEvent(
+                            event["event_id"],
+                            TaskLinkOrigin(event["origin"]),
+                            event["created_at"],
+                            event["message_id"],
+                        )
+                        for event in events
+                    ),
+                )
+            )
+        return tuple(links)
+
+    async def get_linked_task_states(
+        self, workspace_id: str, card_ids: Sequence[str]
+    ) -> dict[str, LinkedTaskState]:
+        if not card_ids:
+            return {}
+        async with self._connect() as conn:
+            rows = await (
+                await conn.execute(
+                    """SELECT card.*, column.label AS column_label
+                       FROM project_board_cards AS card
+                       JOIN projects AS project ON project.id = card.project_id
+                       JOIN project_boards AS board ON board.project_id = card.project_id
+                       JOIN project_board_columns AS column
+                         ON column.project_id = card.project_id AND column.id = card.column_id
+                       WHERE project.workspace_id = ? AND board.enabled = 1
+                         AND card.id IN (SELECT value FROM json_each(?))""",
+                    (workspace_id, json.dumps(list(card_ids))),
+                )
+            ).fetchall()
+            return {
+                row["id"]: LinkedTaskState(self._row_to_board_card(row), row["column_label"])
+                for row in rows
+            }
+
+    @staticmethod
+    async def _require_task_link_membership(
+        conn: aiosqlite.Connection, session_id: str, project_id: str
+    ) -> None:
+        session = await (
+            await conn.execute("SELECT project_id FROM sessions WHERE id = ?", (session_id,))
+        ).fetchone()
+        if session is None:
+            raise SessionNotFound(session_id)
+        if session["project_id"] != project_id:
+            raise TaskChatProjectMismatch("session is outside the card's project")
+
+    async def _record_task_link(
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card: BoardCard,
+        origin: TaskLinkOrigin,
+        source: TaskLinkSource,
+        created_at: str,
+    ) -> None:
+        await self._require_task_link_membership(conn, source.session_id, project_id)
+        await conn.execute(
+            """INSERT INTO task_session_links VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(card_id, session_id)
+               DO UPDATE SET latest_at = MAX(latest_at, excluded.latest_at)""",
+            (project_id, card.id, source.session_id, created_at, created_at),
+        )
+        await conn.execute(
+            "INSERT INTO task_session_events VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                await self._allocate_resource_id(conn, "event"),
+                card.id,
+                source.session_id,
+                origin,
+                source.operation_id,
+                created_at,
+                source.message_id,
+            ),
+        )
+        await conn.execute(
+            """UPDATE sessions SET title = ?, task_title_eligible = 0,
+                                  updated_at = MAX(updated_at, ?)
+               WHERE id = ? AND task_title_eligible = 1""",
+            (card.title, created_at, source.session_id),
+        )
+
+    @staticmethod
+    def _task_chat_key(request: TaskChatRequest) -> tuple[str, str, str, str]:
+        return request.session_id, request.actor.kind, request.actor.id, request.request_id
+
+    async def _task_chat_receipt(
+        self, conn: aiosqlite.Connection, request: TaskChatRequest
+    ) -> TaskChatReceipt | None:
+        row = await (
+            await conn.execute(
+                """SELECT * FROM task_chat_receipts
+                   WHERE session_id = ? AND actor_kind = ? AND actor_id = ? AND request_id = ?""",
+                self._task_chat_key(request),
+            )
+        ).fetchone()
+        if row is None:
+            return None
+        if (row["project_id"], row["card_id"], json.loads(row["recipient_ids"])) != (
+            request.card.project_id,
+            request.card.card_id,
+            list(request.recipient_ids) if request.recipient_ids is not None else None,
+        ):
+            raise TaskChatRequestConflict("request identifier already used with different input")
+        return TaskChatReceipt(request, Turn(**json.loads(row["turn_json"])))
+
+    async def get_task_chat_receipt(self, request: TaskChatRequest) -> TaskChatReceipt | None:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, request.workspace_id, request.card.project_id)
+            card = await self._require_board_card(
+                conn, request.card.project_id, request.card.card_id
+            )
+            return await self._task_chat_receipt(
+                conn, replace(request, card=CardAddress(request.card.project_id, card.id))
+            )
+
+    async def admit_task_chat(
+        self,
+        request: TaskChatRequest,
+        turn: Turn,
+        message: UserMessage,
+        *,
+        expected_count: int,
+        selected_recipients: Sequence[str] = (),
+        queued_turns: Sequence[Turn] = (),
+    ) -> TaskChatAdmission:
+        project_id = request.card.project_id
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, request.workspace_id, project_id)
+            card = await self._require_board_card(conn, project_id, request.card.card_id)
+            request = replace(request, card=CardAddress(project_id, card.id))
+            if (receipt := await self._task_chat_receipt(conn, request)) is not None:
+                return TaskChatAdmission(receipt, None)
+            validate_task_chat_admission(request, turn, message)
+            await self._require_task_link_membership(conn, request.session_id, project_id)
+            if await self._compaction_reserved(conn, request.session_id):
+                raise SessionConflict(request.session_id, 1, 1)
+            scenario = await self._scenario_progress_for_session(conn, request.session_id)
+            if scenario is not None and scenario.status is ScenarioStatus.RUNNING:
+                raise SessionConflict(request.session_id, 1, 1)
+            now = self._clock.now().isoformat()
+            message = replace(message, content=(TextPart(task_chat_text(card)),))
+            if selected_recipients:
+                await self._admit_group_turn_in_transaction(
+                    conn,
+                    turn,
+                    message,
+                    expected_count=expected_count,
+                    recipient_ids=selected_recipients,
+                    queued_turns=queued_turns,
+                )
+            else:
+                await self._admit_turn_in_transaction(
+                    conn, turn, message, expected_count=expected_count
+                )
+            columns = await self._board_columns(conn, project_id)
+            if card.column_id == columns[ColumnRole.BACKLOG].id:
+                await self._write_board_move(
+                    conn, project_id, card, columns[ColumnRole.IN_PROGRESS], request.actor
+                )
+            await self._record_task_link(
+                conn,
+                project_id,
+                card,
+                TaskLinkOrigin.TAKE_INTO_CHAT,
+                TaskLinkSource(
+                    request.session_id, json.dumps([*self._task_chat_key(request)[1:]]), message.id
+                ),
+                now,
+            )
+            receipt = TaskChatReceipt(request, turn)
+            await conn.execute(
+                "INSERT INTO task_chat_receipts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    *self._task_chat_key(request),
+                    project_id,
+                    card.id,
+                    json.dumps(request.recipient_ids),
+                    json.dumps(asdict(replace(turn, execution=None))),
+                ),
+            )
+            await self._record_board_event(conn, project_id)
+            return TaskChatAdmission(receipt, message)
+
     async def _require_board_card(
         self, conn: aiosqlite.Connection, project_id: str, card_id: str
     ) -> BoardCard:
+        card_id = await self._canonical_board_card_id(conn, project_id, card_id)
         async with conn.execute(_BOARD_CARD_SELECT + " AND id = ?", (project_id, card_id)) as rows:
             row = await rows.fetchone()
         if row is None:
@@ -4432,7 +4855,7 @@ class SqliteSessionStore:
             where = "project_id = ?"
             params = (project_id,)
             if card_id is not None:
-                await self._require_board_card(conn, project_id, card_id)
+                card_id = (await self._require_board_card(conn, project_id, card_id)).id
                 where += " AND card_id = ?"
                 params += (card_id,)
             async with conn.execute(
@@ -4489,6 +4912,7 @@ class SqliteSessionStore:
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
             card = await self._require_board_card(conn, project_id, card_id)
+            card_id = card.id
             updated = replace(card, task_type=BoardTaskType(task_type))
             if updated == card:
                 return card
@@ -4506,7 +4930,7 @@ class SqliteSessionStore:
         async with self._connect() as conn:
             await conn.execute("BEGIN")
             await self._require_enabled_board(conn, workspace_id, project_id)
-            await self._require_board_card(conn, project_id, card_id)
+            card_id = (await self._require_board_card(conn, project_id, card_id)).id
             scenario_columns = (
                 "scenario_status, (SELECT id FROM project_board_results AS result "
                 "WHERE result.project_id = project_board_runs.project_id "
@@ -4833,13 +5257,14 @@ class SqliteSessionStore:
         """Persist a human decision and admit the next round once for this pause."""
         if actor.kind != HUMAN_KIND:
             raise PermissionError("Debate continuation requires a human")
-        scope = (project_id, card_id, launch_id)
         payload = json.dumps(asdict(request), separators=(",", ":"))
         async with self._agent_transaction() as conn:
             try:
                 await self._require_enabled_board(conn, workspace_id, project_id)
             except (BoardUnavailable, ProjectNotFound) as exc:
                 raise BoardDebateNotFound(launch_id) from exc
+            card_id = await self._canonical_board_card_id(conn, project_id, card_id)
+            scope = (project_id, card_id, launch_id)
             target = await (
                 await conn.execute(
                     """SELECT run.session_id FROM project_board_runs AS run
@@ -5262,9 +5687,10 @@ class SqliteSessionStore:
     ) -> ReviewThread:
         if actor.kind != "human":
             raise ValueError("Review risk acceptance requires a human actor")
-        scope = (project_id, card_id, launch_id)
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
+            card_id = await self._canonical_board_card_id(conn, project_id, card_id)
+            scope = (project_id, card_id, launch_id)
             run = await (
                 await conn.execute(
                     """SELECT session_id FROM project_board_runs
@@ -5677,6 +6103,7 @@ class SqliteSessionStore:
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
             card = await self._require_board_card(conn, project_id, card_id)
+            card_id = card.id
             if launch.description != card.description:
                 raise ValueError("launch description must match the current card description")
             digest_input = {
@@ -5748,6 +6175,7 @@ class SqliteSessionStore:
                     raise BoardResultNotFound("project result is unavailable")
                 input_result_document = input_result["document_json"]
 
+            title = card.title if SCHEMA_VERSION >= TASK_SESSION_LINK_SCHEMA_VERSION else None
             members = launch.participants
             if len(members) > 1:
                 member_list: list[SessionAgentMemberConfig] = []
@@ -5774,7 +6202,7 @@ class SqliteSessionStore:
                 if not mention_eligible(candidates):
                     raise ValueError("group launch requires eligible participant names")
                 session = await self._insert_session(
-                    conn, members[0].agent_id, None, project_id, members=members
+                    conn, members[0].agent_id, title, project_id, members=members
                 )
             else:
                 member = members[0]
@@ -5786,7 +6214,7 @@ class SqliteSessionStore:
                 role_ids = await self._validate_session_roles(conn, member.role_ids)
                 members = (replace(member, role_ids=role_ids),)
                 session = await self._insert_session(
-                    conn, agent.id, None, project_id, role_ids=role_ids
+                    conn, agent.id, title, project_id, role_ids=role_ids
                 )
 
             selected = tuple(participant.id for participant in session.agent_participants)
@@ -5925,6 +6353,15 @@ class SqliteSessionStore:
                         turn.id,
                     ),
                 )
+            if SCHEMA_VERSION >= TASK_SESSION_LINK_SCHEMA_VERSION:
+                await self._record_task_link(
+                    conn,
+                    project_id,
+                    card,
+                    TaskLinkOrigin.RUN,
+                    TaskLinkSource(session.id, launch.launch_id, message.id),
+                    started_at,
+                )
             await self._record_board_event(conn, project_id)
             return BoardRunAdmission(
                 launch.launch_id,
@@ -5964,6 +6401,7 @@ class SqliteSessionStore:
         title: str,
         description: str | None = None,
         task_type: BoardTaskType = BoardTaskType.TASK,
+        source: TaskLinkSource | None = None,
     ) -> BoardCard:
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
@@ -5995,7 +6433,7 @@ class SqliteSessionStore:
                 return card
             columns = await self._board_columns(conn, project_id)
             card = BoardCard(
-                self._ids.new_id(),
+                await self._allocate_resource_id(conn, "card"),
                 columns[ColumnRole.BACKLOG].id,
                 title,
                 description,
@@ -6057,14 +6495,29 @@ class SqliteSessionStore:
                         card.description,
                     ),
                 )
+            if source is not None:
+                await self._record_task_link(
+                    conn,
+                    project_id,
+                    card,
+                    TaskLinkOrigin.CREATION,
+                    source,
+                    self._clock.now().isoformat(),
+                )
             await self._record_board_event(conn, project_id)
             return card
 
     async def take_board_card(
-        self, workspace_id: str, project_id: str, card_id: str, taker: BoardTaker
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        taker: BoardTaker,
+        *,
+        source: TaskLinkSource | None = None,
     ) -> BoardCard:
         return await self._move_board_card(
-            workspace_id, project_id, card_id, BoardAction.TAKE, taker
+            workspace_id, project_id, card_id, BoardAction.TAKE, taker, source=source
         )
 
     async def finish_board_card(
@@ -6079,30 +6532,66 @@ class SqliteSessionStore:
         card_id: str,
         action: BoardAction,
         taker: BoardTaker | None = None,
+        *,
+        source: TaskLinkSource | None = None,
     ) -> BoardCard:
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
             card = await self._require_board_card(conn, project_id, card_id)
+            if source is not None:
+                await self._require_task_link_membership(conn, source.session_id, project_id)
+                replay = await (
+                    await conn.execute(
+                        """SELECT 1 FROM task_session_events
+                           WHERE card_id = ? AND session_id = ? AND origin = 'take'
+                             AND operation_id = ?""",
+                        (card.id, source.session_id, source.operation_id),
+                    )
+                ).fetchone()
+                if replay is not None:
+                    return card
             columns = await self._board_columns(conn, project_id)
-            source = next(column for column in columns.values() if column.id == card.column_id)
-            destination = columns[board_destination(source.role, action)]
-            updated = replace(card, column_id=destination.id, taker=taker or card.taker)
-            await conn.execute(
-                """
-                UPDATE project_board_cards SET column_id = ?, taker_kind = ?, taker_id = ?
-                WHERE project_id = ? AND id = ?
-                """,
-                (
-                    updated.column_id,
-                    updated.taker.kind if updated.taker else None,
-                    updated.taker.id if updated.taker else None,
-                    project_id,
-                    card_id,
-                ),
+            source_column = next(
+                column for column in columns.values() if column.id == card.column_id
             )
-            await self._advance_board_card_revision(conn, project_id, card_id)
+            destination = columns[board_destination(source_column.role, action)]
+            updated = await self._write_board_move(conn, project_id, card, destination, taker)
+            if source is not None:
+                await self._record_task_link(
+                    conn,
+                    project_id,
+                    card,
+                    TaskLinkOrigin.TAKE,
+                    source,
+                    self._clock.now().isoformat(),
+                )
             await self._record_board_event(conn, project_id)
             return updated
+
+    async def _write_board_move(
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card: BoardCard,
+        destination: BoardColumn,
+        taker: BoardTaker | None,
+    ) -> BoardCard:
+        updated = replace(card, column_id=destination.id, taker=taker or card.taker)
+        await conn.execute(
+            """
+            UPDATE project_board_cards SET column_id = ?, taker_kind = ?, taker_id = ?
+            WHERE project_id = ? AND id = ?
+            """,
+            (
+                updated.column_id,
+                updated.taker.kind if updated.taker else None,
+                updated.taker.id if updated.taker else None,
+                project_id,
+                card.id,
+            ),
+        )
+        await self._advance_board_card_revision(conn, project_id, card.id)
+        return updated
 
     async def list_projects(self) -> tuple[Project, ...]:
         async with self._connect() as conn:
@@ -6427,11 +6916,14 @@ class SqliteSessionStore:
         *,
         members: Sequence[SessionAgentMemberConfig] | None = None,
     ) -> Session:
-        session_id = self._ids.new_id()
+        session_id = await self._allocate_resource_id(conn, "session")
         now = self._clock.now().isoformat()
         title_value = title or ""
         session_columns = "id, agent_id, title, created_at, updated_at, agent_ref, project_id"
         session_values: tuple = (session_id, agent_id, title_value, now, now, agent_id, project_id)
+        if SCHEMA_VERSION >= TASK_SESSION_LINK_SCHEMA_VERSION:
+            session_columns += ", task_title_eligible"
+            session_values += (int(title is None),)
         await conn.execute(
             f"INSERT INTO sessions ({session_columns}) "
             f"VALUES ({', '.join('?' for _ in session_values)})",
@@ -7084,6 +7576,7 @@ class SqliteSessionStore:
     async def _board_card_with_revision(
         self, conn: aiosqlite.Connection, project_id: str, card_id: str
     ) -> tuple[BoardCard, int]:
+        card_id = await self._canonical_board_card_id(conn, project_id, card_id)
         async with conn.execute(_BOARD_CARD_SELECT + " AND id = ?", (project_id, card_id)) as rows:
             row = await rows.fetchone()
         if row is None:
@@ -7259,7 +7752,9 @@ class SqliteSessionStore:
                 card, revision = await self._board_card_with_revision(
                     conn, preview.project_id, preview.card_id
                 )
-                updated = preview.apply(card, revision)
+                # Validate the original proposal without rewriting historical snapshots.
+                approved = preview.apply(replace(card, id=preview.card_id), revision)
+                updated = replace(approved, id=card.id)
                 if updated.task_type != card.task_type and updated.task_type not in allowed_types:
                     raise BoardUnavailable("reviewed type is unavailable")
                 result = await conn.execute(
@@ -7271,7 +7766,7 @@ class SqliteSessionStore:
                         updated.description,
                         updated.task_type,
                         preview.project_id,
-                        preview.card_id,
+                        card.id,
                         revision,
                     ),
                 )
@@ -7309,7 +7804,7 @@ class SqliteSessionStore:
         if receipt is not None:
             await self._record_board_event(conn, preview.project_id)
             invalidated = await self._close_board_edit_requests(
-                conn, preview.project_id, preview.card_id, preview.revision, updated_at=updated_at
+                conn, preview.project_id, receipt.card.id, preview.revision, updated_at=updated_at
             )
         saved = replace(
             request,
@@ -10705,6 +11200,8 @@ class SqliteSessionStore:
             if title is not None:
                 assignments.append("title = ?")
                 values.append(title)
+                if SCHEMA_VERSION >= TASK_SESSION_LINK_SCHEMA_VERSION:
+                    assignments.append("task_title_eligible = 0")
             if project_changed:
                 assignments.append("project_id = ?")
                 values.append(project_id)

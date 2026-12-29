@@ -692,7 +692,13 @@ class ConformanceBackend:
             text = text.split("\n", 1)[1]
 
         prefix, _, payload = text.partition(" ")
-        if prefix in ("/board-add", "/board-edit", "/board-edit-after-input"):
+        if prefix in (
+            "/board-add",
+            "/board-take",
+            "/board-inspect",
+            "/board-edit",
+            "/board-edit-after-input",
+        ):
             arguments = json.loads(payload)
             if isinstance(arguments, dict):
                 if prefix == "/board-edit-after-input":
@@ -703,7 +709,11 @@ class ConformanceBackend:
                             arguments={"questions": ASK_USER_QUESTIONS},
                         )
                     )
-                tool = "project_board_add" if prefix == "/board-add" else "project_board_update"
+                tool = {
+                    "/board-add": "project_board_add",
+                    "/board-take": "project_board_take",
+                    "/board-inspect": "project_board_inspect",
+                }.get(prefix, "project_board_update")
                 yield ToolCallChunk(
                     ToolCall(
                         id=f"conformance-{tool}-{last.id}",

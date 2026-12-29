@@ -154,6 +154,18 @@
             }
           ]
         },
+        "linked_session_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Distinct linked sessions. Present on reads with task-session-links."
+        },
+        "linked_sessions": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "https://aodev.dev/schemas/linked_session_summary.json"
+          }
+        },
         "session_count": {
           "type": "integer",
           "minimum": 0
@@ -174,6 +186,8 @@
         "taker"
       ],
       "dependentRequired": {
+        "linked_session_count": ["linked_sessions"],
+        "linked_sessions": ["linked_session_count"],
         "session_count": [
           "recent_sessions"
         ],

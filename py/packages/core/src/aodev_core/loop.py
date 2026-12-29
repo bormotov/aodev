@@ -107,6 +107,7 @@ from aodev_core.repetition import (
     validate_repetition_settings,
 )
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+from aodev_core.task_session_links import TaskSessionLinkStore, board_tool_session_references
 from aodev_core.tools import LoadSkillTool, NativeToolExecutor, tool_failure_result
 from aodev_core.user_input import (
     ASK_USER_TOOL_NAME,
@@ -1527,9 +1528,11 @@ class AgentLoop:
         )
         if receipt.tool_call_id != call.id:
             raise StorageError("board edit receipt does not match the current tool call")
-        return ToolResult(
-            call.id, json.dumps(asdict(receipt.card), ensure_ascii=False), tool_author
-        )
+        payload = asdict(receipt.card)
+        if isinstance(self._sessions, TaskSessionLinkStore):
+            links = await board_tool_session_references(self._sessions, [receipt.card.id])
+            payload["linked_sessions"] = links[receipt.card.id]
+        return ToolResult(call.id, json.dumps(payload, ensure_ascii=False), tool_author)
 
     def _resolve_tool(
         self,

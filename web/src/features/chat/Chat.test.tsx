@@ -13,6 +13,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import example from "../../../../api/examples/message.example.json";
+import type { components } from "../../api/schema";
 import { Chat, ConversationDetails } from "./Chat";
 import type { Event } from "./turnReducer";
 
@@ -60,6 +61,7 @@ function renderChat(
   chatConnection = connection,
   panelTab?: string,
   cardId?: string,
+  cardProjectId?: string,
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -68,6 +70,7 @@ function renderChat(
     sessionId: string,
     tab: string | undefined = panelTab,
     card: string | undefined = cardId,
+    cardProject: string | undefined = cardProjectId,
   ) => (
     <QueryClientProvider client={client}>
       <Chat
@@ -76,6 +79,7 @@ function renderChat(
         sessionId={sessionId}
         panelTab={tab}
         cardId={card}
+        cardProjectId={cardProject}
         onUnauthorized={() => {}}
       />
     </QueryClientProvider>
@@ -88,7 +92,8 @@ function renderChat(
       sessionId = "s1",
       tab: string | undefined = panelTab,
       card: string | undefined = cardId,
-    ) => view.rerender(tree(sessionId, tab, card)),
+      cardProject: string | undefined = cardProjectId,
+    ) => view.rerender(tree(sessionId, tab, card, cardProject)),
   };
 }
 
@@ -3705,4 +3710,619 @@ it("renders a published Debate result in chat without active controls", async ()
   ).toBeVisible();
   expect(within(region).queryByRole("button", { name: "Continue" })).toBeNull();
   expect(within(region).queryByRole("button", { name: "Stop" })).toBeNull();
+});
+
+type TaskSummary = components["schemas"]["LinkedTaskSummary"];
+
+function linkedTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
+  return {
+    card_id: "card-a",
+    project_id: "p1",
+    available: true,
+    latest_at: "2026-12-27T12:00:00Z",
+    origins: ["creation"],
+    title: "Write notes",
+    task_type: "task",
+    column_id: "back",
+    column_label: "Backlog",
+    ...overrides,
+  };
+}
+
+const linkedPanelConnection = {
+  ...connection,
+  capabilities: [
+    "sessions",
+    "projects",
+    "project-kanban-board",
+    "session-panel",
+    "task-session-links",
+  ],
+  active_workspace_id: "workspace-a",
+};
+
+function mockPanelSession({
+  projectId,
+  owner,
+  boardCardId = "card-a",
+}: {
+  projectId: string | null;
+  owner?: { card_id: string; project_id: string } | "error";
+  boardCardId?: string;
+}) {
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  const card = {
+    id: boardCardId,
+    column_id: "back",
+    title: "Write notes",
+    description: "Draft",
+    taker: null,
+    task_type: "task",
+  };
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    const params = (
+      options as { params?: { path?: { card_id?: string } } } | undefined
+    )?.params?.path;
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Chat",
+          project_id: projectId,
+          active_turn_id: null,
+          message_count: 0,
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}")
+      return {
+        data: {
+          id: projectId,
+          workspace_id: "workspace-a",
+          name: "Same name",
+          directory: null,
+          board_enabled: true,
+        },
+      };
+    if (path === "/workspaces/{workspace_id}/board-cards/{card_id}") {
+      if (owner === "error")
+        return {
+          response: { status: 404 },
+          error: { code: "project_board_card_not_found" },
+        };
+      return { data: owner };
+    }
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}/board")
+      return {
+        data: {
+          project_id: projectId,
+          columns: [
+            { id: "back", role: "backlog", label: "Backlog" },
+            { id: "doing", role: "in_progress", label: "In progress" },
+            { id: "done", role: "done", label: "Done" },
+          ],
+          cards: [card],
+          transitions: [],
+        },
+      };
+    if (
+      path ===
+      "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}"
+    )
+      return { data: { ...card, id: params?.card_id ?? boardCardId } };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return original(path, options);
+  });
+}
+
+it("keeps task navigation hidden and makes no task requests without task-session-links", async () => {
+  const withoutLinks = {
+    ...connection,
+    capabilities: ["sessions", "projects"],
+    active_workspace_id: "workspace-a",
+  };
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Chat",
+          project_id: "p1",
+          task_link_count: 1,
+          linked_tasks: [linkedTask()],
+        },
+      };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}")
+      return { data: { id: "p1", name: "Alpha", directory: null } };
+    return original(path, options);
+  });
+  renderChat(withoutLinks);
+  expect(
+    await screen.findByRole("link", { name: "Alpha" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("toolbar", { name: "Tasks" })).toBeNull();
+  expect(
+    mocks.get.mock.calls.some(
+      ([path]) => path === "/sessions/{session_id}/tasks",
+    ),
+  ).toBe(false);
+  expect(
+    mocks.get.mock.calls.some(([path]) => path.includes("board-cards")),
+  ).toBe(false);
+});
+
+it("links the project chip, puts task icons before the panel toggle, and opens same-project tasks in the panel without clearing the draft", async () => {
+  window.history.replaceState(null, "", "#/sessions/s1");
+  const user = userEvent.setup();
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  const card = {
+    id: "card-a",
+    column_id: "back",
+    title: "Write notes",
+    description: "Draft",
+    taker: null,
+    task_type: "task",
+  };
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Chat",
+          project_id: "p1",
+          active_turn_id: null,
+          task_link_count: 1,
+          linked_tasks: [linkedTask()],
+          message_count: 0,
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}")
+      return {
+        data: {
+          id: "p1",
+          workspace_id: "workspace-a",
+          name: "Alpha",
+          directory: null,
+          board_enabled: true,
+        },
+      };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}/board")
+      return {
+        data: {
+          project_id: "p1",
+          columns: [
+            { id: "back", role: "backlog", label: "Backlog" },
+            { id: "doing", role: "in_progress", label: "In progress" },
+            { id: "done", role: "done", label: "Done" },
+          ],
+          cards: [card],
+          transitions: [],
+        },
+      };
+    if (
+      path ===
+      "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}"
+    )
+      return { data: card };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    return original(path, options);
+  });
+  const view = renderChat(linkedPanelConnection);
+  const chip = await screen.findByRole("link", { name: "Alpha" });
+  expect(chip).toHaveAttribute("href", "#/projects/p1/workspace");
+  expect(chip).toHaveAttribute("title", "Project");
+  expect(chip.textContent).toBe("Alpha");
+  const toolbar = screen.getByRole("toolbar", { name: "Tasks" });
+  const toggle = screen.getByRole("button", { name: "Open panel" });
+  expect(
+    chip.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    toolbar.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  const link = within(toolbar).getByRole("link", {
+    name: "Write notes · Backlog · Created here",
+  });
+  expect(link).toHaveAttribute(
+    "href",
+    "#/sessions/s1/panel/board/projects/p1/cards/card-a",
+  );
+  const composer = screen.getByRole("textbox", { name: "Message" });
+  await user.type(composer, "keep this draft");
+  view.rerenderChat("s1", "board", "card-a", "p1");
+  expect(
+    await screen.findByRole("heading", { name: "Write notes" }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Board" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+    "keep this draft",
+  );
+});
+
+it("keeps task navigation for projectless chats and opens the owning full board", async () => {
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Chat",
+          project_id: null,
+          task_link_count: 1,
+          linked_tasks: [
+            linkedTask({
+              project_id: "p2",
+              title: "External task",
+              task_type: "bug",
+              column_label: "Done",
+              origins: ["run"],
+            }),
+          ],
+        },
+      };
+    if (path.endsWith("/messages"))
+      return { data: { items: [], next_cursor: null } };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    return original(path, options);
+  });
+  renderChat({
+    ...connection,
+    capabilities: ["sessions", "projects", "task-session-links"],
+    active_workspace_id: "workspace-a",
+  });
+  const link = await screen.findByRole("link", {
+    name: "External task · Done · Run",
+  });
+  expect(link).toHaveAttribute("href", "#/projects/p2/board/cards/card-a");
+  expect(screen.queryByRole("link", { name: "Same name" })).toBeNull();
+});
+
+it("resolves a legacy panel card URL to its owner-qualified panel route without guessing by project name", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "#/sessions/s1/panel/board/cards/card-old",
+  );
+  mockPanelSession({
+    projectId: "p1",
+    owner: { card_id: "card-canon", project_id: "p1" },
+  });
+  renderChat(linkedPanelConnection, "board", "card-old");
+  await waitFor(() =>
+    expect(window.location.hash).toBe(
+      "#/sessions/s1/panel/board/projects/p1/cards/card-canon",
+    ),
+  );
+  expect(mocks.get).toHaveBeenCalledWith(
+    "/workspaces/{workspace_id}/board-cards/{card_id}",
+    expect.objectContaining({
+      params: { path: { workspace_id: "workspace-a", card_id: "card-old" } },
+    }),
+  );
+  window.history.replaceState(null, "", "#/sessions/s1");
+});
+
+it("redirects a moved legacy panel card URL to the original owner full board even for same-named projects", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "#/sessions/s1/panel/board/cards/card-old",
+  );
+  mockPanelSession({
+    projectId: "pB",
+    owner: { card_id: "card-canon", project_id: "pA" },
+  });
+  renderChat(linkedPanelConnection, "board", "card-old");
+  await waitFor(() =>
+    expect(window.location.hash).toBe("#/projects/pA/board/cards/card-canon"),
+  );
+  expect(window.location.hash).not.toContain("pB");
+  expect(mocks.get).toHaveBeenCalledWith(
+    "/workspaces/{workspace_id}/board-cards/{card_id}",
+    expect.objectContaining({
+      params: { path: { workspace_id: "workspace-a", card_id: "card-old" } },
+    }),
+  );
+  window.history.replaceState(null, "", "#/sessions/s1");
+});
+
+it("redirects a projectless legacy panel card URL to its original owner full board", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "#/sessions/s1/panel/board/cards/card-old",
+  );
+  mockPanelSession({
+    projectId: null,
+    owner: { card_id: "card-canon", project_id: "pA" },
+  });
+  renderChat(linkedPanelConnection, "board", "card-old");
+  await waitFor(() =>
+    expect(window.location.hash).toBe("#/projects/pA/board/cards/card-canon"),
+  );
+  window.history.replaceState(null, "", "#/sessions/s1");
+});
+
+it("shows a legacy panel card as unavailable instead of guessing when the owner cannot be resolved", async () => {
+  const legacyHash = "#/sessions/s1/panel/board/cards/card-old";
+  window.history.replaceState(null, "", legacyHash);
+  mockPanelSession({ projectId: "p1", owner: "error" });
+  renderChat(linkedPanelConnection, "board", "card-old");
+  expect(await screen.findByText("Project card unavailable.")).toBeVisible();
+  expect(window.location.hash).toBe(legacyHash);
+  expect(
+    mocks.get.mock.calls.some(
+      ([path]) =>
+        path === "/workspaces/{workspace_id}/projects/{project_id}/board",
+    ),
+  ).toBe(false);
+  window.history.replaceState(null, "", "#/sessions/s1");
+});
+
+it("keeps a same-project owner-qualified panel card URL without calling the legacy resolver", async () => {
+  const qualified = "#/sessions/s1/panel/board/projects/p1/cards/card-a";
+  window.history.replaceState(null, "", qualified);
+  mockPanelSession({ projectId: "p1", boardCardId: "card-a" });
+  renderChat(linkedPanelConnection, "board", "card-a", "p1");
+  expect(
+    await screen.findByRole("heading", { name: "Write notes" }),
+  ).toBeInTheDocument();
+  expect(window.location.hash).toBe(qualified);
+  expect(
+    mocks.get.mock.calls.some(
+      ([path]) => path === "/workspaces/{workspace_id}/board-cards/{card_id}",
+    ),
+  ).toBe(false);
+  window.history.replaceState(null, "", "#/sessions/s1");
+});
+
+it("redirects a cross-project owner-qualified panel card URL to the full board", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "#/sessions/s1/panel/board/projects/pA/cards/card-x",
+  );
+  mockPanelSession({ projectId: "pB", boardCardId: "card-x" });
+  renderChat(linkedPanelConnection, "board", "card-x", "pA");
+  await waitFor(() =>
+    expect(window.location.hash).toBe("#/projects/pA/board/cards/card-x"),
+  );
+  expect(
+    mocks.get.mock.calls.some(
+      ([path]) => path === "/workspaces/{workspace_id}/board-cards/{card_id}",
+    ),
+  ).toBe(false);
+  window.history.replaceState(null, "", "#/sessions/s1");
+});
+
+it("takes a card into chat with literal text, preserves the composer draft, retries the same request, and renders the normal turn response", async () => {
+  const user = userEvent.setup();
+  window.history.replaceState(null, "", "#/sessions/s1");
+  const original = mocks.get.getMockImplementation();
+  if (!original) throw new Error("Missing mock implementation");
+  const literal = "Write notes\n\nFor Friday\nDetails";
+  const card = {
+    id: "notes",
+    column_id: "back",
+    title: "Write notes",
+    description: "For Friday\nDetails",
+    taker: null,
+    task_type: "task",
+  };
+  let accepted = false;
+  let finished = false;
+  mocks.get.mockImplementation(async (path: string, options: unknown) => {
+    if (path === "/sessions/{session_id}")
+      return {
+        data: {
+          id: "s1",
+          title: "Chat",
+          project_id: "p1",
+          active_turn_id: accepted && !finished ? "turn-1" : null,
+          message_count: finished ? 2 : 0,
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}")
+      return {
+        data: {
+          id: "p1",
+          workspace_id: "workspace-a",
+          name: "Alpha",
+          directory: null,
+          board_enabled: true,
+        },
+      };
+    if (path === "/workspaces/{workspace_id}/projects/{project_id}/board")
+      return {
+        data: {
+          project_id: "p1",
+          columns: [
+            { id: "back", role: "backlog", label: "Backlog" },
+            { id: "doing", role: "in_progress", label: "In progress" },
+            { id: "done", role: "done", label: "Done" },
+          ],
+          cards: [card],
+          transitions: [],
+        },
+      };
+    if (
+      path ===
+      "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}"
+    )
+      return { data: card };
+    if (path === "/sessions/{session_id}/messages")
+      return {
+        data: {
+          items: finished
+            ? [
+                {
+                  id: "stored-user",
+                  role: "user",
+                  author: { kind: "human", id: "local-human" },
+                  content: [{ type: "text", text: literal }],
+                },
+                {
+                  id: "stored-assistant",
+                  role: "assistant",
+                  author: { kind: "agent", id: "writer" },
+                  content: [{ type: "text", text: "Assistant reply" }],
+                },
+              ]
+            : [],
+          next_cursor: null,
+        },
+      };
+    if (path === "/backends") return { data: { backends: [{ id: "stub" }] } };
+    return original(path, options);
+  });
+  const requestIds: string[] = [];
+  mocks.post
+    .mockImplementationOnce(
+      async (_path: string, options: { body: { request_id: string } }) => {
+        requestIds.push(options.body.request_id);
+        throw new TypeError("offline");
+      },
+    )
+    .mockImplementationOnce(
+      async (_path: string, options: { body: { request_id: string } }) => {
+        requestIds.push(options.body.request_id);
+        accepted = true;
+        return {
+          data: {
+            id: "turn-1",
+            status: "running",
+            user_message_id: "message-1",
+          },
+          response: { status: 202, ok: true },
+        };
+      },
+    );
+  let onFrame: ((frame: { id: string; data: string }) => boolean) | undefined;
+  mocks.stream.mockImplementation(
+    async (options: { onFrame: NonNullable<typeof onFrame> }) => {
+      onFrame = options.onFrame;
+    },
+  );
+  renderChat(linkedPanelConnection, "board");
+  const composer = (await screen.findByRole("textbox", {
+    name: "Message",
+  })) as HTMLTextAreaElement;
+  await user.type(composer, "keep my draft");
+  composer.setSelectionRange(2, 5);
+  expect(screen.getByRole("button", { name: "Take into chat" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Take into chat" }));
+  expect(
+    await screen.findByText("Could not take this card into chat."),
+  ).toBeVisible();
+  expect(composer).toHaveValue("keep my draft");
+  expect(composer.selectionStart).toBe(2);
+  expect(composer.selectionEnd).toBe(5);
+  expect(mocks.stream).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Take into chat" }));
+  await waitFor(() => expect(accepted).toBe(true));
+  expect(requestIds).toHaveLength(2);
+  expect(requestIds[1]).toBe(requestIds[0]);
+  expect(requestIds[0]).toMatch(/^[0-9a-f]{32}$/);
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take-into-chat",
+    {
+      params: {
+        path: {
+          workspace_id: "workspace-a",
+          project_id: "p1",
+          card_id: "notes",
+        },
+      },
+      body: { session_id: "s1", request_id: requestIds[0] },
+    },
+  );
+  await waitFor(() => expect(onFrame).toBeDefined());
+  expect(mocks.stream).toHaveBeenCalledWith(
+    expect.objectContaining({
+      url: "http://localhost/v1/sessions/s1/turns/turn-1/events",
+    }),
+  );
+  expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+  await waitFor(() =>
+    expect(
+      document.querySelectorAll("[data-message-role='user']"),
+    ).toHaveLength(1),
+  );
+  expect(
+    document.querySelector("[data-message-role='user']")?.textContent,
+  ).toContain("Write notes");
+  expect(
+    document.querySelector("[data-message-role='user']")?.textContent,
+  ).toContain("For Friday");
+  expect(composer).toHaveValue("keep my draft");
+  expect(
+    screen.getByRole("button", {
+      name: "Backend for this turn: Session default",
+    }),
+  ).toBeVisible();
+  expect(
+    mocks.post.mock.calls.filter(([path]) => path.endsWith("/turns")),
+  ).toHaveLength(0);
+
+  await act(async () => {
+    onFrame?.({
+      id: "1",
+      data: JSON.stringify({
+        type: "model.delta",
+        step: 1,
+        author: { kind: "agent", id: "writer" },
+        part: "text",
+        text: "Assistant ",
+      }),
+    });
+    onFrame?.({
+      id: "2",
+      data: JSON.stringify({
+        type: "model.delta",
+        step: 1,
+        author: { kind: "agent", id: "writer" },
+        part: "text",
+        text: "reply",
+      }),
+    });
+  });
+  expect(await screen.findByText("Assistant reply")).toBeVisible();
+  finished = true;
+  await act(async () => {
+    onFrame?.({
+      id: "3",
+      data: JSON.stringify({
+        type: "turn.finished",
+        turn: {
+          id: "turn-1",
+          session_id: "s1",
+          status: "finished",
+          started_at: "2026-01-01T00:00:00Z",
+        },
+      }),
+    });
+  });
+  expect(await screen.findByText("Assistant reply completed.")).toBeVisible();
+  expect(document.querySelectorAll("[data-message-role='user']")).toHaveLength(
+    1,
+  );
+  expect(
+    document.querySelector("[data-message-role='user']")?.textContent,
+  ).toContain("Write notes");
+  expect(composer).toHaveValue("keep my draft");
 });

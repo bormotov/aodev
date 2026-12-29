@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/task_session_event.json",
+  "title": "TaskSessionEvent",
+  "type": "object",
+  "required": [
+    "event_id",
+    "origin",
+    "created_at",
+    "message_id"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "origin": {
+      "type": "string",
+      "enum": [
+        "run",
+        "creation",
+        "take",
+        "take_into_chat"
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "message_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    }
+  },
+  "additionalProperties": false
+}

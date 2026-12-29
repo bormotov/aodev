@@ -32,6 +32,7 @@ const symbols = {
   more_horiz,
   open_in_new,
   pan_tool_alt,
+  pan_tool_alt_left: pan_tool_alt,
   play_arrow,
   rate_review,
   task_alt,
@@ -49,6 +50,7 @@ export function MaterialSymbol({
 }) {
   const path = symbols[name].match(/<path d="([^"]+)"/)?.[1];
   if (!path) throw new Error(`Missing SVG path for Material Symbol: ${name}`);
+  const rotatedLeft = name === "pan_tool_alt_left";
 
   return (
     <svg
@@ -59,7 +61,10 @@ export function MaterialSymbol({
       viewBox="0 -960 960 960"
       fill="currentColor"
     >
-      <path d={path} />
+      <path
+        d={path}
+        transform={rotatedLeft ? "rotate(-90 480 -480)" : undefined}
+      />
     </svg>
   );
 }

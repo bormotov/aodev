@@ -170,7 +170,7 @@ test("keeps Sessions independent of the mobile sidebar and opens project Setting
   await expect(tabs.getByRole("link")).toHaveText(["Sessions"]);
   const main = page.getByRole("main");
   const row = main.getByRole("row", { name: /Project conversation/ });
-  await expect(row.getByRole("listitem")).toHaveText([
+  await expect(row.getByRole("cell").nth(1).getByRole("link")).toHaveText([
     "First-member",
     "Second-member",
   ]);

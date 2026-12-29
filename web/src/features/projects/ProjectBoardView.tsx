@@ -9,7 +9,10 @@ import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { CreateCardForm, RenameColumnForm } from "./BoardForms";
 import { useBoardRunDialog } from "./BoardRunDialog";
-import { ExpandedBoardRuns } from "./BoardSessionLinks";
+import {
+  ExpandedBoardLinkedSessions,
+  ExpandedBoardRuns,
+} from "./BoardSessionLinks";
 import { boardCapabilities } from "./boardPresentation";
 import { ProjectBoardCard } from "./ProjectBoardCard";
 import {
@@ -265,6 +268,20 @@ export function ProjectBoardView({
                             )
                           }
                           summaries={options.summaries}
+                          linkedSessions={options.taskSessionLinks}
+                          renderLinkedSessions={
+                            options.taskSessionLinks
+                              ? () => (
+                                  <ExpandedBoardLinkedSessions
+                                    api={api}
+                                    baseUrl={baseUrl}
+                                    workspaceId={workspaceId}
+                                    projectId={projectId}
+                                    cardId={card.id}
+                                  />
+                                )
+                              : undefined
+                          }
                           renderHistory={
                             options.runs
                               ? () => (

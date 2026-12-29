@@ -3,7 +3,29 @@
 
 from __future__ import annotations
 
+from enum import Enum
+
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+
+class Origin(Enum):
+    run = "run"
+    creation = "creation"
+    take = "take"
+    take_into_chat = "take_into_chat"
+
+
+class LinkedSessionSummary(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    available: bool
+    latest_at: AwareDatetime
+    origins: list[Origin] = Field(..., min_length=1)
+    title: str | None = None
+    active_turn_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    waiting_for_user: bool | None = None
 
 
 class Author(BaseModel):
@@ -30,6 +52,12 @@ class ProjectBoardSessionSummary(BaseModel):
 
 
 class ProjectBoardCard(BaseModel):
+    linked_session_count: int | None = Field(
+        None,
+        description=("Distinct linked endpoints. Present on reads with task-session-links."),
+        ge=0,
+    )
+    linked_sessions: list[LinkedSessionSummary] | None = Field(None, max_length=3)
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     column_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     title: str = Field(..., min_length=1, pattern="\\S")

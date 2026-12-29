@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/linked_task.json",
+  "title": "LinkedTask",
+  "type": "object",
+  "required": [
+    "card_id",
+    "project_id",
+    "available",
+    "latest_at",
+    "origins",
+    "events"
+  ],
+  "properties": {
+    "card_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "available": {
+      "type": "boolean"
+    },
+    "latest_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "origins": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "run",
+          "creation",
+          "take",
+          "take_into_chat"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "title": {
+      "type": "string"
+    },
+    "task_type": {
+      "$ref": "https://aodev.dev/schemas/project_board_task_type.json"
+    },
+    "column_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "column_label": {
+      "type": "string"
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/task_session_event.json"
+      },
+      "minItems": 1,
+      "description": "Newest first, with equal timestamps ordered by ascending event ID. Message IDs are null for unavailable endpoints."
+    }
+  },
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "available": {
+        "const": true
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "title",
+      "task_type",
+      "column_id",
+      "column_label"
+    ]
+  },
+  "else": {
+    "properties": {
+      "title": false,
+      "task_type": false,
+      "column_id": false,
+      "column_label": false
+    }
+  }
+}

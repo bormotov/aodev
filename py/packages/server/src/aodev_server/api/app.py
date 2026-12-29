@@ -154,6 +154,14 @@ from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_CO
 from aodev_core.scenario_runs import ScenarioValidationError
 from aodev_core.session_panel import SessionPanel, SessionPanelStore
 from aodev_core.skill_refs import SkillRef, managed_skill_paths
+from aodev_core.task_session_links import (
+    CardAddress,
+    TaskChatProjectMismatch,
+    TaskChatRequest,
+    TaskChatRequestConflict,
+    TaskSessionLink,
+    TaskSessionLinkStore,
+)
 from aodev_core.user_input import UserInputPhase, parse_user_input_submission
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from aodev_store.mcp import McpRecordNotFound
@@ -261,6 +269,7 @@ from aodev_server.api.models.skill_install_targets import (
 from aodev_server.api.models.skill_patch import SkillPatch
 from aodev_server.api.models.system_config import SystemConfig
 from aodev_server.api.models.system_config_sources import SystemConfigSources
+from aodev_server.api.models.take_into_chat_input import TakeIntoChatInput
 from aodev_server.api.models.tool_approval_answer import ToolApprovalAnswer
 from aodev_server.api.skill_attachments import (
     InvalidSkillAttachment,
@@ -1015,15 +1024,22 @@ def create_app(
         and isinstance(store, TurnAdmissionStore)
     )
     board_state_store = (
-        store
-        if board_runs_supported
-        and store is turn_store
-        and isinstance(store, BoardSessionStateStore)
-        else None
+        store if store is turn_store and isinstance(store, BoardSessionStateStore) else None
     )
     board_launch_store = (
         board_store
-        if board_state_store is not None and isinstance(board_store, BoardSessionLaunchStore)
+        if board_runs_supported
+        and board_state_store is not None
+        and isinstance(board_store, BoardSessionLaunchStore)
+        else None
+    )
+    task_link_store = (
+        store
+        if settings.auth_enabled
+        and projects_supported
+        and board_store is store
+        and board_state_store is not None
+        and isinstance(store, TaskSessionLinkStore)
         else None
     )
     scenario_runs_supported = (
@@ -1187,6 +1203,8 @@ def create_app(
             capabilities.append("session-project-move")
         if board_store is not None:
             capabilities.append("project-kanban-board")
+        if task_link_store is not None:
+            capabilities.append("task-session-links")
         if board_runs_supported:
             capabilities.append("project-board-runs")
         if board_launch_store is not None:
@@ -3760,6 +3778,200 @@ def create_app(
             ],
         }
 
+    def _task_link_base(link: TaskSessionLink, available: bool, *, complete: bool) -> dict:
+        fields = {
+            "available": available,
+            "latest_at": link.latest_at,
+            "origins": list(dict.fromkeys(event.origin for event in link.events)),
+        }
+        if complete:
+            fields["events"] = [
+                {**asdict(event), "message_id": event.message_id if available else None}
+                for event in link.events
+            ]
+        return fields
+
+    async def _session_task_links(
+        session_ids: list[str], *, complete: bool = False
+    ) -> dict[str, list[dict]]:
+        assert task_link_store is not None and active_workspace_id is not None
+        links = await task_link_store.read_task_session_links(session_ids=session_ids)
+        states = await task_link_store.get_linked_task_states(
+            active_workspace_id, list({link.card.card_id for link in links})
+        )
+        groups: dict[str, list[dict]] = {}
+        ordered = sorted(links, key=lambda item: item.card.card_id)
+        ordered.sort(key=lambda item: item.latest_at, reverse=True)
+        for link in ordered:
+            state = states.get(link.card.card_id)
+            item = {
+                **asdict(link.card),
+                **_task_link_base(link, state is not None, complete=complete),
+            }
+            if state is not None:
+                item.update(
+                    title=state.card.title,
+                    task_type=state.card.task_type,
+                    column_id=state.card.column_id,
+                    column_label=state.column_label,
+                )
+            groups.setdefault(link.session_id, []).append(item)
+        return groups
+
+    async def _card_session_links(
+        card_ids: list[str], *, complete: bool = False
+    ) -> dict[str, list[dict]]:
+        assert task_link_store is not None
+        links = await task_link_store.read_task_session_links(card_ids=card_ids)
+        viewer = _viewer_author()
+        states = await _visible_board_sessions({link.session_id for link in links}, viewer)
+        groups: dict[str, list[dict]] = {}
+        ordered = sorted(links, key=lambda item: item.session_id)
+        ordered.sort(key=lambda item: item.latest_at, reverse=True)
+        for link in ordered:
+            state = states.get(link.session_id)
+            metadata = _board_session_metadata(state, viewer)
+            if state is not None:
+                metadata.setdefault("waiting_for_user", False)
+            item = {
+                "session_id": link.session_id,
+                **_task_link_base(link, state is not None, complete=complete),
+                **metadata,
+            }
+            groups.setdefault(link.card.card_id, []).append(item)
+        for items in groups.values():
+            items.sort(
+                key=lambda item: (
+                    not item.get("waiting_for_user", False),
+                    not bool(item.get("active_turn_id")),
+                )
+            )
+        return groups
+
+    def _task_link_page(request: Request, items: list[dict], key: str) -> Response:
+        raw_limit = request.query_params.get("limit", "50")
+        cursor = request.query_params.get("cursor")
+        try:
+            limit = int(raw_limit)
+            if not 1 <= limit <= 200:
+                raise ValueError
+            start = (
+                0
+                if cursor is None
+                else next(index + 1 for index, item in enumerate(items) if item[key] == cursor)
+            )
+        except (StopIteration, ValueError):
+            return _agent_validation_problem(
+                request, "invalid link pagination", ["limit", "cursor"]
+            )
+        page = items[start : start + limit]
+        return _json_response(
+            request,
+            {
+                "items": page,
+                "next_cursor": page[-1][key] if start + limit < len(items) else None,
+            },
+        )
+
+    async def list_session_tasks(request: Request) -> Response:
+        session_id = request.path_params["session_id"]
+        try:
+            session = await store.get(session_id)
+        except SessionNotFound:
+            return _session_not_found_problem(request, session_id)
+        if not await _can_access_session(_viewer_author(), session):
+            return _session_not_found_problem(request, session_id)
+        groups = await _session_task_links([session_id], complete=True)
+        return _task_link_page(request, groups.get(session_id, []), "card_id")
+
+    async def list_card_sessions(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        card = await boards.get_board_card(ws, project, request.path_params["card_id"])
+        groups = await _card_session_links([card.id], complete=True)
+        return _task_link_page(request, groups.get(card.id, []), "session_id")
+
+    async def resolve_board_card_owner(request: Request) -> Response:
+        assert task_link_store is not None
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        try:
+            address = await task_link_store.resolve_board_card_owner(
+                request.path_params["workspace_id"], request.path_params["card_id"]
+            )
+        except (BoardCardNotFound, BoardUnavailable, ProjectNotFound):
+            return _project_problem(
+                request, 404, "project_board_card_not_found", "Card unavailable"
+            )
+        return _json_response(request, asdict(address))
+
+    async def take_into_chat(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        payload = await _parse_board_body(request, TakeIntoChatInput)
+        if isinstance(payload, JSONResponse):
+            return payload
+        recipients = tuple(item.root for item in payload.recipient_ids or ())
+        if "recipient_ids" in payload.model_fields_set and (
+            not recipients or len(set(recipients)) != len(recipients)
+        ):
+            return _agent_validation_problem(
+                request, "invalid recipient selection", ["recipient_ids"]
+            )
+        viewer = _viewer_author()
+        try:
+            session = await store.get(payload.session_id)
+            if not await _can_access_session(viewer, session):
+                return _session_not_found_problem(request, payload.session_id)
+            if session.assignment is not None:
+                return _branch_problem(
+                    request, SessionBranchError("delegated_session_read_only", 409)
+                )
+            turn = await runner.start_task_chat(
+                TaskChatRequest(
+                    ws,
+                    CardAddress(project, request.path_params["card_id"]),
+                    payload.session_id,
+                    viewer,
+                    payload.request_id,
+                    recipients or None,
+                )
+            )
+        except SessionNotFound:
+            return _session_not_found_problem(request, payload.session_id)
+        except TaskChatProjectMismatch:
+            return _project_problem(
+                request, 409, "task_chat_project_mismatch", "Session is outside the card's project"
+            )
+        except TaskChatRequestConflict:
+            return _project_problem(
+                request, 409, "task_chat_request_conflict", "Request identifier already used"
+            )
+        except (SessionConflict, SessionBusy):
+            if len(session.agent_participants) > 1:
+                return _project_problem(request, 409, "answers_pending", "Answers pending")
+            return _project_problem(request, 409, "session_busy", "Session busy")
+        except ParticipantReferenceError:
+            return _command_validation_problem(request, "recipient is not a session member")
+        except ValueError as exc:
+            return _command_validation_problem(request, str(exc))
+        except KeyError as exc:
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/backend-not-found",
+                title="Backend not found",
+                status=404,
+                code="backend_not_found",
+                detail=str(exc),
+            )
+        dto = turn_to_dto(turn)
+        return _json_response(
+            request,
+            dto.model_dump(mode="json", exclude={"source"}),
+            status=202,
+            headers={"Location": f"/v1/sessions/{turn.session_id}/turns/{turn.id}"},
+        )
+
     async def get_board(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
     ) -> Response:
@@ -3773,6 +3985,11 @@ def create_app(
             )
             for card in payload["cards"]:
                 card.update(_board_card_summaries(launches.get(card["id"], ()), sessions, viewer))
+        if task_link_store is not None:
+            links = await _card_session_links([card["id"] for card in payload["cards"]])
+            for card in payload["cards"]:
+                items = links.get(card["id"], [])
+                card.update(linked_session_count=len(items), linked_sessions=items[:3])
         return _json_response(request, payload)
 
     async def rename_board_column(
@@ -3840,6 +4057,9 @@ def create_app(
                 {launch.session_id for launch in launches}, viewer
             )
             payload.update(_board_card_summaries(launches, sessions, viewer))
+        if task_link_store is not None:
+            items = (await _card_session_links([card.id])).get(card.id, [])
+            payload.update(linked_session_count=len(items), linked_sessions=items[:3])
         return _json_response(request, payload)
 
     async def update_board_card(
@@ -4398,9 +4618,14 @@ def create_app(
             else {}
         )
         items = []
+        linked = (
+            await _session_task_links([summary.id for summary in page.items])
+            if task_link_store is not None
+            else {}
+        )
         for summary in page.items:
             session = await store.get(summary.id)
-            items.append(await _session_detail(session, roles))
+            items.append(await _session_detail(session, roles, linked.get(session.id, [])))
         return _json_response(request, {"items": items, "next_cursor": page.cursor})
 
     async def get_session(request: Request) -> Response:
@@ -4413,7 +4638,9 @@ def create_app(
             return _session_not_found_problem(request, session_id)
         return _json_response(request, await _session_detail(session))
 
-    async def _session_detail(session: Session, roles: dict | None = None) -> dict:
+    async def _session_detail(
+        session: Session, roles: dict | None = None, task_links: list[dict] | None = None
+    ) -> dict:
         if (
             role_api is not None
             and session.agent is not None
@@ -4461,6 +4688,10 @@ def create_app(
         )
         if branch_store is not None and session.assignment is None:
             detail["branch_boundary"] = await branch_store.branch_boundary(session.id)
+        if task_link_store is not None:
+            if task_links is None:
+                task_links = (await _session_task_links([session.id])).get(session.id, [])
+            detail.update(task_link_count=len(task_links), linked_tasks=task_links[:3])
         return detail
 
     async def _reject_worker_input(request: Request) -> JSONResponse | None:
@@ -6320,6 +6551,25 @@ def create_app(
                     Route(card + "/finish", _board_route(finish_board_card), methods=["POST"]),
                 ]
             )
+            if task_link_store is not None:
+                routes.extend(
+                    [
+                        Route(
+                            "/v1/sessions/{session_id}/tasks", list_session_tasks, methods=["GET"]
+                        ),
+                        Route(
+                            "/v1/workspaces/{workspace_id}/board-cards/{card_id}",
+                            resolve_board_card_owner,
+                            methods=["GET"],
+                        ),
+                        Route(
+                            card + "/sessions", _board_route(list_card_sessions), methods=["GET"]
+                        ),
+                        Route(
+                            card + "/take-into-chat", _board_route(take_into_chat), methods=["POST"]
+                        ),
+                    ]
+                )
             if scenario_runs_supported:
                 routes.extend(
                     [

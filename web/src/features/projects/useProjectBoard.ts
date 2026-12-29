@@ -1,5 +1,6 @@
 import {
   skipToken,
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -11,6 +12,10 @@ type Api = ReturnType<typeof createApi>;
 type NewCard = components["schemas"]["ProjectBoardCardCreate"];
 type ColumnPatch = components["schemas"]["ProjectBoardColumnPatch"];
 type CardPatch = components["schemas"]["ProjectBoardCardPatch"];
+export type TaskChatTurn = components["schemas"]["Turn"] & {
+  user_message_id: string;
+};
+export type TakeIntoChatBody = components["schemas"]["TakeIntoChatInput"];
 type BoardChange =
   | { action: "create"; body: NewCard }
   | { action: "rename"; columnId: string; body: ColumnPatch }
@@ -119,6 +124,162 @@ export async function readBoardCard(
   });
   if (!result.data) throw new ApiError(result.response.status, result.error);
   return result.data;
+}
+
+export function cardOwnerKey(
+  baseUrl: string,
+  workspaceId: string,
+  cardId: string,
+) {
+  return ["board-card-owner", baseUrl, workspaceId, cardId] as const;
+}
+
+export function useBoardCardOwner(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string | null,
+  cardId: string | undefined,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: cardOwnerKey(baseUrl, workspaceId ?? "", cardId ?? ""),
+    queryFn:
+      workspaceId && cardId && enabled
+        ? async ({ signal }) => {
+            const result = await api.GET(
+              "/workspaces/{workspace_id}/board-cards/{card_id}",
+              {
+                params: {
+                  path: { workspace_id: workspaceId, card_id: cardId },
+                },
+                signal,
+              },
+            );
+            if (!result.data)
+              throw new ApiError(result.response.status, result.error);
+            return result.data;
+          }
+        : skipToken,
+    refetchOnMount: "always",
+  });
+}
+
+export function cardSessionsKey(
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+) {
+  return [
+    ...boardCardKey(baseUrl, workspaceId, projectId, cardId),
+    "sessions",
+  ] as const;
+}
+
+export function useBoardCardSessions(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+  enabled: boolean,
+  live = false,
+) {
+  return useInfiniteQuery({
+    queryKey: cardSessionsKey(baseUrl, workspaceId, projectId, cardId),
+    initialPageParam: "",
+    queryFn: enabled
+      ? async ({ pageParam, signal }) => {
+          const result = await api.GET(
+            `${boardPath}/cards/{card_id}/sessions`,
+            {
+              params: {
+                path: {
+                  workspace_id: workspaceId,
+                  project_id: projectId,
+                  card_id: cardId,
+                },
+                query: {
+                  ...(pageParam ? { cursor: pageParam } : {}),
+                },
+              },
+              signal,
+            },
+          );
+          if (!result.data)
+            throw new ApiError(result.response.status, result.error);
+          return result.data;
+        }
+      : skipToken,
+    getNextPageParam: (page) => page.next_cursor || undefined,
+    refetchOnMount: "always",
+    ...(enabled && live ? boardPolling : {}),
+  });
+}
+
+export function sessionTasksKey(
+  baseUrl: string,
+  workspaceId: string | null,
+  sessionId: string,
+) {
+  return ["session-tasks", baseUrl, workspaceId ?? "", sessionId] as const;
+}
+
+export function useAllSessionTasks(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string | null,
+  sessionId: string,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: sessionTasksKey(baseUrl, workspaceId, sessionId),
+    queryFn: enabled
+      ? async ({ signal }) => {
+          const all: components["schemas"]["LinkedTask"][] = [];
+          let cursor: string | undefined;
+          do {
+            const result = await api.GET("/sessions/{session_id}/tasks", {
+              params: {
+                path: { session_id: sessionId },
+                query: {
+                  ...(cursor ? { cursor } : {}),
+                },
+              },
+              signal,
+            });
+            if (!result.data)
+              throw new ApiError(result.response.status, result.error);
+            all.push(...result.data.items);
+            cursor = result.data.next_cursor || undefined;
+          } while (cursor);
+          return all;
+        }
+      : skipToken,
+    enabled,
+    refetchOnMount: "always",
+  });
+}
+
+export async function takeProjectBoardCardIntoChat(
+  api: Api,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+  body: TakeIntoChatBody,
+) {
+  const result = await api.POST(`${boardPath}/cards/{card_id}/take-into-chat`, {
+    params: {
+      path: {
+        workspace_id: workspaceId,
+        project_id: projectId,
+        card_id: cardId,
+      },
+    },
+    body,
+  });
+  if (!result.data) throw new ApiError(result.response.status, result.error);
+  return result.data as TaskChatTurn;
 }
 
 export function useBoardRuns(

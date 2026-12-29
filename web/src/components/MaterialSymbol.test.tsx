@@ -21,3 +21,14 @@ it("uses a bundled SVG and leaves the accessible name to the action", () => {
   expect(icon).toHaveAttribute("fill", "currentColor");
   expect(icon?.querySelector("path")?.getAttribute("d")).toMatch(/^M/);
 });
+it("rotates the left-pointing Take icon counterclockwise instead of mirroring it", () => {
+  const { container } = render(
+    <IconButton label="Take into chat">
+      <MaterialSymbol name="pan_tool_alt_left" />
+    </IconButton>,
+  );
+  expect(container.querySelector(".material-symbol path")).toHaveAttribute(
+    "transform",
+    "rotate(-90 480 -480)",
+  );
+});

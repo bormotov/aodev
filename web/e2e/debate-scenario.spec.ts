@@ -60,7 +60,9 @@ test("pauses a Debate, continues with staged edits, publishes, shows history and
   const cardLink = page.getByRole("link", { name: cardTitle });
   await expect(cardLink).toBeVisible();
   await cardLink.click();
-  await expect(page).toHaveURL(/\/panel\/board\/cards\/([^/]+)$/);
+  await expect(page).toHaveURL(
+    /\/panel\/board\/projects\/[^/]+\/cards\/([^/]+)$/,
+  );
   const cardId = /\/cards\/([^/]+)$/.exec(new URL(page.url()).hash)?.[1];
   expect(cardId).toBeTruthy();
 

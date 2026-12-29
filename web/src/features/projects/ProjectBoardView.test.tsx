@@ -296,6 +296,256 @@ it.each([
   expect(getCount(launchPath)).toBe(0);
 });
 
+const linkedSessions: components["schemas"]["LinkedSessionSummary"][] = [
+  {
+    session_id: "linked-waiting",
+    available: true,
+    latest_at: launchDate,
+    origins: ["creation", "take"],
+    title: "Waiting linked",
+    active_turn_id: "turn",
+    waiting_for_user: true,
+  },
+  {
+    session_id: "linked-running",
+    available: true,
+    latest_at: launchDate,
+    origins: ["run"],
+    title: "Running linked",
+    active_turn_id: "turn",
+    waiting_for_user: false,
+  },
+  {
+    session_id: "linked-unavailable",
+    available: false,
+    latest_at: launchDate,
+    origins: ["take_into_chat"],
+  },
+  {
+    session_id: "linked-fourth",
+    available: true,
+    latest_at: launchDate,
+    origins: ["run"],
+    title: "Fourth linked",
+    active_turn_id: null,
+    waiting_for_user: false,
+  },
+  {
+    session_id: "linked-fifth",
+    available: true,
+    latest_at: launchDate,
+    origins: ["creation"],
+    title: "Fifth linked",
+    active_turn_id: null,
+    waiting_for_user: false,
+  },
+];
+
+it("shows linked-session previews and a deduplicated paginated view with origins while keeping launch history separate", async () => {
+  const state = structuredClone(board);
+  Object.assign(state.cards[0], {
+    session_count: 4,
+    recent_sessions: summaries,
+    linked_session_count: 5,
+    linked_sessions: linkedSessions.slice(0, 3),
+  });
+  const sessionsPath = `${boardPath}/cards/card/sessions`;
+  const history = [
+    {
+      launch_id: "launch-1",
+      session_id: "launch-session",
+      task_type: "ideas",
+      created_at: launchDate,
+      available: true,
+      title: "Launch chat",
+      result_id: "result-1",
+    },
+  ];
+  const { getCount } = setup(
+    (_request, path) =>
+      path === sessionsPath
+        ? Response.json(
+            getCount(sessionsPath) === 1
+              ? {
+                  items: linkedSessions.slice(0, 3).map((item) => ({
+                    ...item,
+                    events: [
+                      {
+                        event_id: `event-${item.session_id}`,
+                        origin: item.origins[0],
+                        created_at: item.latest_at,
+                        message_id: item.available ? "message-1" : null,
+                      },
+                    ],
+                  })),
+                  next_cursor: "page-2",
+                }
+              : {
+                  items: linkedSessions.slice(1).map((item) => ({
+                    ...item,
+                    events: [
+                      {
+                        event_id: `event-${item.session_id}`,
+                        origin: item.origins[0],
+                        created_at: item.latest_at,
+                        message_id: item.available ? "message-1" : null,
+                      },
+                    ],
+                  })),
+                  next_cursor: null,
+                },
+          )
+        : path === launchPath
+          ? Response.json({ items: history })
+          : Response.json(state),
+    {
+      capabilities: [
+        ...runsCapability,
+        "project-board-session-summaries",
+        "task-session-links",
+        "scenario-runs-ideas",
+      ],
+    },
+  );
+  const article = await screen.findByRole("article", { name: "Write notes" });
+  expect(
+    within(article).queryByRole("button", { name: "Take into chat" }),
+  ).toBeNull();
+  expect(article.querySelectorAll(".board-session-preview")).toHaveLength(3);
+  expect(
+    within(article).getByRole("link", {
+      name: /Waiting linked.*Created here.*Taken by agent.*waiting for answer/i,
+    }),
+  ).toHaveAttribute("href", "#/sessions/linked-waiting");
+  expect(
+    within(article).queryByRole("link", {
+      name: /Old waiting chat/,
+    }),
+  ).toBeNull();
+  const overflow = within(article).getByRole("button", {
+    name: "Show linked sessions (+2)",
+  });
+  overflow.click();
+  const section = await within(article).findByRole("region", {
+    name: "Linked sessions",
+  });
+  await waitFor(() =>
+    expect(within(section).getAllByRole("listitem")).toHaveLength(3),
+  );
+  expect(
+    within(section).getByRole("link", {
+      name: /Waiting linked.*Created here.*Taken by agent.*waiting for answer/i,
+    }),
+  ).toHaveTextContent("Waiting linked");
+  expect(within(section).getByText("Created here")).toBeVisible();
+  expect(within(section).getByText("Taken by agent")).toBeVisible();
+  expect(
+    within(section).getByRole("img", {
+      name: /Chat unavailable.*Taken into chat/,
+    }),
+  ).toBeVisible();
+  expect(
+    within(section).queryByRole("link", { name: /Chat unavailable/ }),
+  ).toBeNull();
+  expect(getCount(launchPath)).toBe(0);
+  fireEvent.click(within(section).getByRole("button", { name: "Load more" }));
+  await waitFor(() =>
+    expect(within(section).getAllByRole("listitem")).toHaveLength(5),
+  );
+  expect(
+    within(section).getByRole("link", { name: /Fourth linked.*Run/i }),
+  ).toHaveTextContent("Fourth linked");
+  expect(
+    within(section).getByRole("link", {
+      name: /Fifth linked.*Created here/i,
+    }),
+  ).toHaveTextContent("Fifth linked");
+  expect(getCount(sessionsPath)).toBe(2);
+
+  const user = userEvent.setup();
+  await user.click(
+    within(article).getByRole("button", { name: "More actions Write notes" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Previous runs" }));
+  const historySection = await within(article).findByRole("region", {
+    name: "Previous runs",
+  });
+  await waitFor(() =>
+    expect(
+      within(historySection).getByRole("link", { name: /Launch chat/ }),
+    ).toBeInTheDocument(),
+  );
+  expect(within(historySection).getByText("Ideas result")).toBeVisible();
+  expect(getCount(launchPath)).toBe(1);
+  expect(
+    within(article).getByRole("region", { name: "Linked sessions" }),
+  ).toBeVisible();
+});
+
+it("keeps legacy previews and launch history without requests to new link endpoints when links are unsupported", async () => {
+  const state = structuredClone(board);
+  Object.assign(state.cards[0], {
+    session_count: 4,
+    recent_sessions: summaries,
+    linked_session_count: 5,
+    linked_sessions: linkedSessions,
+  });
+  const history = [
+    {
+      launch_id: "run-1",
+      session_id: "launch-session",
+      task_type: "task",
+      created_at: launchDate,
+      available: true,
+      title: "Legacy launch",
+    },
+  ];
+  const { fetch, getCount } = setup(
+    (_request, path) =>
+      path === launchPath
+        ? Response.json({ items: history })
+        : Response.json(state),
+    {
+      capabilities: [...runsCapability, "project-board-session-summaries"],
+    },
+  );
+  const article = await screen.findByRole("article", { name: "Write notes" });
+  expect(article.querySelectorAll(".board-session-preview")).toHaveLength(3);
+  expect(
+    within(article).getByRole("link", { name: /Old waiting chat/ }),
+  ).toBeVisible();
+  expect(
+    within(article).queryByRole("link", { name: /Waiting linked/ }),
+  ).toBeNull();
+  expect(
+    within(article).queryByRole("button", { name: "Take into chat" }),
+  ).toBeNull();
+  fireEvent.click(
+    within(article).getByRole("button", { name: "Show run history (+1)" }),
+  );
+  const section = await within(article).findByRole("region", {
+    name: "Previous runs",
+  });
+  expect(
+    await within(section).findByRole("link", { name: /Legacy launch/ }),
+  ).toBeVisible();
+  expect(getCount(`${boardPath}/cards/card/sessions`)).toBe(0);
+  const paths = (fetch.mock.calls as unknown as [Request][]).map(
+    ([request]) => new URL(request.url).pathname,
+  );
+  expect(
+    paths.some(
+      (path) =>
+        path.includes("/board-cards/") ||
+        path.endsWith("/tasks") ||
+        path.endsWith("/take-into-chat"),
+    ),
+  ).toBe(false);
+  expect(
+    within(article).queryByRole("button", { name: /Linked sessions/ }),
+  ).toBeNull();
+});
+
 it("puts the named agent marker before the linked sessions", async () => {
   const state = structuredClone(board);
   Object.assign(state.cards[0], {

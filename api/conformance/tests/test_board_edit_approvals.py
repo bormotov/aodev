@@ -74,7 +74,12 @@ def create_card(client: httpx.Client, session: dict, board: str, **arguments: ob
 
 
 def read_card(client: httpx.Client, board: str, card_id: str) -> dict:
-    return assert_json(client.get(f"{board}/cards/{card_id}"), 200, "project_board_card")
+    card = assert_json(client.get(f"{board}/cards/{card_id}"), 200, "project_board_card")
+    # Card comparisons in these tests track edits while linked turns change activity.
+    for session in card.get("linked_sessions", ()):
+        session.pop("active_turn_id", None)
+        session.pop("waiting_for_user", None)
+    return card
 
 
 def propose(client: httpx.Client, session: dict, card: dict, **edits: object) -> tuple[dict, dict]:

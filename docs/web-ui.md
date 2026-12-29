@@ -12,12 +12,54 @@ start a fresh session using the card description as the first user message. Canc
 returns to the board. Retrying the same launch input reuses its launch ID. If the card type changed,
 the dialog reloads it and asks you to review it before running again.
 
-With `project-board-session-summaries`, document icons link to up to three related chats.
+With `project-board-session-summaries`, document icons link to up to three related launch chats.
 Each link includes the chat title and launch time in its accessible name and tooltip. Activity markers show running
 and waiting sessions. Unavailable chats have muted icons. Select **+N** or **Previous runs** to
 see the complete history and saved results. Boards refresh on return, on focus and periodically
 while visible. Run history remains available on demand on servers that support runs without
 summaries.
+
+## Task and conversation links
+
+Servers advertising `task-session-links` expose each conversation's linked tasks and each card's
+linked conversations without changing launch-only counts or run history. In the conversation header
+the project chip links to the project page and keeps the `Project` tooltip without a visible prefix.
+Up to three linked task type icons follow the chip and precede the panel control; remaining links
+open from **+N**. Hints and accessible names include the task title, current status and origins
+(`Created here`, `Taken by agent`, `Taken into chat` or `Run`). A task in the conversation's current
+project opens in the board panel when that panel is available; other projects, projectless chats and
+unsupported panels open the owning full board focused on the card. Projectless chats keep task
+navigation, and the conversation draft stays intact when the panel opens in place.
+
+New panel card links carry the card's owning project alongside the session, tab and card. A legacy
+panel card address without an owner is resolved through the workspace card lookup before opening: a
+matching owner is normalized to the owner-qualified panel address, while another owner or a
+projectless chat replaces the address with the owning full board card route. Ambiguous, inaccessible
+or missing cards show unavailable instead of guessing by project name.
+
+Project and compact board cards use `linked_session_count` and `linked_sessions` when supported,
+showing up to three document icons with origin labels, activity markers, localized association time
+and unavailable entries. **+N** opens the complete inline linked-conversation list with pagination,
+origins and disabled unavailable entries while **Previous runs** keeps the separate newest-first
+launch history and saved results. On servers without the capability, the full board retains legacy
+launch previews through the existing run history endpoint and makes no link requests; the compact
+board keeps its launch-only detail view. Moving or deleting a session refreshes task, board and
+linked-session data, and historical links survive membership changes.
+
+The project Sessions table adds a Tasks column with direct full-board links. One task shows its type
+icon (with the type name as the icon tooltip) before its title link; multiple tasks use the same
+compact icon and **+N** overflow; no tasks leave an empty cell. Task links and overflow menus are
+keyboard and pointer operable without triggering the row menu or other row actions.
+
+The compact session board offers **Take into chat** as the leftmost card action in an eligible
+conversation in the card's current project, from both card rows and card details. It uses the
+left-pointing Take icon and directly posts the card title (followed by a blank line and the original
+description when nonblank) to the card's take-into-chat operation. It does not open the Run dialog or
+alter the composer draft, cursor, selection, recipients or backend. The accepted message appears once
+and continues through the normal turn stream; a lost or failed attempt reuses its request ID on retry,
+while a successful deliberate repeat uses a fresh ID. The action is hidden for unsupported servers or
+ineligible sessions (another project, delegated, active turn, waiting for input or running scenario)
+and is not offered on the full project board.
 
 ## UI modules and action placement
 
@@ -35,7 +77,8 @@ styling in `web/src/style.css`.
 - `just web-shots` writes deterministic review screenshots (conversation, chat commands, empty chat, System with
   its configuration snapshot, the Backends list, a selected backend, the Integrations catalog grouped into
   Native and MCP with selected native and MCP details, narrow viewport, Projects list and detail, project
-  boards, Board Run actions, project deletion confirmation, Skills management, Agent selection,
+  boards, linked task and session views, the Sessions Tasks column, Board Run actions, project deletion
+  confirmation, Skills management, Agent selection,
   inline board edit review with a long diff at desktop and narrow widths, and
   current attached Skill bodies across blue, brown and sand
   palettes in both themes) to the git-ignored `web/screenshots/`. It serves the built UI over fixed API
@@ -135,6 +178,10 @@ each request to its own participant.
   Projects at `#/projects` for paginated listing, creation, editing and confirmed deletion.
   Project directories are optional and workspace-relative. Direct navigation without support shows
   an unavailable state inside the shell and makes no project requests.
+- `task-session-links` gates header task icons, the Sessions Tasks column, linked-session previews
+  and lists, owner resolution for legacy panel addresses, and Take into chat. Without it those
+  controls are absent, no new link or take endpoints are requested, and only legacy run previews
+  and history remain.
 
 ## Settings relationship map
 

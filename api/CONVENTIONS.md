@@ -96,6 +96,8 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `project_board_result_not_found` | 404 | The result is missing, incomplete, inaccessible or owned by another project |
 | `project_board_creation_conflict` | 409 | The creation identifier was used with different input |
 | `project_board_run_conflict` | 409 | A launch identifier was reused with different input |
+| `task_chat_project_mismatch` | 409 | The conversation is outside the card's project |
+| `task_chat_request_conflict` | 409 | The same Take into chat key was used for another card or recipient selection |
 | `project_board_review_comment_not_found` | 404 | The Review thread is missing or inaccessible |
 | `project_board_review_comment_conflict` | 409 | The thread cannot accept this closure in its current state |
 | `project_board_debate_not_found` | 404 | The Debate run or board is unavailable in this scope |
@@ -224,6 +226,34 @@ then `project_board_take` or `project_board_finish` with a card ID as the
 workflow allows. The taker on an agent tool call is the active agent. Eligible
 turns with the bundled Skills can load `working-with-project-board` and the
 individual add, take and finish guides through `load_skill`.
+
+### Task and session links
+
+Check for `task-session-links`, which requires `projects` and `project-kanban-board`.
+Session detail and list include `task_link_count` and up to three `linked_tasks`. Board
+and card reads include `linked_session_count` and up to three `linked_sessions`.
+Counts are distinct endpoints, including unavailable endpoints. Tasks are sorted by latest
+association descending, then card ID ascending. Sessions prioritize waiting, running, then
+other sessions and sort within each tier by latest association descending, then session ID
+ascending. The existing launch counts, previews and history retain their launch semantics.
+
+Read complete pages at `GET /v1/sessions/{session_id}/tasks` and
+`GET /v1/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/sessions`.
+Each pair includes all events in descending time order, breaking ties by ascending event ID.
+Origins are `run`, `creation`, `take` and `take_into_chat`. Each event has its own ID.
+Message IDs refer to the linked session and are nullable. If a target is unavailable, omit
+its live metadata and redact message IDs. A move or detachment keeps the original card owner.
+Use `GET /v1/workspaces/{workspace_id}/board-cards/{card_id}` to resolve an unqualified
+historical address to its canonical card and project IDs. Missing, disabled, inaccessible and
+ambiguous cards yield the same 404.
+
+POST to the qualified card path with suffix `/take-into-chat`. The body contains only
+`session_id`, `request_id` and optional normal group `recipient_ids`. New admissions require
+the chat to belong to the project. The input is the literal card title, followed by two
+line breaks and the original description if nonblank. A successful admission takes Backlog
+work as the caller, starts an ordinary turn and records the link. The 202 response includes
+the Turn with its user message ID and Location. Matching requests replay that admission
+after an access check. A deliberate repeat uses a new request ID.
 
 ## OpenSpec projects
 

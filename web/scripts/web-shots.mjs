@@ -725,6 +725,159 @@ const board = {
     },
   ],
 };
+const linkedTaskSummaries = [
+  {
+    card_id: "launch-notes",
+    project_id: project.id,
+    available: true,
+    latest_at: T("2026-01-15T11:30:00Z"),
+    origins: ["creation", "take"],
+    title: "Draft launch notes",
+    task_type: "task",
+    column_id: "backlog",
+    column_label: "Backlog",
+  },
+  {
+    card_id: "review-dates",
+    project_id: project.id,
+    available: true,
+    latest_at: T("2026-01-15T11:20:00Z"),
+    origins: ["run"],
+    title:
+      "Confirm release dates with the release team before the publication window closes",
+    task_type: "bug",
+    column_id: "building",
+    column_label: "Building",
+  },
+  {
+    card_id: "handoff",
+    project_id: project.id,
+    available: false,
+    latest_at: T("2026-01-15T11:10:00Z"),
+    origins: ["take_into_chat"],
+  },
+  {
+    card_id: "design-ops",
+    project_id: emptyProject.id,
+    available: true,
+    latest_at: T("2026-01-15T11:00:00Z"),
+    origins: ["creation", "run"],
+    title: "Cross-project accessibility review and handoff checklist",
+    task_type: "feature",
+    column_id: "done",
+    column_label: "Done",
+  },
+  {
+    card_id: "fifth-task",
+    project_id: project.id,
+    available: true,
+    latest_at: T("2026-01-15T10:50:00Z"),
+    origins: ["take"],
+    title: "Fifth linked task",
+    task_type: "improvement",
+    column_id: "backlog",
+    column_label: "Backlog",
+  },
+];
+const linkedTaskDetails = linkedTaskSummaries.map((task, index) => ({
+  ...task,
+  events: task.origins.map((origin, originIndex) => ({
+    event_id: `task-event-${index}-${originIndex}`,
+    origin,
+    created_at: task.latest_at,
+    message_id: task.available ? `task-message-${index}` : null,
+  })),
+}));
+const linkedSessionSummaries = [
+  {
+    session_id: "sess-conv",
+    available: true,
+    latest_at: T("2026-01-15T11:40:00Z"),
+    origins: ["creation", "take"],
+    title: "Refactor the API client",
+    active_turn_id: null,
+    waiting_for_user: false,
+  },
+  {
+    session_id: "sess-review",
+    available: true,
+    latest_at: T("2026-01-15T11:35:00Z"),
+    origins: ["run"],
+    title: "Review the release checklist with the whole team before publishing",
+    active_turn_id: "turn-review",
+    waiting_for_user: true,
+  },
+  {
+    session_id: "sess-deleted",
+    available: false,
+    latest_at: T("2026-01-15T11:30:00Z"),
+    origins: ["take_into_chat"],
+  },
+  {
+    session_id: "sess-fourth",
+    available: true,
+    latest_at: T("2026-01-15T11:25:00Z"),
+    origins: ["run"],
+    title: "Fourth linked conversation",
+    active_turn_id: "turn-fourth",
+    waiting_for_user: false,
+  },
+  {
+    session_id: "sess-fifth",
+    available: true,
+    latest_at: T("2026-01-15T11:20:00Z"),
+    origins: ["creation"],
+    title: "Fifth linked conversation",
+    active_turn_id: null,
+    waiting_for_user: false,
+  },
+];
+const linkedSessionDetails = linkedSessionSummaries.map((item, index) => ({
+  ...item,
+  events: item.origins.map((origin, originIndex) => ({
+    event_id: `session-event-${index}-${originIndex}`,
+    origin,
+    created_at: item.latest_at,
+    message_id: item.available ? `session-message-${index}` : null,
+  })),
+}));
+const boardWithLinks = {
+  ...board,
+  cards: board.cards.map((card) =>
+    card.id === "launch-notes"
+      ? {
+          ...card,
+          linked_session_count: linkedSessionSummaries.length,
+          linked_sessions: linkedSessionSummaries.slice(0, 3),
+        }
+      : card,
+  ),
+};
+const projectTaskSessions = {
+  items: [
+    {
+      ...convSession,
+      task_link_count: linkedTaskSummaries.length,
+      linked_tasks: linkedTaskSummaries.slice(0, 3),
+    },
+    {
+      ...convSession,
+      id: "sess-single-task",
+      title:
+        "A long conversation title that wraps beside the task summary column",
+      task_link_count: 1,
+      linked_tasks: [linkedTaskSummaries[1]],
+    },
+    {
+      ...convSession,
+      id: "sess-no-task",
+      title: "No linked tasks",
+      task_link_count: 0,
+      linked_tasks: [],
+    },
+  ],
+  next_cursor: null,
+};
 const projectApiPath = `/v1/workspaces/${project.workspace_id}/projects`;
 const openspecPath = `${projectApiPath}/${project.id}/openspec`;
 const openspecState = {
@@ -843,11 +996,18 @@ function fixtures(url) {
   if (path === projectApiPath)
     return { items: [emptyProject, project], next_cursor: null };
   if (path === `${projectApiPath}/${project.id}`) return project;
-  if (path === `${projectApiPath}/${project.id}/board`) return board;
+  const activeBoard = info.capabilities.includes("task-session-links")
+    ? boardWithLinks
+    : board;
+  if (path === `${projectApiPath}/${project.id}/board`) return activeBoard;
   if (path === `${projectApiPath}/${project.id}/board/cards/launch-notes`)
-    return board.cards[0];
+    return activeBoard.cards[0];
   if (path === `${projectApiPath}/${project.id}/board/cards/launch-notes/runs`)
     return { items: [] };
+  if (
+    path === `${projectApiPath}/${project.id}/board/cards/launch-notes/sessions`
+  )
+    return { items: linkedSessionDetails, next_cursor: null };
   if (path === openspecPath) return openspecState;
   if (path === `${openspecPath}/archive`) return openspecArchive;
   if (path === `${openspecPath}/changes/add-openspec-panel`)
@@ -880,10 +1040,13 @@ function fixtures(url) {
   if (path === "/v1/roles") return { items: [role], next_cursor: null };
   if (path === "/v1/sessions") {
     if (url.searchParams.has("agent_id")) return affectedSessions;
+    if (currentShot.startsWith("project-tasks")) return projectTaskSessions;
     return currentShot.startsWith("board-edit-review")
       ? { items: [boardEditSession, ...sessions.items], next_cursor: null }
       : sessions;
   }
+  if (path === "/v1/sessions/sess-conv/tasks")
+    return { items: linkedTaskDetails, next_cursor: null };
   if (path === "/v1/sessions/sess-commands") return commandSession;
   if (path === "/v1/sessions/sess-commands/messages") return commandMessages;
   if (path === "/v1/sessions/sess-commands/commands") return commandCatalog;
@@ -901,7 +1064,17 @@ function fixtures(url) {
   const msg = path.match(/^\/v1\/sessions\/([^/]+)\/messages$/);
   if (msg) return msg[1] === "sess-conv" ? convMessages : emptyMessages;
   const one = path.match(/^\/v1\/sessions\/([^/]+)$/);
-  if (one) return one[1] === "sess-conv" ? convSession : emptySession;
+  if (one) {
+    if (one[1] === "sess-conv")
+      return info.capabilities.includes("task-session-links")
+        ? {
+            ...convSession,
+            task_link_count: linkedTaskSummaries.length,
+            linked_tasks: linkedTaskSummaries.slice(0, 3),
+          }
+        : convSession;
+    return emptySession;
+  }
   return null;
 }
 
@@ -1000,6 +1173,73 @@ const SUBJECTS = [
     projectBoard: true,
     waitSelector: ".project-new-chat",
     viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "task-links",
+    hash: "#/sessions/sess-conv/panel/board",
+    projectBoard: true,
+    taskLinks: true,
+    waitSelector: ".board-columns",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "task-links-narrow",
+    hash: "#/sessions/sess-conv/panel/board",
+    projectBoard: true,
+    taskLinks: true,
+    waitSelector: ".board-columns",
+    viewport: { width: 390, height: 844 },
+  },
+  {
+    name: "task-links-header-narrow",
+    hash: "#/sessions/sess-conv",
+    projectBoard: true,
+    taskLinks: true,
+    waitSelector: ".composer",
+    viewport: { width: 390, height: 844 },
+  },
+  {
+    name: "task-links-overflow",
+    hash: "#/sessions/sess-conv",
+    projectBoard: true,
+    taskLinks: true,
+    action: "open-task-overflow",
+    waitSelector: ".linked-task-menu",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "board-links",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    taskLinks: true,
+    waitSelector: ".project-board-columns",
+    viewport: { width: 1280, height: 900 },
+  },
+  {
+    name: "board-links-expanded",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    taskLinks: true,
+    action: "open-linked-sessions",
+    waitSelector: ".board-linked-sessions",
+    viewport: { width: 1280, height: 1000 },
+  },
+  {
+    name: "project-tasks",
+    hash: "#/projects/release-plan/sessions",
+    projectSettings: true,
+    taskLinks: true,
+    waitSelector: ".project-sessions-table",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "project-tasks-narrow",
+    hash: "#/projects/release-plan/sessions",
+    projectSettings: true,
+    taskLinks: true,
+    waitSelector: ".project-sessions-table",
+    viewport: { width: 600, height: 800 },
+    fullPage: true,
   },
   {
     name: "board-edit-review",
@@ -1251,11 +1491,14 @@ async function main() {
             "projects",
             "project-kanban-board",
             "project-board-runs",
+            "project-board-session-summaries",
+            "task-session-links",
             "session-panel",
             "openspec",
             "agent-roles",
           ].includes(capability),
       );
+      if (subject.taskLinks) info.capabilities.push("task-session-links");
       if (subject.action === "open-board-run")
         info.capabilities.push("project-board-runs");
       if (subject.action === "branch-draft")
@@ -1397,6 +1640,16 @@ async function main() {
           } else if (subject.action === "open-sidebar") {
             await page.getByRole("button", { name: "Sessions" }).click();
             await page.getByRole("navigation", { name: "Sessions" }).waitFor();
+          } else if (subject.action === "open-task-overflow") {
+            await page
+              .getByRole("button", { name: "Show all linked tasks (+2)" })
+              .click();
+            await page.waitForSelector(".linked-task-menu");
+          } else if (subject.action === "open-linked-sessions") {
+            await page
+              .getByRole("button", { name: "Show linked sessions (+2)" })
+              .click();
+            await page.waitForSelector(".board-linked-sessions");
           }
           // Wait for the app shell to render, then let layout settle (fonts).
           await page.waitForSelector("main", { timeout: 10_000 });

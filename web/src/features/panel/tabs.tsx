@@ -3,6 +3,7 @@ import type { components } from "../../api/schema";
 import { routeHref } from "../../app/routes";
 import type { ConnectionInfo } from "../connection/Connection";
 import { OpenSpecTab } from "../openspec/OpenSpecTab";
+import type { TaskChatTurn } from "../projects/useProjectBoard";
 import { supportsProjectBoard } from "../projects/useProjects";
 import { BoardTab } from "./BoardTab";
 
@@ -19,6 +20,7 @@ export interface PanelTabContext {
   changeHref: (name: string) => string;
   openspecHref: string;
   submitText: (text: string) => void;
+  onTakeIntoChat?: (turn: TaskChatTurn, text: string) => void;
   onUnauthorized: () => void;
 }
 
@@ -59,6 +61,7 @@ const boardTab: PanelTabDefinition = {
         cardHref={context.cardHref}
         boardHref={context.boardHref}
         sessionHref={(id) => routeHref({ name: "session", sessionId: id })}
+        onTakeIntoChat={context.onTakeIntoChat}
       />
     );
   },

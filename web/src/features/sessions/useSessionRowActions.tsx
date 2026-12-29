@@ -77,6 +77,8 @@ export function useSessionRowActions(
       else {
         onDeleted?.(id);
         client.invalidateQueries({ queryKey: ["sessions"] });
+        client.invalidateQueries({ queryKey: ["session-tasks"] });
+        client.invalidateQueries({ queryKey: ["project-board"] });
       }
     } catch {
       setError(ui.deleteError);
@@ -103,6 +105,8 @@ export function useSessionRowActions(
         else setError(ui.sessionMoveError);
         void client.invalidateQueries({ queryKey: ["session", id] });
         void client.invalidateQueries({ queryKey: ["sessions"] });
+        void client.invalidateQueries({ queryKey: ["session-tasks"] });
+        void client.invalidateQueries({ queryKey: ["project-board"] });
         return;
       }
       if (result.data) client.setQueryData(["session", id], result.data);
@@ -110,12 +114,16 @@ export function useSessionRowActions(
       await Promise.all([
         client.invalidateQueries({ queryKey: ["session", id] }),
         client.invalidateQueries({ queryKey: ["sessions"] }),
+        client.invalidateQueries({ queryKey: ["session-tasks"] }),
+        client.invalidateQueries({ queryKey: ["project-board"] }),
       ]);
       window.setTimeout(() => sessionMenuTriggers.current.get(id)?.focus(), 0);
     } catch {
       setError(ui.sessionMoveError);
       void client.invalidateQueries({ queryKey: ["session", id] });
       void client.invalidateQueries({ queryKey: ["sessions"] });
+      void client.invalidateQueries({ queryKey: ["session-tasks"] });
+      void client.invalidateQueries({ queryKey: ["project-board"] });
     } finally {
       movingSession.current = "";
       setMovingId("");

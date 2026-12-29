@@ -434,7 +434,9 @@ def set_board(client: httpx.Client, project: str, enabled: bool) -> None:
 def empty_card_read(client: httpx.Client, card: dict) -> dict:
     capabilities = client.get("/info").raise_for_status().json()["capabilities"]
     if "project-board-session-summaries" in capabilities:
-        return {**card, "session_count": 0, "recent_sessions": []}
+        card = {**card, "session_count": 0, "recent_sessions": []}
+    if "task-session-links" in capabilities:
+        card = {**card, "linked_session_count": 0, "linked_sessions": []}
     return card
 
 

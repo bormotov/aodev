@@ -1088,7 +1088,9 @@ async def test_successful_project_deletion_removes_disabled_board(tmp_path: Path
     await store.delete_project(*scope)
     with pytest.raises(ProjectNotFound):
         await store.is_board_enabled(*scope)
-    await store.create_project(project)
+    replacement = replace(project, id="replacement")
+    await store.create_project(replacement)
+    scope = (replacement.workspace_id, replacement.id)
     assert not await store.is_board_enabled(*scope)
     await store.set_board_enabled(*scope, True)
     replacement = await store.get_board(*scope)

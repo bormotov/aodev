@@ -68,6 +68,8 @@ class Code(Enum):
     project_board_column_not_found = "project_board_column_not_found"
     project_board_creation_conflict = "project_board_creation_conflict"
     project_board_run_conflict = "project_board_run_conflict"
+    task_chat_project_mismatch = "task_chat_project_mismatch"
+    task_chat_request_conflict = "task_chat_request_conflict"
     project_board_task_type_conflict = "project_board_task_type_conflict"
     project_board_move_conflict = "project_board_move_conflict"
     openspec_unavailable = "openspec_unavailable"

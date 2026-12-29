@@ -1562,7 +1562,7 @@ On servers advertising `projects` with an active workspace, New chat SHALL offer
 
 ### Requirement: Show a session's project
 
-The conversation header SHALL show the current project name when the session has a project and the name is available, as a chip without a visible "Project" prefix and with "Project" as its tooltip title. When the server supports the session panel and at least one panel tab is available for the session, the header SHALL offer a control beside the project name that opens and closes the panel. A failed project lookup SHALL leave the transcript and composer usable, and projectless or legacy sessions SHALL remain usable.
+The conversation header SHALL link the resolved project chip to its project page, keeping the Project tooltip and no visible prefix. Linked task icons SHALL follow the project and precede the existing panel toggle. Offer the toggle when session-panel and an eligible tab are available. Missing project details, projectless chats and older servers SHALL leave the conversation usable.
 
 #### Scenario: Open a session after a project rename
 
@@ -1588,7 +1588,7 @@ The conversation header SHALL show the current project name when the session has
 
 #### Scenario: The project board is unavailable
 
-- **WHEN** the project's board is disabled, or the server does not support boards or the session panel
+- **WHEN** the board is unavailable and no other panel tab is available, or the server does not support the session panel
 - **THEN** the header shows no panel control
 - **AND** the project name remains visible
 
@@ -2570,3 +2570,33 @@ Chat SHALL render a dedicated inline approval form for each pending board edit. 
 
 - **WHEN** a group conversation has several pending requests or an answer response is lost
 - **THEN** each action targets only its bound request, controls prevent duplicate submission, and reconciliation restores pending and completed reviews without losing the draft or duplicating entries
+
+### Requirement: Navigate linked tasks from chat
+
+With task-session-links the header SHALL show up to three linked task type icons and a +N menu for remaining tasks, omitting the group for zero. Hints and accessible labels SHALL identify each task's title, current status and link origins. The menu SHALL list all linked tasks. Projectless chats SHALL retain task navigation.
+
+#### Scenario: Open in context
+
+- **WHEN** a user selects a task belonging to the current project with an eligible board panel
+- **THEN** the panel opens on that card while the draft and current conversation remain intact
+
+#### Scenario: Historical or external task
+
+- **WHEN** the target belongs to a different project, the session has no project or the panel is unsupported
+- **THEN** the link opens the owning project's full board focused on the card
+- **AND** Back restores the same chat and reload preserves the destination
+
+#### Scenario: Many tasks
+
+- **WHEN** a session has five distinct linked tasks
+- **THEN** the header shows three task icons and +2, and the keyboard-accessible menu provides access to all five with origin and status information
+
+### Requirement: Tasks in project Sessions
+
+On supporting servers the project Sessions table SHALL include a Tasks column with direct links to the corresponding full project boards. A single link SHALL show the task type icon with the type name as the icon title before the task title. Multiple links SHALL use the header's compact icon and overflow pattern. No links SHALL leave an empty cell.
+
+#### Scenario: Cross-project row
+
+- **WHEN** a listed chat in B has links to tasks in A and B
+- **THEN** selecting each task focuses its correct board and selecting the conversation still opens the chat
+- **AND** overlays and links work by keyboard and touch without triggering the row action

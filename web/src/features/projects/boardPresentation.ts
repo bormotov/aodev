@@ -38,5 +38,6 @@ export function boardCapabilities(capabilities: readonly string[]) {
     types,
     results: ideas || review || debate,
     summaries: runs && capabilities.includes("project-board-session-summaries"),
+    taskSessionLinks: capabilities.includes("task-session-links"),
   };
 }

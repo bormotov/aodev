@@ -1,14 +1,19 @@
 import type { MouseEventHandler, ReactNode } from "react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
-import { IconButton } from "../../components/ui";
+import { Button, IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
-import { BoardRunHistoryList } from "./BoardSessionLinks";
+import {
+  BoardRunHistoryList,
+  BoardSessionPreview,
+  boardSessionPreview,
+  ExpandedBoardLinkedSessions,
+} from "./BoardSessionLinks";
 import { BoardTaker } from "./BoardTaker";
-import { boardActions } from "./boardPresentation";
+import { boardActions, boardCapabilities } from "./boardPresentation";
 
 type Card = components["schemas"]["ProjectBoardCard"];
 export type CardAction =
@@ -23,6 +28,7 @@ export function BoardCardContent({
   href,
   card,
   board,
+  workspaceId,
   pending,
   move,
   runEnabled = false,
@@ -30,6 +36,7 @@ export function BoardCardContent({
   reviewEnabled = false,
   debateEnabled = false,
   runs = [],
+  takeIntoChat,
   onTypeChange,
   onRun,
   sessionHref,
@@ -40,6 +47,7 @@ export function BoardCardContent({
   href: string;
   card: Card;
   board: Board;
+  workspaceId: string;
   pending: boolean;
   ideasEnabled?: boolean;
   reviewEnabled?: boolean;
@@ -47,6 +55,10 @@ export function BoardCardContent({
   move: (cardId: string, action: CardAction) => void;
   runEnabled?: boolean;
   runs?: History;
+  takeIntoChat?: {
+    pending: boolean;
+    onTake: () => void;
+  };
   onTypeChange?: (
     taskType: components["schemas"]["ProjectBoardTaskType"],
   ) => void;
@@ -65,6 +77,16 @@ export function BoardCardContent({
       source_column_id === card.column_id &&
       (action === "take" || action === "finish"),
   );
+  const linkedSessions = boardCapabilities(
+    connection.capabilities,
+  ).taskSessionLinks;
+  const sessionPreview = boardSessionPreview(card, linkedSessions);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const sessionsId = useId();
+  const preview =
+    linkedSessions && sessionPreview.linked && sessionPreview.show;
+  const expanded = sessionsOpen;
+  const togglePreview = () => setSessionsOpen((value) => !value);
   return (
     <>
       {card.description && (
@@ -101,6 +123,21 @@ export function BoardCardContent({
         </label>
       )}
       <div className="board-card-actions">
+        {takeIntoChat && (
+          <IconButton
+            className="board-take-into-chat"
+            label={ui.takeIntoChat}
+            variant="secondary"
+            disabled={pending || takeIntoChat.pending}
+            aria-busy={takeIntoChat.pending || undefined}
+            onClick={takeIntoChat.onTake}
+          >
+            <MaterialSymbol name="pan_tool_alt_left" />
+            {takeIntoChat.pending && (
+              <span className="sr-only">{ui.takingIntoChat}</span>
+            )}
+          </IconButton>
+        )}
         {actions.map(({ action }) => (
           <IconButton
             key={action}
@@ -129,6 +166,45 @@ export function BoardCardContent({
           </IconButton>
         )}
       </div>
+      {preview && (
+        <section className="board-card-sessions" aria-label={ui.linkedSessions}>
+          <div className="board-card-session-controls">
+            <BoardSessionPreview
+              previews={sessionPreview.previews}
+              count={sessionPreview.count}
+              linked
+              expanded={expanded}
+              controls={sessionsId}
+              toggle={togglePreview}
+            />
+            {sessionPreview.overflow === 0 && (
+              <Button
+                size="sm"
+                aria-controls={sessionsId}
+                aria-expanded={expanded}
+                aria-label={
+                  expanded ? ui.hideLinkedSessions : ui.linkedSessions
+                }
+                onClick={togglePreview}
+              >
+                {expanded ? ui.hideLinkedSessions : ui.linkedSessions}
+              </Button>
+            )}
+          </div>
+          <div id={sessionsId} hidden={!expanded}>
+            {expanded && (
+              <ExpandedBoardLinkedSessions
+                api={api}
+                baseUrl={connection.baseUrl}
+                workspaceId={workspaceId}
+                projectId={board.project_id}
+                cardId={card.id}
+                href={sessionHref}
+              />
+            )}
+          </div>
+        </section>
+      )}
       {runEnabled && runs.length > 0 && (
         <section aria-label={ui.boardRunHistory}>
           <h3>{ui.boardRunHistory}</h3>

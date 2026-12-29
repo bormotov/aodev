@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from aodev_core.authors import agent_author
 from aodev_core.board_edits import BoardCardEdit, BoardEditPreview, BoardEditStore
-from aodev_core.domain import Author, Session, ToolCall, ToolMode, ToolResult, ToolSpec
+from aodev_core.domain import (
+    AssistantMessage,
+    Author,
+    Session,
+    ToolCall,
+    ToolMode,
+    ToolResult,
+    ToolSpec,
+)
 from aodev_core.errors import ProjectNotFound, ToolArgumentError
 from aodev_core.kanban import (
+    BoardCard,
     BoardCardNotFound,
     BoardCreationConflict,
     BoardMoveConflict,
@@ -22,6 +31,12 @@ from aodev_core.kanban import (
     ProjectBoardStore,
 )
 from aodev_core.protocols import ProjectStore, SessionStore, Tool
+from aodev_core.task_session_links import (
+    TaskChatProjectMismatch,
+    TaskLinkSource,
+    TaskSessionLinkStore,
+    board_tool_session_references,
+)
 from aodev_store import SqliteSessionStore
 
 from aodev_server.tools import checked_arguments
@@ -48,7 +63,7 @@ def board_payload(board: ProjectBoard) -> dict[str, Any]:
 @dataclass(frozen=True, slots=True)
 class BoardTool:
     spec: ToolSpec
-    operation: Callable[[Mapping[str, Any]], Awaitable[dict[str, Any]]]
+    operation: Callable[[Mapping[str, Any], ToolCall], Awaitable[dict[str, Any]]]
 
     async def invoke(self, call: ToolCall) -> ToolResult:
         properties = self.spec.parameters["properties"]
@@ -61,8 +76,8 @@ class BoardTool:
         if description is not None and not isinstance(description, str):
             raise ToolArgumentError("description must be text or null")
         try:
-            result = await self.operation(arguments)
-        except (ProjectNotFound, BoardUnavailable):
+            result = await self.operation(arguments, call)
+        except (ProjectNotFound, BoardUnavailable, TaskChatProjectMismatch):
             raise ToolArgumentError("The session's project board is unavailable.") from None
         except BoardCardNotFound:
             raise ToolArgumentError("Card not found on the session's project board.") from None
@@ -97,7 +112,7 @@ class ProjectBoardUpdateTool:
         except BoardCardNotFound:
             raise ToolArgumentError("Card not found on the session's project board.") from None
         return BoardEditPreview.prepare(
-            edit,
+            replace(edit, card_id=card.id),
             card,
             revision,
             preview_id=preview_id,
@@ -157,6 +172,9 @@ def project_board_tools(
     actor: Author,
     *,
     task_types: tuple[BoardTaskType, ...] | None = None,
+    invoking_store: SessionStore | None = None,
+    session_id: str | None = None,
+    turn_id: str | None = None,
 ) -> tuple[Tool, ...]:
     if task_types is None:
         task_types = board_task_types(
@@ -164,13 +182,53 @@ def project_board_tools(
             scenarios=isinstance(store, SqliteSessionStore),
         )
 
-    async def inspect(arguments: Mapping[str, Any]) -> dict[str, Any]:
-        return board_payload(await store.get_board(workspace_id, project_id))
+    link_store = (
+        store if invoking_store is not None and isinstance(store, TaskSessionLinkStore) else None
+    )
 
-    async def add(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    async def source(call: ToolCall, operation_id: str | None = None) -> TaskLinkSource:
+        assert invoking_store is not None and session_id is not None
+        session = await invoking_store.get(session_id)
+        message_id = next(
+            (
+                message.id
+                for message in reversed(session.messages)
+                if isinstance(message, AssistantMessage)
+                and (turn_id is None or message.turn_id == turn_id)
+                and any(candidate.id == call.id for candidate in message.tool_calls)
+            ),
+            None,
+        )
+        return TaskLinkSource(
+            session_id, operation_id or json.dumps([message_id or turn_id, call.id]), message_id
+        )
+
+    async def card_result(card: BoardCard) -> dict[str, Any]:
+        result = asdict(card)
+        if link_store is not None:
+            links = await board_tool_session_references(store, [card.id])
+            result["linked_sessions"] = links[card.id]
+        return result
+
+    async def inspect(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
+        payload = board_payload(await store.get_board(workspace_id, project_id))
+        if link_store is not None:
+            linked = await board_tool_session_references(
+                store, [item["id"] for item in payload["cards"]]
+            )
+            for item in payload["cards"]:
+                item["linked_sessions"] = linked[item["id"]]
+        return payload
+
+    async def add(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
         task_type = arguments.get("task_type", BoardTaskType.TASK)
         if not isinstance(task_type, str) or task_type not in task_types:
             raise ToolArgumentError("task_type must be a supported type")
+        source_data = (
+            {"source": await source(call, arguments["creation_id"])}
+            if link_store is not None
+            else {}
+        )
         card = await store.create_board_card(
             workspace_id,
             project_id,
@@ -178,21 +236,25 @@ def project_board_tools(
             title=arguments["title"],
             description=arguments.get("description"),
             task_type=BoardTaskType(task_type),
+            **source_data,
         )
-        return asdict(card)
+        return await card_result(card)
 
-    async def take(arguments: Mapping[str, Any]) -> dict[str, Any]:
-        card = await store.take_board_card(workspace_id, project_id, arguments["card_id"], actor)
-        return asdict(card)
+    async def take(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
+        source_data = {"source": await source(call)} if link_store is not None else {}
+        card = await store.take_board_card(
+            workspace_id, project_id, arguments["card_id"], actor, **source_data
+        )
+        return await card_result(card)
 
-    async def finish(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    async def finish(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
         card = await store.finish_board_card(workspace_id, project_id, arguments["card_id"])
-        return asdict(card)
+        return await card_result(card)
 
     def bind(
         name: str,
         description: str,
-        operation: Callable[[Mapping[str, Any]], Awaitable[dict[str, Any]]],
+        operation: Callable[[Mapping[str, Any], ToolCall], Awaitable[dict[str, Any]]],
         required: tuple[str, ...] = (),
         optional: Mapping[str, Any] | None = None,
     ) -> BoardTool:
@@ -247,6 +309,7 @@ async def board_tools_for_turn(
     *,
     task_types: tuple[BoardTaskType, ...] | None = None,
     review_available: bool = False,
+    turn_id: str | None = None,
 ) -> tuple[Tool, ...]:
     if (
         mode is ToolMode.none
@@ -264,7 +327,14 @@ async def board_tools_for_turn(
             scenarios=isinstance(store, SqliteSessionStore),
         )
     tools = project_board_tools(
-        store, project.workspace_id, project.id, agent_author(agent_id), task_types=task_types
+        store,
+        project.workspace_id,
+        project.id,
+        agent_author(agent_id),
+        task_types=task_types,
+        invoking_store=store,
+        session_id=session.id,
+        turn_id=turn_id,
     )
     if review_available and session.assignment is None and isinstance(store, BoardEditStore):
         tools += (

@@ -95,17 +95,19 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
     .getByLabel("Description (optional)")
     .fill("Keep this exact run brief.");
   await page.getByRole("button", { name: "Add card" }).click();
-  const take = backlog.getByRole("button", { name: "Take" });
+  const take = backlog.getByRole("button", { name: "Take", exact: true });
   await expect(take.locator("svg path")).toBeVisible();
   await expect(
     backlog.getByRole("heading", { level: 3, name: cardTitle }),
   ).toHaveCSS("margin-block", "0px");
   await take.click();
   const inProgress = panel.getByRole("region", { name: "In progress" });
-  const card = inProgress.getByRole("link", { name: cardTitle });
+  const card = inProgress.getByRole("link", { name: cardTitle, exact: true });
   await expect(card).toBeVisible();
   await card.click();
-  await expect(page).toHaveURL(/\/panel\/board\/cards\/[^/]+$/);
+  await expect(page).toHaveURL(
+    /\/panel\/board\/projects\/[^/]+\/cards\/[^/]+$/,
+  );
   await expect(panel.getByRole("heading", { name: cardTitle })).toBeVisible();
 
   await page.reload();
@@ -390,8 +392,10 @@ test("launches from the project board and shows the linked chat after returning"
   await page.getByRole("button", { name: "Open panel" }).click();
   await expect(page).toHaveURL(/\/panel\/board$/);
   const panel = page.getByRole("tabpanel");
-  await panel.getByRole("link", { name: "Write release notes" }).click();
-  await expect(page).toHaveURL(/\/panel\/board\/cards\/.+$/);
+  await panel
+    .getByRole("link", { name: "Write release notes", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/panel\/board\/projects\/[^/]+\/cards\/.+$/);
   await panel.getByRole("button", { name: "Run", exact: true }).click();
   const panelDialog = page.getByRole("dialog", {
     name: "Run “Write release notes”",

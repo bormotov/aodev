@@ -14,6 +14,18 @@
     "session_participants"
   ],
   "properties": {
+    "task_link_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Distinct linked endpoints. Present on reads with task-session-links."
+    },
+    "linked_tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/linked_task_summary.json"
+      },
+      "maxItems": 3
+    },
     "id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,128}$",
@@ -210,6 +222,10 @@
       "$ref": "https://aodev.dev/schemas/scenario_progress.json",
       "description": "Current Ideas, Review or Debate scenario progress, when present."
     }
+  },
+  "dependentRequired": {
+    "task_link_count": ["linked_tasks"],
+    "linked_tasks": ["task_link_count"]
   },
   "additionalProperties": false,
   "$defs": {

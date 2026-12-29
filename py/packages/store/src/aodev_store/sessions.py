@@ -101,6 +101,21 @@ from aodev_core.openspec import OpenSpecSessionEvent
 from aodev_core.protocols import Clock, IdGenerator, ResolveSkillAttachments
 from aodev_core.runtime import SystemClock, Uuid4IdGenerator
 from aodev_core.session_panel import BoardSessionEvent, SessionPanel
+from aodev_core.task_session_links import (
+    CardAddress,
+    LinkedTaskState,
+    TaskChatAdmission,
+    TaskChatProjectMismatch,
+    TaskChatReceipt,
+    TaskChatRequest,
+    TaskChatRequestConflict,
+    TaskLinkEvent,
+    TaskLinkOrigin,
+    TaskLinkSource,
+    TaskSessionLink,
+    task_chat_text,
+    validate_task_chat_admission,
+)
 from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
 from aodev_core.user_input import (
     UserInputAnswer,
@@ -145,6 +160,7 @@ class _Record:
     participants: tuple[SessionParticipant, ...] = ()
     selected_participant_ids: tuple[str, ...] = ()
     pending_turn_ids: tuple[str, ...] = ()
+    task_title_eligible: bool = False
 
     @property
     def role_ids(self) -> tuple[str, ...]:
@@ -203,6 +219,16 @@ class InMemorySessionStore:
         self._roles: dict[RoleId, AgentRole] = {}
         self._integrations: dict[str, IntegrationSettings] = {}
         self._projects: dict[str, Project] = {}
+        self._project_ids: set[str] = set()
+        self._session_ids: set[str] = set()
+        self._board_card_ids: set[str] = set()
+        self._board_card_owners: dict[str, str] = {}
+        self._task_event_ids: set[str] = set()
+        self._task_links: dict[tuple[str, str], TaskSessionLink] = {}
+        self._task_operations: set[tuple[str, str, TaskLinkOrigin, str]] = set()
+        self._task_cards_by_session: dict[str, set[str]] = {}
+        self._task_sessions_by_card: dict[str, set[str]] = {}
+        self._task_chat_receipts: dict[tuple[str, Author, str], TaskChatReceipt] = {}
         self._board_columns: dict[str, dict[ColumnRole, BoardColumn]] = {}
         self._board_cards: dict[str, dict[str, _BoardCardRecord]] = {}
         self._board_creations: dict[str, dict[str, str]] = {}
@@ -232,16 +258,24 @@ class InMemorySessionStore:
         if self._closed:
             raise StorageError("store is closed")
 
+    def _allocate_resource_id(self, reserved: set[str]) -> str:
+        for _ in range(8):
+            candidate = self._ids.new_id()
+            if candidate not in reserved:
+                return candidate
+        raise StorageError("could not allocate an unused resource identifier")
+
     async def create_project(self, project: Project) -> Project:
         self._ensure_open()
         if project.board_enabled:
             raise ValueError("new projects start with the board disabled")
         if project.openspec_enabled:
             raise ValueError("new projects start with OpenSpec disabled")
-        if project.id in self._projects:
+        if project.id in self._project_ids:
             raise ProjectConflict(project.id)
         project = replace(project, name=project.name.strip())
         self._require_available_project_name(project)
+        self._project_ids.add(project.id)
         self._projects[project.id] = project
         return project
 
@@ -353,7 +387,21 @@ class InMemorySessionStore:
             raise ProjectInUse(project_id)
         del self._projects[project_id]
         self._board_columns.pop(project_id, None)
-        self._board_cards.pop(project_id, None)
+        for card_id in self._board_cards.pop(project_id, {}):
+            del self._board_card_owners[card_id]
+            for session_id in self._task_sessions_by_card.pop(card_id, ()):
+                del self._task_links[(card_id, session_id)]
+                self._task_cards_by_session[session_id].discard(card_id)
+        self._task_operations = {
+            operation
+            for operation in self._task_operations
+            if operation[0] in self._board_card_owners
+        }
+        self._task_chat_receipts = {
+            key: receipt
+            for key, receipt in self._task_chat_receipts.items()
+            if receipt.request.card.project_id != project_id
+        }
         self._board_creations.pop(project_id, None)
         self._board_feed.pop(project_id, None)
 
@@ -419,6 +467,159 @@ class InMemorySessionStore:
         self._record_board_event(project_id)
         return updated
 
+    async def resolve_board_card_owner(self, workspace_id: str, card_id: str) -> CardAddress:
+        project_id = self._board_card_owners.get(card_id)
+        if project_id is not None:
+            project = self._projects.get(project_id)
+            if project and project.workspace_id == workspace_id and project.board_enabled:
+                return CardAddress(project_id, card_id)
+        raise BoardCardNotFound("card is unavailable")
+
+    async def read_task_session_links(
+        self, *, session_ids: Sequence[str] = (), card_ids: Sequence[str] = ()
+    ) -> tuple[TaskSessionLink, ...]:
+        if session_ids:
+            keys = (
+                (card_id, session_id)
+                for session_id in dict.fromkeys(session_ids)
+                for card_id in self._task_cards_by_session.get(session_id, ())
+            )
+        else:
+            keys = (
+                (card_id, session_id)
+                for card_id in dict.fromkeys(card_ids)
+                for session_id in self._task_sessions_by_card.get(card_id, ())
+            )
+        return tuple(self._task_links[key] for key in keys)
+
+    async def get_linked_task_states(
+        self, workspace_id: str, card_ids: Sequence[str]
+    ) -> dict[str, LinkedTaskState]:
+        states = {}
+        for card_id in card_ids:
+            project_id = self._board_card_owners.get(card_id)
+            if project_id is None:
+                continue
+            project = self._projects[project_id]
+            if project.workspace_id != workspace_id or not project.board_enabled:
+                continue
+            card = self._board_cards[project_id][card_id].current
+            column = next(
+                column
+                for column in self._board_columns[project_id].values()
+                if column.id == card.column_id
+            )
+            states[card_id] = LinkedTaskState(card, column.label)
+        return states
+
+    def _require_task_link_membership(self, session_id: str, project_id: str) -> _Record:
+        record = self._sessions.get(session_id)
+        if record is None:
+            raise SessionNotFound(session_id)
+        if record.project_id != project_id:
+            raise TaskChatProjectMismatch("session is outside the card's project")
+        return record
+
+    def _prepare_task_event(self, origin: TaskLinkOrigin, source: TaskLinkSource) -> TaskLinkEvent:
+        return TaskLinkEvent(
+            self._allocate_resource_id(self._task_event_ids),
+            origin,
+            self._clock.now().isoformat(),
+            source.message_id,
+        )
+
+    def _write_task_link(
+        self, project_id: str, card: BoardCard, source: TaskLinkSource, event: TaskLinkEvent
+    ) -> None:
+        key = (card.id, source.session_id)
+        link = self._task_links.get(key)
+        if link is None:
+            link = TaskSessionLink(
+                CardAddress(project_id, card.id),
+                source.session_id,
+                event.created_at,
+                event.created_at,
+                (),
+            )
+            self._task_cards_by_session.setdefault(source.session_id, set()).add(card.id)
+            self._task_sessions_by_card.setdefault(card.id, set()).add(source.session_id)
+        events = sorted((*link.events, event), key=lambda item: item.event_id)
+        events.sort(key=lambda item: item.created_at, reverse=True)
+        self._task_links[key] = replace(
+            link,
+            latest_at=max(link.latest_at, event.created_at),
+            events=tuple(events),
+        )
+        self._task_operations.add((card.id, source.session_id, event.origin, source.operation_id))
+        self._task_event_ids.add(event.event_id)
+        record = self._sessions[source.session_id]
+        if record.task_title_eligible:
+            self._sessions[source.session_id] = replace(
+                record,
+                title=card.title,
+                task_title_eligible=False,
+                updated_at=max(record.updated_at, datetime.fromisoformat(event.created_at)),
+            )
+
+    @staticmethod
+    def _task_chat_key(request: TaskChatRequest) -> tuple[str, Author, str]:
+        return request.session_id, request.actor, request.request_id
+
+    def _task_chat_receipt(self, request: TaskChatRequest) -> TaskChatReceipt | None:
+        receipt = self._task_chat_receipts.get(self._task_chat_key(request))
+        if receipt is not None and receipt.request != request:
+            raise TaskChatRequestConflict("request identifier already used with different input")
+        return receipt
+
+    async def get_task_chat_receipt(self, request: TaskChatRequest) -> TaskChatReceipt | None:
+        self._board_card_record(request.workspace_id, request.card.project_id, request.card.card_id)
+        return self._task_chat_receipt(request)
+
+    async def admit_task_chat(
+        self,
+        request: TaskChatRequest,
+        turn: Turn,
+        message: UserMessage,
+        *,
+        expected_count: int,
+        selected_recipients: Sequence[str] = (),
+        queued_turns: Sequence[Turn] = (),
+    ) -> TaskChatAdmission:
+        project_id = request.card.project_id
+        card = self._board_card_record(
+            request.workspace_id, project_id, request.card.card_id
+        ).current
+        if (receipt := self._task_chat_receipt(request)) is not None:
+            return TaskChatAdmission(receipt, None)
+        validate_task_chat_admission(request, turn, message)
+        self._require_task_link_membership(request.session_id, project_id)
+        source = TaskLinkSource(request.session_id, request.request_id, message.id)
+        event = self._prepare_task_event(TaskLinkOrigin.TAKE_INTO_CHAT, source)
+        message = replace(message, content=(TextPart(task_chat_text(card)),))
+        # In-memory admission commits only after validation and does not yield.
+        if selected_recipients:
+            await self.admit_group_turn(
+                turn,
+                message,
+                expected_count=expected_count,
+                recipient_ids=selected_recipients,
+                queued_turns=queued_turns,
+            )
+        else:
+            await self.admit_turn(turn, message, expected_count=expected_count)
+        columns = self._board_columns[project_id]
+        if card.column_id == columns[ColumnRole.BACKLOG].id:
+            self._write_board_card(
+                project_id,
+                replace(card, column_id=columns[ColumnRole.IN_PROGRESS].id, taker=request.actor),
+            )
+        else:
+            self._record_board_event(project_id)
+        self._write_task_link(project_id, card, source, event)
+        receipt = TaskChatReceipt(request, turn)
+        self._task_chat_receipts[self._task_chat_key(request)] = receipt
+        return TaskChatAdmission(receipt, message)
+
     async def create_board_card(
         self,
         workspace_id: str,
@@ -428,6 +629,7 @@ class InMemorySessionStore:
         title: str,
         description: str | None = None,
         task_type: BoardTaskType = BoardTaskType.TASK,
+        source: TaskLinkSource | None = None,
     ) -> BoardCard:
         self._require_enabled_board(workspace_id, project_id)
         if not creation_id.strip():
@@ -445,15 +647,23 @@ class InMemorySessionStore:
             ):
                 raise BoardCreationConflict("creation identifier already used with different input")
             return record.current
+        event = None
+        if source is not None:
+            self._require_task_link_membership(source.session_id, project_id)
+            event = self._prepare_task_event(TaskLinkOrigin.CREATION, source)
         card = BoardCard(
-            self._ids.new_id(),
+            self._allocate_resource_id(self._board_card_ids),
             self._board_columns[project_id][ColumnRole.BACKLOG].id,
             title,
             description,
             task_type=task_type,
         )
+        self._board_card_ids.add(card.id)
+        self._board_card_owners[card.id] = project_id
         creations[creation_id] = card.id
         cards[card.id] = _BoardCardRecord(card, card)
+        if source is not None and event is not None:
+            self._write_task_link(project_id, card, source, event)
         self._record_board_event(project_id)
         return card
 
@@ -508,9 +718,29 @@ class InMemorySessionStore:
         return updated
 
     async def take_board_card(
-        self, workspace_id: str, project_id: str, card_id: str, taker: Author
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        taker: Author,
+        *,
+        source: TaskLinkSource | None = None,
     ) -> BoardCard:
-        return self._move_board_card(workspace_id, project_id, card_id, BoardAction.TAKE, taker)
+        event = None
+        if source is not None:
+            self._require_task_link_membership(source.session_id, project_id)
+            if (
+                card_id,
+                source.session_id,
+                TaskLinkOrigin.TAKE,
+                source.operation_id,
+            ) in self._task_operations:
+                return self._board_card_record(workspace_id, project_id, card_id).current
+            event = self._prepare_task_event(TaskLinkOrigin.TAKE, source)
+        card = self._move_board_card(workspace_id, project_id, card_id, BoardAction.TAKE, taker)
+        if source is not None and event is not None:
+            self._write_task_link(project_id, card, source, event)
+        return card
 
     async def finish_board_card(
         self, workspace_id: str, project_id: str, card_id: str
@@ -962,13 +1192,16 @@ class InMemorySessionStore:
             if agent.workspace_id not in (None, workspace_id):
                 raise AgentNotFound(agent.id)
             agent_scope = workspace_id
+        session_id = self._allocate_resource_id(self._session_ids)
         successor_id = self._inline_successors.get(agent.id)
         successor = self._agents.get(successor_id) if successor_id is not None else None
         if successor is not None and not successor.archived:
             if successor.is_eligible_in_workspace(agent_scope):
                 agent = replace(agent, id=successor.id)
                 self._agents[successor.id] = self._agent_record(agent, successor)
-                return self._insert_session(successor.id, title, project_id, selected_role_ids)
+                return self._insert_session(
+                    successor.id, title, project_id, selected_role_ids, session_id=session_id
+                )
 
         current = self._agents.get(agent.id)
         if current is not None and not current.archived:
@@ -976,7 +1209,9 @@ class InMemorySessionStore:
                 self._agents[agent.id] = self._agent_record(agent, current)
                 if successor is not None and not successor.archived:
                     del self._inline_successors[agent.id]
-                return self._insert_session(agent.id, title, project_id, selected_role_ids)
+                return self._insert_session(
+                    agent.id, title, project_id, selected_role_ids, session_id=session_id
+                )
             if project_id is not None:
                 raise AgentNotFound(agent.id)
 
@@ -989,7 +1224,9 @@ class InMemorySessionStore:
             self._inline_successors[agent.id] = snapshot.id
         elif successor is not None and not successor.archived:
             del self._inline_successors[agent.id]
-        return self._insert_session(snapshot.id, title, project_id, selected_role_ids)
+        return self._insert_session(
+            snapshot.id, title, project_id, selected_role_ids, session_id=session_id
+        )
 
     @staticmethod
     def _agent_record(config: AgentConfig, current: Agent | None = None) -> Agent:
@@ -1112,8 +1349,9 @@ class InMemorySessionStore:
         role_ids: tuple[str, ...] = (),
         *,
         members: Sequence[SessionAgentMemberConfig] | None = None,
+        session_id: str | None = None,
     ) -> Session:
-        session_id = self._ids.new_id()
+        session_id = session_id or self._allocate_resource_id(self._session_ids)
         now = self._clock.now()
         if members is None:
             agent_members = (
@@ -1151,6 +1389,7 @@ class InMemorySessionStore:
             id=session_id,
             agent_id=agent_id,
             title=title or "",
+            task_title_eligible=title is None,
             messages=(),
             created_at=now,
             updated_at=now,
@@ -1158,6 +1397,7 @@ class InMemorySessionStore:
             participants=participants,
             selected_participant_ids=tuple(member.id for member in agent_members),
         )
+        self._session_ids.add(session_id)
         self._sessions[session_id] = record
         return Session(
             id=session_id,
@@ -2592,6 +2832,7 @@ class InMemorySessionStore:
         changes: dict[str, object] = {}
         if title is not None:
             changes["title"] = title
+            changes["task_title_eligible"] = False
         if project_changed:
             changes["project_id"] = project_id
         if panel is not None:
@@ -2614,6 +2855,11 @@ class InMemorySessionStore:
         if session_id not in self._sessions:
             raise SessionNotFound(session_id)
         del self._sessions[session_id]
+        self._task_chat_receipts = {
+            key: receipt
+            for key, receipt in self._task_chat_receipts.items()
+            if key[0] != session_id
+        }
         self._tool_approvals = {
             approval_id: approval
             for approval_id, approval in self._tool_approvals.items()

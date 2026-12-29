@@ -267,6 +267,7 @@ export function App() {
           sessionId={route.sessionId}
           panelTab={route.panelTab}
           cardId={route.cardId}
+          cardProjectId={route.cardProjectId}
           changeName={route.changeName}
           onUnauthorized={unauthorized}
           onMissing={setMissingSession}

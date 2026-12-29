@@ -60,7 +60,9 @@ test("creates a Review card, revises it, closes a blocker, publishes, reuses and
   const cardLink = page.getByRole("link", { name: publicationTitle });
   await expect(cardLink).toBeVisible();
   await cardLink.click();
-  await expect(page).toHaveURL(/\/panel\/board\/cards\/([^/]+)$/);
+  await expect(page).toHaveURL(
+    /\/panel\/board\/projects\/[^/]+\/cards\/([^/]+)$/,
+  );
   const cardId = /\/cards\/([^/]+)$/.exec(new URL(page.url()).hash)?.[1];
   expect(cardId).toBeTruthy();
 
