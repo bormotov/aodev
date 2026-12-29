@@ -9,6 +9,14 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from board_workflow import (
+    action_schema,
+    finish_card,
+    has_task_result_history,
+    run_schema,
+    take_card,
+    workflow_url,
+)
 from conftest import auth_headers, settings_write_url
 from test_user_input import validator
 
@@ -437,6 +445,8 @@ def empty_card_read(client: httpx.Client, card: dict) -> dict:
         card = {**card, "session_count": 0, "recent_sessions": []}
     if "task-session-links" in capabilities:
         card = {**card, "linked_session_count": 0, "linked_sessions": []}
+    if "task-result-history" in capabilities:
+        card = {"active_workers": [], "result_count": 0, **card}
     return card
 
 
@@ -464,7 +474,8 @@ def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> No
             ("done", "Done"),
         ]
         assert len({column["id"] for column in initial["columns"]}) == 3
-        assert initial["transitions"] == [
+        capable = has_task_result_history(client)
+        legacy_transitions = [
             {
                 "source_column_id": backlog["id"],
                 "action": "take",
@@ -476,6 +487,9 @@ def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> No
                 "destination_column_id": done["id"],
             },
         ]
+
+        if not capable:
+            assert initial["transitions"] == legacy_transitions
 
         cards = f"{board}/cards"
         body = {"creation_id": uuid4().hex, "title": "Write notes", "description": "Meeting"}
@@ -492,14 +506,21 @@ def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> No
             409,
             "project_board_creation_conflict",
         )
-        assert_problem(client.post(f"{card_path}/finish"), 409, "project_board_move_conflict")
+        assert_problem(
+            finish_card(client, card_path),
+            409,
+            "board_worker_conflict" if capable else "project_board_move_conflict",
+        )
         assert assert_json(client.get(card_path), 200, "project_board_card") == empty_card_read(
             client, card
         )
-        taken = assert_json(client.post(f"{card_path}/take"), 200, "project_board_card")
+        receipt = assert_json(take_card(client, card_path), 200, action_schema(client, "take"))
+        taken = receipt["card"] if capable else receipt
+        worker_id = receipt["worker"]["id"] if capable else "missing"
         assert taken["id"] == card["id"] and taken["column_id"] == doing["id"]
         assert taken["taker"]["kind"] == "human" and taken["taker"]["id"]
-        assert_problem(client.post(f"{card_path}/take"), 409, "project_board_move_conflict")
+        if not capable:
+            assert_problem(take_card(client, card_path), 409, "project_board_move_conflict")
 
         column_path = f"{board}/columns/{doing['id']}"
         assert_problem(
@@ -524,16 +545,23 @@ def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> No
             client.get(board),
             client.get(card_path),
             client.post(cards, json=body),
-            client.post(f"{card_path}/take"),
-            client.post(f"{card_path}/finish"),
+            take_card(client, card_path),
+            finish_card(client, card_path, worker_id),
             client.patch(column_path, headers=MERGE_PATCH, json={"label": "Others"}),
         ):
             assert_problem(response, 404, "project_board_unavailable")
         set_board(client, detail, True)
         assert assert_json(client.get(board), 200, "project_board") == current
-        finished = assert_json(client.post(f"{card_path}/finish"), 200, "project_board_card")
-        assert finished == {**taken, "column_id": done["id"]}
-        assert assert_json(client.post(cards, json=body), 201, "project_board_card") == finished
+        receipt = assert_json(
+            finish_card(client, card_path, worker_id), 200, action_schema(client, "finish")
+        )
+        finished = receipt["card"] if capable else receipt
+        assert finished["column_id"] == done["id"] and finished["taker"] == taken["taker"]
+        if capable:
+            assert finished["active_workers"] == [] and finished["result_count"] == 1
+        else:
+            assert finished == {**taken, "column_id": done["id"]}
+            assert assert_json(client.post(cards, json=body), 201, "project_board_card") == finished
         assert client.delete(detail).status_code == 204
         assert_problem(client.get(board), 404, "project_not_found")
     finally:
@@ -558,8 +586,8 @@ def test_project_board_access(
         foreign_card = f"{other}/cards/{card['id']}"
         for response in (
             client.get(foreign_card),
-            client.post(f"{foreign_card}/take"),
-            client.post(f"{foreign_card}/finish"),
+            take_card(client, foreign_card),
+            finish_card(client, foreign_card),
         ):
             assert_problem(response, 404, "project_board_card_not_found")
         assert_problem(
@@ -654,7 +682,7 @@ def test_project_board_card_types_and_run_history(
             )
             assert_problem(
                 client.post(
-                    f"{card_path}/runs",
+                    workflow_url(client, f"{card_path}/runs"),
                     json={
                         "launch_id": uuid4().hex,
                         "task_type": "debate",
@@ -691,19 +719,21 @@ def test_project_board_card_types_and_run_history(
                 "project_board_card",
             )
             launch = client.post(
-                f"{cards}/{blank_card['id']}/runs",
+                workflow_url(client, f"{cards}/{blank_card['id']}/runs"),
                 json={"launch_id": uuid4().hex, "task_type": "task", "agent_id": agent["id"]},
             )
             assert_problem(launch, 400, "validation_error")
 
         launch_body = {"launch_id": uuid4().hex, "task_type": "bug", "agent_id": agent["id"]}
-        launched_response = client.post(f"{card_path}/runs", json=launch_body)
-        launched = assert_json(launched_response, 201, "project_board_card_run")
+        launched_response = client.post(workflow_url(client, f"{card_path}/runs"), json=launch_body)
+        launched = assert_json(launched_response, 201, run_schema(client))
         sessions.append(launched["session_id"])
         assert launched["task_type"] == "bug"
         assert (
             assert_json(
-                client.post(f"{card_path}/runs", json=launch_body), 201, "project_board_card_run"
+                client.post(workflow_url(client, f"{card_path}/runs"), json=launch_body),
+                201,
+                run_schema(client),
             )
             == launched
         )
@@ -716,7 +746,7 @@ def test_project_board_card_types_and_run_history(
 
         assert_problem(
             client.post(
-                f"{card_path}/runs",
+                workflow_url(client, f"{card_path}/runs"),
                 json={**launch_body, "launch_id": uuid4().hex, "task_type": "feature"},
             ),
             409,
@@ -724,14 +754,16 @@ def test_project_board_card_types_and_run_history(
         )
         assert_problem(
             client.post(
-                f"{card_path}/runs",
+                workflow_url(client, f"{card_path}/runs"),
                 json={**launch_body, "agent_id": "unknown-agent", "launch_id": uuid4().hex},
             ),
             404,
             "agent_not_found",
         )
         assert_problem(
-            client.post(f"{card_path}/runs", json={**launch_body, "run_mode": "group"}),
+            client.post(
+                workflow_url(client, f"{card_path}/runs"), json={**launch_body, "run_mode": "group"}
+            ),
             400,
             "validation_error",
         )
@@ -750,7 +782,9 @@ def test_project_board_card_types_and_run_history(
             ],
         }
         group_run = assert_json(
-            client.post(f"{card_path}/runs", json=group_body), 201, "project_board_card_run"
+            client.post(workflow_url(client, f"{card_path}/runs"), json=group_body),
+            201,
+            run_schema(client),
         )
         sessions.append(group_run["session_id"])
         assert group_run["session_id"] != launched["session_id"]
@@ -774,7 +808,9 @@ def test_project_board_card_types_and_run_history(
             "project_board_card_not_found",
         )
         assert_problem(
-            client.post(f"{other_board}/cards/{card['id']}/runs", json=launch_body),
+            client.post(
+                workflow_url(client, f"{other_board}/cards/{card['id']}/runs"), json=launch_body
+            ),
             404,
             "project_board_card_not_found",
         )

@@ -4,7 +4,15 @@ from dataclasses import FrozenInstanceError, replace
 import pytest
 from aodev_core.board_results import SCENARIO_RESULT_KINDS, BoardResult, BoardResultSource
 from aodev_core.domain import Author
-from aodev_core.kanban import BoardTaskType
+from aodev_core.kanban import (
+    BoardCard,
+    BoardTaskType,
+    BoardWorker,
+    BoardWorkerConflict,
+    BoardWorkerOrigin,
+    BoardWorkOutcome,
+    ColumnRole,
+)
 
 IDENTITY = dict(
     id="result", project_id="project", card_id="card", created_at="2026-12-29T00:00:00Z"
@@ -92,3 +100,53 @@ def test_scenario_mapping_keeps_document_and_common_metadata_separate(kind, payl
         BoardResult.from_scenario(
             **IDENTITY, kind=kind, source=replace(SOURCE, launch_id="other"), document_json=raw
         )
+
+
+@pytest.mark.parametrize("role", list(ColumnRole))
+def test_worker_start_preserves_taker_and_starts_from_every_column(role) -> None:
+    first = Author("human", "first")
+    current = Author("human", "current")
+    worker = BoardWorker("worker", BoardWorkerOrigin.TAKE, IDENTITY["created_at"], current)
+    card = BoardCard("card", role, "Task", taker=first, result_count=3)
+    started = card.start_work(worker, ColumnRole.IN_PROGRESS)
+    assert started.taker == first
+    assert started.column_id == ColumnRole.IN_PROGRESS and started.result_count == 3
+    assert len(started.active_workers) == 1
+    assert not started.is_stalled(ColumnRole.IN_PROGRESS)
+    assert card.is_stalled(role) is (role == ColumnRole.IN_PROGRESS)
+    assert not hasattr(started, "active_worker_count")
+    with pytest.raises(FrozenInstanceError):
+        worker.actor = first
+
+
+@pytest.mark.parametrize("last_outcome", list(BoardWorkOutcome))
+def test_worker_settlement_depends_on_remaining_workers_and_last_outcome(last_outcome) -> None:
+    author = Author("human", "author")
+    worker = BoardWorker("one", BoardWorkerOrigin.TAKE, IDENTITY["created_at"], author)
+    other = replace(worker, id="two")
+    before = (
+        BoardCard("card", "ready", "Task").start_work(worker, "doing").start_work(other, "doing")
+    )
+    assert before.taker == author
+    after_first = before.settle_work("one", BoardWorkOutcome.COMPLETED, "doing", "done")
+    assert after_first.column_id == "doing" and after_first.active_workers == (other,)
+    after_last = after_first.settle_work("two", last_outcome, "doing", "done")
+    assert after_last.result_count == 2 and not after_last.active_workers
+    successful = last_outcome == BoardWorkOutcome.COMPLETED
+    assert after_last.column_id == ("done" if successful else "doing")
+    assert after_last.is_stalled(ColumnRole.DONE if successful else ColumnRole.IN_PROGRESS) is (
+        not successful
+    )
+    with pytest.raises(BoardWorkerConflict):
+        after_last.settle_work("two", last_outcome, "doing", "done")
+
+
+def test_worker_result_uses_immutable_attribution_and_trimmed_summary() -> None:
+    taker = Author("human", "taker")
+    finisher = Author("agent", "finisher")
+    worker = BoardWorker("one", BoardWorkerOrigin.TAKE, IDENTITY["created_at"], taker)
+    result = BoardResult(
+        **IDENTITY, kind="text", worker=worker, author=finisher, summary="  Ready \n"
+    )
+    assert result.author == finisher and result.worker.actor == taker
+    assert result.summary == "Ready" and not result.is_published_document

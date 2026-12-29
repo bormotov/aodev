@@ -61,6 +61,37 @@ while a successful deliberate repeat uses a fresh ID. The action is hidden for u
 ineligible sessions (another project, delegated, active turn, waiting for input or running scenario)
 and is not offered on the full project board.
 
+## Task workers and results
+
+Servers advertising `task-result-history` use the v2 board workflow writes for Take, Finish, Run and
+Take into chat. The older v1 workflow routes remain in use only without that capability; a retired
+route response explains that the connection must be refreshed before retrying. On supporting servers
+Take starts a new worker from every column, including Done. Cards on both the full project board and
+the compact session board show the active worker count derived from the worker list, with an
+expandable roster showing each worker's actor or ordered group members, origin, start time and
+available conversation. A group launch counts once, and the original taker stays a separate
+historical marker. Only an In progress card with zero workers, including a renamed In progress
+column, shows the accessible **No active workers** warning and offers starts without Finish.
+
+Finish opens one shared dialog on both boards. It shows the task, selectable ordinary workers and a
+required multiline Result field. Multiple eligible workers start unselected, whitespace-only results
+cannot be submitted and duplicate clicks are suppressed. **Finish** appears before the neutral
+**Cancel** in the action row, Escape dismisses without writing and focus returns to the opener. A
+concurrent conflict keeps the entered text, refreshes the card and requires an explicit new target
+instead of silently choosing another worker. Scenario-controlled workers are never offered for
+manual Finish. Retried Take and Finish requests keep their request keys until the payload changes
+or succeeds.
+
+Both boards offer an expandable **Results (N)** section that loads on demand, never on board load.
+Entries appear newest first with a textual completed, failed or cancelled label, time, available
+author and worker attribution, summary, an inline document disclosure and an accessible conversation
+link or unavailable label. Legacy documents remain readable when summaries are absent, failures and
+cancellations stay textual, and older pages load through the continuation cursor. Loading, empty,
+error with Retry and unavailable source states stay inside the section. Result caches are scoped by
+connection, workspace, project and card, refresh on board changes and window focus, and stay
+independent of linked sessions and previous run history. On servers without `task-result-history`,
+neither worker, history nor stalled UI is inferred, and direct Finish keeps its previous behaviour.
+
 ## UI modules and action placement
 
 The shell and page layout live in `web/src/app`. Feature modules in `web/src/features`
@@ -79,7 +110,8 @@ styling in `web/src/style.css`.
   Native and MCP with selected native and MCP details, narrow viewport, Projects list and detail, project
   boards, linked task and session views, the Sessions Tasks column, Board Run actions, project deletion
   confirmation, Skills management, Agent selection,
-  inline board edit review with a long diff at desktop and narrow widths, and
+  inline board edit review with a long diff at desktop and narrow widths, task workers and expanded
+  results with long summaries at desktop and narrow widths, the shared Finish dialog, and
   current attached Skill bodies across blue, brown and sand
   palettes in both themes) to the git-ignored `web/screenshots/`. It serves the built UI over fixed API
   fixtures with a fixed browser clock, locale and time zone so the images are reproducible. Use it for

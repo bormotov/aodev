@@ -459,7 +459,6 @@ The store SHALL distinguish an unknown request from a previously resolved reques
 - **AND** a terminal turn cannot be revived
 - **AND** a stale request cannot act on a subsequent wait in the same turn
 
-
 ### Requirement: Interrupted assistant messages retain their interruption metadata
 
 Both session stores SHALL round-trip the interrupted assistant message's ordered content and structured generation interruption. Existing messages SHALL remain readable with their original metadata.
@@ -516,7 +515,6 @@ The store SHALL atomically publish the compact summary, its committed message bo
 - **THEN** its stored messages and IDs are preserved
 - **AND** it uses the full transcript until its first successful compaction
 
-
 ### Requirement: Session panel state is durable
 
 Both stores SHALL preserve each session's panel state as a boolean open flag and a nullable tab identifier. A session without stored panel state SHALL read as closed with no tab. Setting panel state on an unknown session SHALL raise SessionNotFound, and the state SHALL survive close and reopen.
@@ -549,7 +547,6 @@ Both stores SHALL record one board change event for the board's project in the s
 
 - **WHEN** a board mutation is rejected
 - **THEN** the store holds no event for it
-
 
 ### Requirement: OpenSpec opt-in is durable
 
@@ -725,7 +722,7 @@ Both stores SHALL keep a unique association per task and session and one event p
 
 ### Requirement: Atomic task association
 
-The originating operation, association, provenance and eligible first title SHALL commit together. Take into chat SHALL include the accepted user message, turn admission and any backlog transition in this boundary. Duplicate retries SHALL reproduce the original acceptance without another action. The same rules SHALL apply in memory and after SQLite reopen.
+The originating operation, association, provenance and eligible first title SHALL commit together. Take into chat SHALL include the accepted user message, turn admission and any required workflow transition in this boundary. Duplicate retries SHALL reproduce the original acceptance without another action. The same rules SHALL apply in memory and after SQLite reopen.
 
 #### Scenario: Admission failure
 
@@ -735,8 +732,8 @@ The originating operation, association, provenance and eligible first title SHAL
 #### Scenario: Concurrent take
 
 - **WHEN** another actor takes the card first
-- **THEN** the second operation cannot replace the first taker and an accepted submission preserves the current workflow state
-- **AND** a successful backlog transition invalidates stale pending edit proposals through normal card revision handling
+- **THEN** the second operation cannot replace the first taker and an accepted submission on a task-result-history board registers its own worker while retaining In progress
+- **AND** a successful workflow transition invalidates stale pending edit proposals through normal card revision handling
 
 ### Requirement: Card-owned result records
 
@@ -756,7 +753,7 @@ Stores supporting board results SHALL use one immutable record model for Ideas, 
 
 ### Requirement: Atomic scenario result publication
 
-A successful publication SHALL commit exactly one result for the project, card and launch together with the existing scenario completion effects. Late, duplicate, failed or cancelled publication SHALL leave no additional result, completion or board event. Readers SHALL never observe a partially published result.
+A successful publication SHALL commit exactly one result for the project, card and launch together with the existing scenario completion effects. Late, duplicate, failed or cancelled publication SHALL leave no extra document, completion or duplicate board event. A committed failure or cancellation on a history-enabled board SHALL record one textual outcome separately from document publication. Readers SHALL never observe a partially published result.
 
 #### Scenario: Stop competes with publication
 
@@ -790,3 +787,35 @@ Upgrading a populated store SHALL retain every result and its established projec
 - **WHEN** a saved result is selected as input to a later launch on another card in the same enabled project
 - **THEN** the launch receives the same separate snapshot as before and previously captured inputs remain unchanged
 - **AND** missing, incomplete, disabled or foreign results cannot be attached
+
+### Requirement: Atomic active worker lifecycle
+
+Each accepted start SHALL atomically add a worker, capture prior context, update the card and persist applicable launch, turn, association and replay data. Each terminal write SHALL atomically append its result, remove only the targeted worker, evaluate the remaining list and update the card. Each operation SHALL advance the card revision, invalidate stale edit reviews and emit one board.updated event. Rejections and replays SHALL emit none.
+
+#### Scenario: Two finishes race
+
+- **WHEN** distinct workers finish concurrently
+- **THEN** both results survive in stable commit order and the final column follows the last committed outcome and remaining workers
+- **AND** an interrupted transaction leaves no partial summary, removed worker, revision or event
+
+#### Scenario: Duplicate finish and restart
+
+- **WHEN** two callers target one worker and the accepted request is retried after reopen
+- **THEN** only one result is stored, the matching retry returns its original receipt and the other caller receives a conflict
+- **AND** workers added since the first finish remain active
+
+### Requirement: Preserve prior results and work context
+
+An upgrade SHALL preserve existing document identities, timestamps, ownership, availability, snapshots, session links and historical takers. It SHALL NOT invent summaries or reconstruct workers from historical taker or chat links alone. Outstanding work SHALL survive reload. Reopening a task SHALL retain its complete result history.
+
+#### Scenario: Previously taken work
+
+- **WHEN** an old In progress card has no provable active work
+- **THEN** it remains In progress with an empty worker list and may be taken again
+- **AND** cards with existing Done or Backlog state retain their columns unless live work is established
+
+#### Scenario: Mixed result types
+
+- **WHEN** a card has old scenario documents, successful summaries and failed or cancelled results
+- **THEN** all remain ordered and independently readable after a restart, even after the originating session is moved or deleted
+- **AND** only eligible published documents appear in existing document pickers and launch result references

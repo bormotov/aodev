@@ -11,7 +11,15 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from conftest import auth_headers
+from board_workflow import (
+    action_schema,
+    finish_card,
+    has_task_result_history,
+    run_schema,
+    take_card,
+    workflow_url,
+)
+from conftest import auth_headers, v2_url
 from test_agents import create_agent
 from test_board_edit_approvals import board_turn, completed
 from test_board_session_summaries import delete_session, history, wait_for_session
@@ -90,9 +98,11 @@ def links(client: httpx.Client, path: str, schema: str, key: str) -> list[dict]:
 
 def take(client: httpx.Client, path: str, session_id: str, **body: object) -> tuple[dict, str]:
     response = client.post(
-        f"{path}/take-into-chat", json={"request_id": uuid4().hex, "session_id": session_id, **body}
+        workflow_url(client, f"{path}/take-into-chat"),
+        json={"request_id": uuid4().hex, "session_id": session_id, **body},
     )
-    turn = assert_json(response, 202, "turn")
+    schema = "take_into_chat_admission_v2" if has_task_result_history(client) else "turn"
+    turn = assert_json(response, 202, schema)
     location = response.headers["location"]
     assert location.endswith(f"/sessions/{session_id}/turns/{turn['id']}")
     assert turn["user_message_id"]
@@ -147,11 +157,11 @@ def test_task_link_origins_and_movement(link_api: tuple) -> None:
     wait_for_session(client, session_id, active_turn_id=None)
     started = assert_json(
         client.post(
-            f"{a_card}/runs",
+            workflow_url(client, f"{a_card}/runs"),
             json={"launch_id": uuid4().hex, "task_type": "task", "agent_id": agent["id"]},
         ),
         201,
-        "project_board_card_run",
+        run_schema(client),
     )
     launch_session = started["session_id"]
     cleanup.callback(delete_session, client, launch_session)
@@ -204,7 +214,8 @@ def test_task_link_origins_and_movement(link_api: tuple) -> None:
     check({a})
     assert_problem(
         client.post(
-            f"{a_card}/take-into-chat", json={"session_id": session_id, "request_id": uuid4().hex}
+            workflow_url(client, f"{a_card}/take-into-chat"),
+            json={"session_id": session_id, "request_id": uuid4().hex},
         ),
         409,
         "task_chat_project_mismatch",
@@ -246,9 +257,12 @@ def test_take_literal_replay_and_workflow(link_api: tuple, column: str) -> None:
         description = None
     target = card(client, path, title, description=description)
     if column != "backlog":
-        assert_json(client.post(f"{target}/take"), 200, "project_board_card")
-    if column == "done":
-        assert_json(client.post(f"{target}/finish"), 200, "project_board_card")
+        receipt = assert_json(take_card(client, target), 200, action_schema(client, "take"))
+        if column == "done":
+            worker_id = receipt.get("worker", {}).get("id", "missing")
+            assert_json(
+                finish_card(client, target, worker_id), 200, action_schema(client, "finish")
+            )
     before = assert_json(client.get(target), 200, "project_board_card")
     key = uuid4().hex
     turn, location = take(client, target, session_id, request_id=key)
@@ -274,22 +288,37 @@ def test_take_literal_replay_and_workflow(link_api: tuple, column: str) -> None:
         assert after["taker"]["kind"] == "human"
         assert after["column_id"] != before["column_id"]
     else:
-        assert (after["column_id"], after["taker"]) == (before["column_id"], before["taker"])
+        assert after["taker"] == before["taker"]
+        if not has_task_result_history(client):
+            assert after["column_id"] == before["column_id"]
+    if has_task_result_history(client):
+        assert {turn["worker_id"], repeated["worker_id"]} <= {
+            worker["id"] for worker in after["active_workers"]
+        }
+        if column == "done":
+            assert after["column_id"] != before["column_id"]
     assert after["linked_session_count"] == 1
     if "session_count" in after:
         assert after["session_count"] == 0 and history(client, target) == []
     another = card(client, path, "Other card")
     payload = {"request_id": key, "session_id": session_id}
     assert_problem(
-        client.post(f"{another}/take-into-chat", json=payload), 409, "task_chat_request_conflict"
+        client.post(workflow_url(client, f"{another}/take-into-chat"), json=payload),
+        409,
+        "task_chat_request_conflict",
     )
     assert_problem(
-        client.post(f"{target}/take-into-chat", json={**payload, "text": "extra"}),
+        client.post(
+            workflow_url(client, f"{target}/take-into-chat"), json={**payload, "text": "extra"}
+        ),
         400,
         "validation_error",
     )
     set_board(client, path, False)
-    assert client.post(f"{target}/take-into-chat", json=payload).status_code == 404
+    assert (
+        client.post(workflow_url(client, f"{target}/take-into-chat"), json=payload).status_code
+        == 404
+    )
 
 
 def test_take_uses_group_recipient_defaults_and_checks_busy(link_api: tuple) -> None:
@@ -326,13 +355,16 @@ def test_take_uses_group_recipient_defaults_and_checks_busy(link_api: tuple) -> 
         {"type": "text", "text": "Discuss with @First"}
     ]
     assert_problem(
-        client.post(f"{target}/take-into-chat", json={"session_id": session_id, "request_id": key}),
+        client.post(
+            workflow_url(client, f"{target}/take-into-chat"),
+            json={"session_id": session_id, "request_id": key},
+        ),
         409,
         "task_chat_request_conflict",
     )
     assert_problem(
         client.post(
-            f"{target}/take-into-chat",
+            workflow_url(client, f"{target}/take-into-chat"),
             json={
                 "session_id": session_id,
                 "request_id": uuid4().hex,
@@ -350,7 +382,7 @@ def test_take_uses_group_recipient_defaults_and_checks_busy(link_api: tuple) -> 
     untouched = card(client, path, "Busy")
     assert_problem(
         client.post(
-            f"{untouched}/take-into-chat",
+            workflow_url(client, f"{untouched}/take-into-chat"),
             json={"session_id": session_id, "request_id": uuid4().hex},
         ),
         409,
@@ -402,7 +434,10 @@ def test_link_routes_require_authentication(base_url: str) -> None:
             f"{target}/sessions",
         ):
             assert client.get(path).status_code == 401
-        assert client.post(f"{target}/take-into-chat", json={}).status_code == 401
+        action = f"{target}/take-into-chat"
+        assert client.post(action, json={}).status_code == 401
+        if "task-result-history" in info["capabilities"]:
+            assert client.post(v2_url(client, action), json={}).status_code == 401
 
 
 def test_board_tool_results_report_scoped_references_without_chat_contents(link_api: tuple) -> None:

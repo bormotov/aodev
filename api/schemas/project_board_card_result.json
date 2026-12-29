@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_card_result.json",
+  "title": "ProjectBoardCardResult",
+  "type": "object",
+  "required": [
+    "id",
+    "created_at",
+    "outcome"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "outcome": {
+      "enum": [
+        "completed",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "author": {
+      "$ref": "https://aodev.dev/schemas/project_board_card.json#/$defs/Author"
+    },
+    "worker": {
+      "$ref": "https://aodev.dev/schemas/project_board_worker.json"
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "session_available": {
+      "type": "boolean"
+    },
+    "launch_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "summary": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "document": {
+      "$ref": "https://aodev.dev/schemas/project_board_result_document_ref.json"
+    }
+  },
+  "if": {
+    "not": {
+      "required": [
+        "summary"
+      ]
+    }
+  },
+  "then": {
+    "required": [
+      "document"
+    ]
+  },
+  "dependentRequired": {
+    "launch_id": [
+      "session_id"
+    ],
+    "session_available": [
+      "session_id"
+    ]
+  }
+}

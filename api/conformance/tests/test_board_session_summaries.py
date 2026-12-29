@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from board_workflow import run_schema, workflow_url
 from test_agents import create_agent
 from test_projects import (
     MERGE_PATCH,
@@ -86,11 +87,11 @@ def launch(
 ) -> str:
     run = assert_json(
         client.post(
-            f"{card}/runs",
+            workflow_url(client, f"{card}/runs"),
             json={"launch_id": prefix + uuid4().hex, "task_type": "task", "agent_id": agent_id},
         ),
         201,
-        "project_board_card_run",
+        run_schema(client),
     )
     cleanup.callback(delete_session, client, run["session_id"])
     wait_for_session(client, run["session_id"], active_turn_id=None)

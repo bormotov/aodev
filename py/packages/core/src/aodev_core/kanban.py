@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
@@ -29,6 +29,19 @@ DEFAULT_COLUMNS = (
 class BoardAction(StrEnum):
     TAKE = "take"
     FINISH = "finish"
+
+
+class BoardWorkerOrigin(StrEnum):
+    TAKE = "take"
+    AGENT_TAKE = "agent_take"
+    TAKE_INTO_CHAT = "take_into_chat"
+    RUN = "run"
+
+
+class BoardWorkOutcome(StrEnum):
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class BoardTaskType(StrEnum):
@@ -61,6 +74,14 @@ class BoardCardNotFound(LookupError):
 
 class BoardMoveConflict(RuntimeError):
     """The requested action is unavailable in the card's current column."""
+
+
+class BoardWorkerConflict(RuntimeError):
+    """The selected worker cannot accept the requested result."""
+
+
+class BoardWorkRequestConflict(RuntimeError):
+    """The workflow request ID is already bound to different input."""
 
 
 class BoardCreationConflict(RuntimeError):
@@ -99,6 +120,55 @@ type BoardTaker = Author
 
 
 @dataclass(frozen=True, slots=True)
+class BoardWorkerMember:
+    membership_id: str
+    agent_id: str
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class BoardWorker:
+    id: str
+    origin: BoardWorkerOrigin
+    started_at: str
+    actor: Author | None = None
+    roster: tuple[BoardWorkerMember, ...] = ()
+    session_id: str | None = None
+    participant_id: str | None = None
+    launch_id: str | None = None
+    scenario_controlled: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.started_at or (self.actor is None and not self.roster):
+            raise ValueError("worker requires an identity, start time and actor or roster")
+        if not isinstance(self.roster, tuple):
+            raise ValueError("worker roster must be an ordered tuple")
+        if (self.launch_id or self.participant_id) and not self.session_id:
+            raise ValueError("worker launch and participant require a session")
+        if self.scenario_controlled and not self.launch_id:
+            raise ValueError("scenario worker requires a launch")
+
+
+@dataclass(frozen=True, slots=True)
+class BoardWorkSnapshot:
+    title: str
+    description: str | None
+    result_ceiling: int
+
+    def __post_init__(self) -> None:
+        if self.result_ceiling < 0:
+            raise ValueError("result ceiling cannot be negative")
+
+
+@dataclass(frozen=True, slots=True)
+class BoardWork:
+    worker: BoardWorker
+    snapshot: BoardWorkSnapshot
+    turn_id: str | None = None
+    input_message_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class BoardColumn:
     id: str
     role: ColumnRole
@@ -117,6 +187,8 @@ class BoardCard:
     description: str | None = None
     taker: BoardTaker | None = None
     task_type: BoardTaskType = BoardTaskType.TASK
+    active_workers: tuple[BoardWorker, ...] = ()
+    result_count: int = 0
 
     def __post_init__(self) -> None:
         if not self.title.strip():
@@ -126,6 +198,49 @@ class BoardCard:
         except ValueError as exc:
             raise ValueError("card task type is invalid") from exc
 
+    def is_stalled(self, role: ColumnRole) -> bool:
+        return role == ColumnRole.IN_PROGRESS and not self.active_workers
+
+    def start_work(self, worker: BoardWorker, in_progress_id: str) -> BoardCard:
+        if any(current.id == worker.id for current in self.active_workers):
+            raise BoardWorkerConflict("worker has already started")
+        taker = self.taker
+        if taker is None and worker.origin != BoardWorkerOrigin.RUN:
+            taker = worker.actor
+        return replace(
+            self,
+            column_id=in_progress_id,
+            taker=taker,
+            active_workers=(*self.active_workers, worker),
+        )
+
+    def settle_work(
+        self,
+        worker_id: str,
+        outcome: BoardWorkOutcome,
+        in_progress_id: str,
+        done_id: str,
+        *,
+        automatic: bool = False,
+    ) -> BoardCard:
+        target = next((worker for worker in self.active_workers if worker.id == worker_id), None)
+        if target is None or (target.scenario_controlled and not automatic):
+            raise BoardWorkerConflict("worker is unavailable for this outcome")
+        remaining = tuple(worker for worker in self.active_workers if worker.id != worker_id)
+        done = not remaining and outcome == BoardWorkOutcome.COMPLETED
+        return replace(
+            self,
+            column_id=done_id if done else in_progress_id,
+            active_workers=remaining,
+            result_count=self.result_count + 1,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class BoardWorkStartReceipt:
+    card: BoardCard
+    work: BoardWork
+
 
 @dataclass(frozen=True, slots=True)
 class BoardRunLaunch:
@@ -133,12 +248,13 @@ class BoardRunLaunch:
 
     launch_id: str
     task_type: BoardTaskType
-    description: str
+    description: str | None
     participants: tuple[SessionAgentMemberConfig, ...]
     max_proposals: int | None = None
     input_result_id: str | None = None
     holder_index: int | None = None
     max_rounds: int | None = None
+    work_actor: Author | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.launch_id, str) or not self.launch_id.strip():
@@ -147,7 +263,10 @@ class BoardRunLaunch:
             object.__setattr__(self, "task_type", BoardTaskType(self.task_type))
         except ValueError as exc:
             raise ValueError("launch task type is invalid") from exc
-        if not isinstance(self.description, str) or not self.description.strip():
+        if self.description is None and self.work_actor is not None:
+            # The versioned workflow captures the current brief inside admission.
+            pass
+        elif not isinstance(self.description, str) or not self.description.strip():
             raise ValueError("launch description must be nonblank")
         if not isinstance(self.participants, tuple) or any(
             not isinstance(member, SessionAgentMemberConfig) for member in self.participants
@@ -282,6 +401,7 @@ class BoardRunAdmission:
     replayed: bool
     input_result_id: str | None = None
     input_result_document: str | None = None
+    worker_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

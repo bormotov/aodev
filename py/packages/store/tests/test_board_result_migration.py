@@ -103,7 +103,9 @@ async def old_board(tmp_path, monkeypatch, use_legacy_board_result_reads):
     return path, sorted(saved), summaries
 
 
-async def test_v51_preserves_results_snapshots_and_original_backup(old_board, monkeypatch) -> None:
+async def test_v50_to_current_preserves_results_snapshots_and_original_backup(
+    old_board, monkeypatch
+) -> None:
     path, saved, summaries = old_board
     backup = path.with_name(f"{path.name}.bak-50")
     with closing(sqlite3.connect(path)) as conn:
@@ -111,7 +113,7 @@ async def test_v51_preserves_results_snapshots_and_original_backup(old_board, mo
         assert conn.execute(LEGACY_RESULTS).fetchall() == saved
 
     version, sql = sqlite_store.MIGRATIONS[-1]
-    assert version == 51
+    assert version == 52
     with monkeypatch.context() as broken:
         broken.setattr(
             sqlite_store,
@@ -136,7 +138,7 @@ async def test_v51_preserves_results_snapshots_and_original_backup(old_board, mo
         assert original.execute(RUNS).fetchall() == before_runs
 
     upgraded = SqliteSessionStore(path)
-    assert await upgraded.schema_version() == 51
+    assert await upgraded.schema_version() == sqlite_store.SCHEMA_VERSION
     assert await upgraded.list_board_results(*SCOPE) == summaries
     assert [item["id"] for item in summaries] == ["result-review", "result-ideas", "result-debate"]
     assert "kind" not in summaries[1]
@@ -151,32 +153,32 @@ async def test_v51_preserves_results_snapshots_and_original_backup(old_board, mo
     await upgraded.aclose()
 
     reopened = SqliteSessionStore(path)
-    assert await reopened.schema_version() == 51
+    assert await reopened.schema_version() == sqlite_store.SCHEMA_VERSION
     await reopened.aclose()
     assert backup.read_bytes() == backup_bytes
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert conn.execute(LEGACY_RESULTS).fetchall() == saved
-        assert conn.execute(RUNS).fetchall() == before_runs
+        assert conn.execute(RUNS).fetchall() == [(*row, None) for row in before_runs]
         assert conn.execute(
             "SELECT kind, author_json, summary FROM project_board_results ORDER BY id"
         ).fetchall() == [("debate", None, None), ("ideas", None, None), ("review", None, None)]
 
 
-async def test_v51_fresh_result_constraints(tmp_path) -> None:
+async def test_fresh_result_constraints(tmp_path) -> None:
     path = tmp_path / "fresh.db"
     store = SqliteSessionStore(path)
     await create_board(store)
     await check_result_constraints(store)
 
 
-async def test_v51_upgraded_result_constraints(old_board) -> None:
+async def test_upgraded_result_constraints(old_board) -> None:
     path, _, _ = old_board
     await check_result_constraints(SqliteSessionStore(path))
 
 
 async def check_result_constraints(store: SqliteSessionStore) -> None:
-    assert await store.schema_version() == 51
+    assert await store.schema_version() == sqlite_store.SCHEMA_VERSION
     card = await store.create_board_card(
         *SCOPE,
         creation_id="constraint-source",
@@ -190,8 +192,8 @@ async def check_result_constraints(store: SqliteSessionStore) -> None:
     async with store._agent_transaction() as conn:
         insert = """INSERT INTO project_board_results
             (id, project_id, card_id, kind, created_at, launch_id, session_id,
-             document_json, summary)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+             document_json, summary, sequence)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
         base = ("new", SCOPE[1], card.id, "ideas", NOW)
         scenario = ("constraint-launch", run.session_id, '{"options":[]}', None)
         for suffix in (
@@ -204,16 +206,16 @@ async def check_result_constraints(store: SqliteSessionStore) -> None:
             (*scenario[:2], "{ }", None),
         ):
             with pytest.raises(sqlite3.IntegrityError):
-                await conn.execute(insert, (*base, *suffix))
-        text_result = (*base[:3], "summary", NOW, None, None, None, "Completed")
+                await conn.execute(insert, (*base, *suffix, 1))
+        text_result = (*base[:3], "summary", NOW, None, None, None, "Completed", 1)
         await conn.execute(insert, text_result)
         with pytest.raises(sqlite3.IntegrityError):
             await conn.execute(insert, ("orphan", SCOPE[1], "absent", *text_result[3:]))
         with pytest.raises(sqlite3.IntegrityError):
-            await conn.execute(insert, ("empty", *text_result[1:-1], "\t\n"))
-        await conn.execute(insert, ("scenario", *base[1:], *scenario))
+            await conn.execute(insert, ("empty", *text_result[1:-2], "\t\n", 2))
+        await conn.execute(insert, ("scenario", *base[1:], *scenario, 2))
         with pytest.raises(sqlite3.IntegrityError):
-            await conn.execute(insert, ("duplicate", *base[1:], *scenario))
+            await conn.execute(insert, ("duplicate", *base[1:], *scenario, 3))
         async with conn.execute(
             "PRAGMA index_xinfo(project_board_results_project_created)"
         ) as cursor:
@@ -236,7 +238,7 @@ async def check_result_constraints(store: SqliteSessionStore) -> None:
     await store.aclose()
 
 
-async def test_v51_rejects_an_invalid_existing_backup(old_board) -> None:
+async def test_result_upgrade_rejects_an_invalid_existing_backup(old_board) -> None:
     path, saved, _ = old_board
     backup = path.with_name(f"{path.name}.bak-50")
     with closing(sqlite3.connect(backup)) as conn:
@@ -250,7 +252,7 @@ async def test_v51_rejects_an_invalid_existing_backup(old_board) -> None:
         assert conn.execute(LEGACY_RESULTS).fetchall() == saved
 
 
-async def test_v51_refuses_unknown_legacy_kind_and_newer_database(old_board) -> None:
+async def test_result_upgrade_refuses_unknown_legacy_kind_and_newer_database(old_board) -> None:
     path, _, _ = old_board
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("""UPDATE project_board_results
@@ -261,7 +263,7 @@ async def test_v51_refuses_unknown_legacy_kind_and_newer_database(old_board) -> 
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone() == (50,)
         assert conn.execute("SELECT COUNT(*) FROM project_board_results").fetchone() == (3,)
-        conn.execute("PRAGMA user_version = 52")
-    with pytest.raises(StorageError, match="schema version 52 is newer"):
+        conn.execute("PRAGMA user_version = 53")
+    with pytest.raises(StorageError, match="schema version 53 is newer"):
         await SqliteSessionStore(path).schema_version()
-    assert not path.with_name(f"{path.name}.bak-52").exists()
+    assert not path.with_name(f"{path.name}.bak-53").exists()

@@ -15,11 +15,15 @@ import type { ConnectionInfo } from "../connection/Connection";
 import { type CardAction, useBoardCardLink } from "./BoardCardContent";
 import { BoardSessionPreview, boardSessionPreview } from "./BoardSessionLinks";
 import { BoardTaker } from "./BoardTaker";
+import { BoardResultsSection, BoardWorkStatus } from "./BoardWork";
 import {
   type BoardCard,
   type BoardSnapshot,
   type BoardTaskType,
   boardActions,
+  boardCapabilities,
+  boardCardStalled,
+  boardEligibleWorkers,
   boardTypeSymbols,
 } from "./boardPresentation";
 
@@ -27,10 +31,14 @@ export function ProjectBoardCard({
   api,
   connection,
   card,
+  columnRole,
+  workspaceId,
+  projectId,
   transitions,
   types,
   pending,
   move,
+  onFinish,
   changeType,
   cardRef,
   href,
@@ -44,10 +52,14 @@ export function ProjectBoardCard({
   api: ReturnType<typeof createApi>;
   connection: ConnectionInfo;
   card: BoardCard;
+  columnRole: string;
+  workspaceId: string;
+  projectId: string;
   transitions: BoardSnapshot["transitions"];
   types: readonly BoardTaskType[];
   pending: boolean;
   move: (id: string, action: CardAction) => void;
+  onFinish?: (card: BoardCard, opener: HTMLButtonElement) => void;
   changeType?: (id: string, type: BoardTaskType) => void;
   cardRef?: Ref<HTMLElement>;
   href: string;
@@ -62,6 +74,19 @@ export function ProjectBoardCard({
   const typeIcon = Object.hasOwn(boardTypeSymbols, type)
     ? boardTypeSymbols[type]
     : undefined;
+  const options = boardCapabilities(connection.capabilities);
+  const actions: CardAction[] = options.taskResultHistory
+    ? [
+        "take",
+        ...(boardEligibleWorkers(card).length > 0 ? (["finish"] as const) : []),
+      ]
+    : transitions
+        .filter(
+          ({ source_column_id, action }) =>
+            source_column_id === card.column_id &&
+            Object.hasOwn(boardActions, action),
+        )
+        .map(({ action }) => action);
   const { copy, feedback } = useBoardCardLink(href);
   const paragraph = useRef<HTMLParagraphElement>(null);
   const descriptionId = useId();
@@ -113,22 +138,26 @@ export function ProjectBoardCard({
         )}
         <h3>{card.title}</h3>
         <div className="project-board-card-actions">
-          {transitions
-            .filter(
-              ({ source_column_id, action }) =>
-                source_column_id === card.column_id &&
-                Object.hasOwn(boardActions, action),
-            )
-            .map(({ action }) => (
-              <IconButton
-                key={action}
-                label={boardActions[action].label}
-                disabled={pending}
-                onClick={() => move(card.id, action)}
-              >
-                <MaterialSymbol name={boardActions[action].icon} />
-              </IconButton>
-            ))}
+          {actions.map((action) => (
+            <IconButton
+              key={action}
+              label={boardActions[action].label}
+              variant={action === "finish" ? "primary" : "ghost"}
+              disabled={
+                pending ||
+                (action === "finish" && options.taskResultHistory && !onFinish)
+              }
+              onClick={(event) => {
+                if (action === "finish" && options.taskResultHistory) {
+                  onFinish?.(card, event.currentTarget);
+                  return;
+                }
+                move(card.id, action);
+              }}
+            >
+              <MaterialSymbol name={boardActions[action].icon} />
+            </IconButton>
+          ))}
           {extraActions}
           <Menu.Root>
             <Menu.Trigger asChild>
@@ -206,6 +235,21 @@ export function ProjectBoardCard({
         </IconButton>
       )}
       {feedback}
+      {options.taskResultHistory && (
+        <BoardWorkStatus
+          workers={card.active_workers}
+          stalled={boardCardStalled(card, columnRole)}
+        />
+      )}
+      {options.taskResultHistory && (
+        <BoardResultsSection
+          api={api}
+          baseUrl={connection.baseUrl}
+          workspaceId={workspaceId}
+          projectId={projectId}
+          card={card}
+        />
+      )}
       {hasLinkedSessions && (
         <section
           id={linkedId}

@@ -294,3 +294,26 @@ Each transport waits 45 seconds for a tool that emits no progress under the
 checks a one-second tool deadline, reconnects and reads the fixture's
 submission log to verify that the expired operation was submitted once.
 Allow about two minutes for the two checks.
+
+## Task result history conformance
+
+`api/conformance/tests/test_task_result_history.py` requires a server that
+advertises `task-result-history`. Existing board, session panel, task link,
+approval and scenario cases discover the capability before choosing the
+workflow write version. Keep running the legacy profile to check v1.
+
+The deterministic backend uses `/fail` for terminal ordinary execution,
+`/slow` as the Ideas brief for a run that can be stopped while active, and
+`/task-history-context` to echo the admitted project data delivered to the
+model. The snapshot case verifies the literal input in the transcript and
+uses `/board-inspect` to page the original history after a later result commits.
+The fixture drives explicit agent completion with `/board-finish` and gives
+manual finishes with `board-history-tie-` request IDs identical timestamps to
+verify pagination by commit order.
+The default authenticated profile runs these cases alongside group chat,
+task links, board approvals, Ideas, Review and Debate. It exercises scenario
+Stop over HTTP. Interrupted-run recovery after a server restart is covered
+by the SQLite migration and recovery tests.
+The default profile uses the local human identity. The Debate check for a
+separate agent credential requires `CONFORMANCE_DEBATE_AGENT_TOKEN` in a
+fixture that supports that identity.

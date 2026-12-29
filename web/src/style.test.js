@@ -81,6 +81,13 @@ it("keeps switch state, focus, forced-colors and reduced-motion cues", () => {
   expect(css).toContain("grid-template-columns: minmax(0, 1fr) auto");
 });
 
+it("keeps primary project-board card actions filled", () => {
+  const css = readFileSync("src/style.css", "utf8");
+  expect(css).toContain(
+    ".project-board-card-actions .icon-btn:not(.btn-primary, .btn-danger-fill)",
+  );
+});
+
 it("keeps the product and conversation headers compact", () => {
   const css = readFileSync("src/style.css", "utf8");
   expect(css).toContain("--header-height: 2.5rem");

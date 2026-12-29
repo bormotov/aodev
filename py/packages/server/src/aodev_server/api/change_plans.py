@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import re
-import secrets
 from datetime import UTC, datetime
 
 from aodev_core.change_plans import (
@@ -20,7 +18,6 @@ from aodev_core.errors import StorageError
 from aodev_server.change_plans import ChangePlan
 
 _ID = re.compile(PLAN_ITEM_KEY)
-_CURSOR = re.compile(r"([1-9][0-9]{0,18})-([0-9a-f]{32})")
 _REASONS = frozenset(
     {
         "agent_conflict",
@@ -41,25 +38,6 @@ _REASONS = frozenset(
         "workspace_unavailable",
     }
 )
-
-
-class ChangePlanPageCursor:
-    """Sign compact store positions for one reviewer, session and status filter."""
-
-    def __init__(self) -> None:
-        self._key = secrets.token_bytes(32)
-
-    def encode(self, position: str, binding: tuple[str | None, ...]) -> str:
-        data = json.dumps((position, binding), ensure_ascii=False, separators=(",", ":")).encode(
-            "utf-8"
-        )
-        return f"{position}-{hmac.digest(self._key, data, 'sha256')[:16].hex()}"
-
-    def decode(self, cursor: str, binding: tuple[str | None, ...]) -> str:
-        match = _CURSOR.fullmatch(cursor)
-        if match is None or not hmac.compare_digest(cursor, self.encode(match[1], binding)):
-            raise ValueError("invalid change plan cursor")
-        return match[1]
 
 
 def _timestamp(value: str) -> str:

@@ -436,3 +436,24 @@ stop the service and restore the verified `<session-db>.bak-50` with matching
 version 50 code. When upgrading from an earlier schema, restore the backup
 and code for that starting version. Restoring discards later session database
 writes. The separate memory database and external effects remain in place.
+
+## Session database version 52
+
+Version 52 adds active workers and replay receipts to the project board.
+Each worker holds its admission brief, the last result sequence visible at
+admission and any session, turn or launch references. Historical result rows
+receive a per-card sequence ordered by their original timestamp and ID.
+Existing documents retain their IDs, bytes and attachment snapshots.
+Existing result summaries and authors remain as stored.
+
+The migration preserves takers, session links, titles, aliases and columns.
+Confirmed running scenarios receive a source-bound worker and move their card
+to In progress. On startup the service settles each interrupted scenario
+once with a failed summary and clears its active worker. An existing
+In progress card with no confirmed worker stays In progress and is stalled.
+
+To roll back a 51 → 52 upgrade, stop the service and restore the verified
+`<database>.bak-51` with version 51 code. An upgrade crossing more than one
+version uses the backup for the original version. Restoration discards
+subsequent session database writes. The separate memory database and
+external filesystem effects remain in place.

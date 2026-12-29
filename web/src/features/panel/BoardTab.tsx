@@ -1,6 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, createApi, type Problem } from "../../api/client";
+import {
+  ApiError,
+  createApi,
+  createRootApi,
+  type Problem,
+} from "../../api/client";
 import type { components } from "../../api/schema";
 import { routeHref } from "../../app/routes";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
@@ -12,10 +17,14 @@ import {
   BoardCardContent,
   type CardAction,
 } from "../projects/BoardCardContent";
+import { useBoardFinishDialog } from "../projects/BoardFinishDialog";
 import { CreateCardForm, RenameColumnForm } from "../projects/BoardForms";
 import { useBoardRunDialog } from "../projects/BoardRunDialog";
 import { BoardScenarioResult } from "../projects/BoardSessionLinks";
-import type { BoardCard } from "../projects/boardPresentation";
+import {
+  type BoardCard,
+  boardWorkflowRetiredMessage,
+} from "../projects/boardPresentation";
 import {
   boardAccessError,
   boardKey,
@@ -61,10 +70,25 @@ export function BoardTab({
     () => createApi(connection.baseUrl, connection.token, onUnauthorized),
     [connection, onUnauthorized],
   );
+  const workflowApi = useMemo(
+    () => createRootApi(connection.baseUrl, connection.token, onUnauthorized),
+    [connection.baseUrl, connection.token, onUnauthorized],
+  );
   const cache = useQueryClient();
   const [accessLost, setAccessLost] = useState(false);
+  const taskResultHistory = connection.capabilities.includes(
+    "task-result-history",
+  );
+  const { openFinish, dialog: finishDialog } = useBoardFinishDialog({
+    api,
+    workflowApi,
+    connection,
+    workspaceId,
+    projectId,
+  });
   const { openRun, dialog } = useBoardRunDialog({
     api,
+    workflowApi,
     connection,
     workspaceId,
     projectId,
@@ -104,6 +128,7 @@ export function BoardTab({
     connection.baseUrl,
     workspaceId,
     projectId,
+    { taskResultHistory, workflowApi },
   );
   const taskSessionLinks =
     connection.capabilities.includes("task-session-links");
@@ -141,10 +166,18 @@ export function BoardTab({
       : card.title;
     setTakingCards((current) => new Set(current).add(card.id));
     setTakeError(undefined);
-    void takeProjectBoardCardIntoChat(api, workspaceId, projectId, card.id, {
-      session_id: session.id,
-      request_id: requestId,
-    })
+    void takeProjectBoardCardIntoChat(
+      api,
+      workflowApi,
+      taskResultHistory,
+      workspaceId,
+      projectId,
+      card.id,
+      {
+        session_id: session.id,
+        request_id: requestId,
+      },
+    )
       .then((turn) => {
         takeAttempts.current.delete(card.id);
         onTakeIntoChat?.(turn, literal);
@@ -208,6 +241,33 @@ export function BoardTab({
       });
     }
   }, [accessLost, cache, connection.baseUrl, workspaceId, projectId]);
+  useEffect(() => {
+    if (!enabled || errorDeniesAccess) return;
+    const refreshVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      void cache.refetchQueries(
+        {
+          queryKey: boardKey(connection.baseUrl, workspaceId, projectId),
+          type: "active",
+          predicate: (entry) => !boardAccessError(entry.state.error),
+        },
+        { cancelRefetch: false },
+      );
+    };
+    window.addEventListener("focus", refreshVisible);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.removeEventListener("focus", refreshVisible);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [
+    cache,
+    connection.baseUrl,
+    enabled,
+    errorDeniesAccess,
+    projectId,
+    workspaceId,
+  ]);
 
   const board =
     enabled && !errorDeniesAccess && query.isFetchedAfterMount && !query.isError
@@ -273,23 +333,32 @@ export function BoardTab({
       >
         <MaterialSymbol name="open_in_new" size={16} /> {ui.openProjectBoard}
       </a>
-      {mutation.isError && (
-        <ProblemNotice
-          problem={
+      {mutation.isError &&
+        (() => {
+          const problem =
             mutation.error instanceof ApiError
               ? mutation.error.problem
-              : undefined
-          }
-          message={ui.projectBoardSaveError}
-        />
-      )}
-      {takeError?.failed && (
-        <ProblemNotice
-          problem={takeError.problem}
-          message={ui.takeIntoChatError}
-        />
-      )}
+              : undefined;
+          const retired = boardWorkflowRetiredMessage(problem);
+          return (
+            <ProblemNotice
+              problem={retired ? undefined : problem}
+              message={retired ?? ui.projectBoardSaveError}
+            />
+          );
+        })()}
+      {takeError?.failed &&
+        (() => {
+          const retired = boardWorkflowRetiredMessage(takeError.problem);
+          return (
+            <ProblemNotice
+              problem={retired ? undefined : takeError.problem}
+              message={retired ?? ui.takeIntoChatError}
+            />
+          );
+        })()}
       {dialog}
+      {finishDialog}
       {cardId ? (
         <div className="board-detail">
           <p>
@@ -312,6 +381,7 @@ export function BoardTab({
                 workspaceId={workspaceId}
                 pending={mutation.isPending}
                 move={move}
+                onFinish={(target, opener) => openFinish(target, opener)}
                 href={cardHref(card.id)}
                 takeIntoChat={
                   canTakeIntoChat
@@ -447,6 +517,9 @@ export function BoardTab({
                             workspaceId={workspaceId}
                             pending={mutation.isPending || !!editor}
                             move={move}
+                            onFinish={(target, opener) =>
+                              openFinish(target, opener)
+                            }
                             takeIntoChat={
                               canTakeIntoChat
                                 ? {

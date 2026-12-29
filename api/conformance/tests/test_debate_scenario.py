@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from board_workflow import assert_scenario_history, workflow_url
 from conftest import auth_headers
 from test_agents import create_agent
 from test_projects import assert_json, assert_problem, create_project, set_board
@@ -98,9 +99,15 @@ def test_debate_launch_validation_and_replay(debate_api: DebateAPI) -> None:
         {"unknown": True},
         *({"max_rounds": limit} for limit in (0, 11, True, "3", 2.5, None)),
     ]:
-        assert_problem(client.post(f"{card}/runs", json=body | change), 400, "validation_error")
+        assert_problem(
+            client.post(workflow_url(client, f"{card}/runs"), json=body | change),
+            400,
+            "validation_error",
+        )
     assert_problem(
-        client.post(f"{card}/runs", json=body | {"input_result_id": uuid4().hex}),
+        client.post(
+            workflow_url(client, f"{card}/runs"), json=body | {"input_result_id": uuid4().hex}
+        ),
         404,
         "project_board_result_not_found",
     )
@@ -125,7 +132,9 @@ def test_debate_launch_validation_and_replay(debate_api: DebateAPI) -> None:
         {"input_result_id": "other"},
     ):
         assert_problem(
-            client.post(f"{card}/runs", json=body | change), 409, "project_board_run_conflict"
+            client.post(workflow_url(client, f"{card}/runs"), json=body | change),
+            409,
+            "project_board_run_conflict",
         )
     assert [item["launch_id"] for item in history(client, card)] == [body["launch_id"]]
 
@@ -207,6 +216,7 @@ def test_debate_stop_while_waiting(scripted_debate: DebateAPI) -> None:
     run = launch(client, card, body)
     session = f"/sessions/{run['session_id']}"
     waiting = await_progress(client, session, lambda p: p["phase"] == "waiting")
+    assert_scenario_history(client, card, run, "running")
     for _ in range(2):
         cancelled = assert_json(
             client.post(f"{session}/messages/{waiting['message_id']}/cancel"), 200, "session"
@@ -218,6 +228,7 @@ def test_debate_stop_while_waiting(scripted_debate: DebateAPI) -> None:
     assert client.post(f"{session}/turns", json={"text": "Ordinary follow-up."}).status_code == 202
     [entry] = history(client, card)
     assert entry["scenario_status"] == "cancelled" and entry.get("result_id") is None
+    assert_scenario_history(client, card, run, "cancelled")
     assert (
         assert_json(client.get(f"{board}/results"), 200, "project_board_result_page")["items"] == []
     )
@@ -262,6 +273,7 @@ def test_debate_all_scheduled_critiques_fail(scripted_debate: DebateAPI) -> None
     assert failed["phase"] == "critique"
     assert len(failed["debate"]["failures"]) == failed["failure_count"] == 2
     assert failed.get("result_id") is None
+    assert_scenario_history(client, card, run, "failed")
     assert (
         assert_json(client.get(f"{board}/results"), 200, "project_board_result_page")["items"] == []
     )
@@ -280,6 +292,7 @@ def test_debate_result_survives_chat_deletion_and_can_be_attached(
     await_progress(client, session, lambda p: p["phase"] == "waiting")
     assert_json(client.post(continuation(card, body), json=edits()), 200, "scenario_progress")
     document = result_after(client, board, session)
+    assert_scenario_history(client, card, run, "completed", document["id"])
     assert document["kind"] == "debate"
     assert document["card_id"] == card.rsplit("/", 1)[-1]
     assert document["options"] == document["unscored_option_ids"] == []

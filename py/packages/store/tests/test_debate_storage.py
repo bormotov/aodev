@@ -336,8 +336,12 @@ async def test_debate_publication_is_single_and_atomic(
     debate_store, competing, board_event_count, check_publication_rollback
 ) -> None:
     store = debate_store
-    card, launch, run = await launch_run(store, BoardTaskType.DEBATE, max_rounds=1)
+    card, launch, run = await launch_run(
+        store, BoardTaskType.DEBATE, max_rounds=1, work_actor=VIEWER
+    )
     await first_round(store, run.session_id)
+    assert not (await store.list_card_results(*SCOPE, card.id)).items
+    assert (await store.get_board_card(*SCOPE, card.id)).active_workers[0].id == run.worker_id
     final = await store.get_board_debate_turn(run.session_id)
     other = SqliteSessionStore(store.db_path)
     args = (run.session_id, final.turn.id, 1, ScenarioPhase.NEW_IDEAS, ["Last idea"])
@@ -364,11 +368,18 @@ async def test_debate_publication_is_single_and_atomic(
     assert len(successful) == 1
     [entry] = await store.list_board_card_runs(*SCOPE, card.id)
     summaries = await store.list_board_results(*SCOPE)
+    [card_result] = (await store.list_card_results(*SCOPE, card.id)).items
+    assert card_result.worker.id == run.worker_id
+    assert not (await store.get_board_card(*SCOPE, card.id)).active_workers
     if successful == [True]:
+        assert card_result.outcome == "cancelled" and card_result.document_json is None
         assert entry.scenario_status == ScenarioStatus.CANCELLED
         assert entry.result_id is None and summaries == []
     else:
         [summary] = summaries
+        assert card_result.id == summary["id"]
+        assert "unexamined" in card_result.summary and "Last idea" in card_result.summary
+        assert "Outstanding disputes:" in card_result.summary
         assert (
             entry.result_id == summary["id"] and entry.scenario_status == ScenarioStatus.COMPLETED
         )
@@ -383,3 +394,21 @@ async def test_debate_publication_is_single_and_atomic(
         assert not deleted.available and deleted.result_id == summary["id"]
         assert await store.get_board_result(*SCOPE, summary["id"]) == document
         assert (await store.create_board_run(*SCOPE, card.id, launch)).replayed
+
+
+async def test_debate_inline_failure_settles_history_worker(debate_store) -> None:
+    store = debate_store
+    card, _, run = await launch_run(store, BoardTaskType.DEBATE, work_actor=VIEWER)
+    await settle(store, run.session_id, ScenarioPhase.SEED, ["One seed"])
+    await settle(store, run.session_id, ScenarioPhase.SEED, ["Two seed"])
+    ongoing = await settle(store, run.session_id, ScenarioPhase.CRITIQUE, None)
+    assert ongoing.status == ScenarioStatus.RUNNING
+    assert not (await store.list_card_results(*SCOPE, card.id)).items
+    outcome = await settle(store, run.session_id, ScenarioPhase.CRITIQUE, None)
+    assert outcome.status == ScenarioStatus.FAILED
+    [result] = (await store.list_card_results(*SCOPE, card.id)).items
+    assert result.worker.id == run.worker_id
+    assert result.outcome == "failed" and "critique" in result.summary
+    assert not await store.list_board_results(*SCOPE)
+    assert not (await store.get_board_card(*SCOPE, card.id)).active_workers
+    assert not await store.terminate_board_run(run.session_id, ScenarioStatus.FAILED)

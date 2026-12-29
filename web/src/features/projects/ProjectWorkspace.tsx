@@ -166,6 +166,7 @@ export function ProjectWorkspace({
           connection={connection}
           project={project}
           cardId={route.cardId}
+          onUnauthorized={onUnauthorized}
         />
       ) : route.tab === "sessions" ? (
         <ProjectSessions api={api} connection={connection} project={project} />

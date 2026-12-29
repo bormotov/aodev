@@ -25,6 +25,10 @@ def settings_write_url(client: httpx.Client, path: str) -> str | httpx.URL:
     response = client.get("/info").raise_for_status()
     if "memory-permissions-v2" not in response.json()["capabilities"]:
         return path
+    return v2_url(client, path)
+
+
+def v2_url(client: httpx.Client, path: str) -> httpx.URL:
     base_path = client.base_url.path.rstrip("/")
     assert base_path.endswith("/v1"), base_path
     return client.base_url.copy_with(path=f"{base_path[:-1]}2{path}")

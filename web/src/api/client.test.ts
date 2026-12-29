@@ -10,6 +10,7 @@ import {
   compatible,
   createApi,
   createMemoryWriteApi,
+  createRootApi,
   responseError,
 } from "./client";
 
@@ -98,6 +99,29 @@ describe("API boundary", () => {
       info.implementation,
     );
   });
+  it("creates a rooted client for explicit v2 workflow paths", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", request);
+    const client = createRootApi("https://example.test/v1", "token", () => {});
+    await client.POST(
+      "/v2/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take",
+      {
+        params: {
+          path: { workspace_id: "w", project_id: "p", card_id: "c" },
+        },
+        body: { request_id: "request-1" },
+      },
+    );
+    expect(request.mock.calls[0][0].url).toBe(
+      "https://example.test/v2/workspaces/w/projects/p/board/cards/c/take",
+    );
+    expect(() =>
+      createRootApi("https://example.test/api", "", () => {}),
+    ).toThrow();
+  });
+
   it("routes generated Memory write operations through v2", async () => {
     const request = vi
       .fn()

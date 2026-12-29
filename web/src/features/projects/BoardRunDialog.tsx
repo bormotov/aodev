@@ -9,7 +9,11 @@ import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { BoardRunForm, type InitialBoardRunMember } from "./BoardRunForm";
-import { type BoardCard, boardCapabilities } from "./boardPresentation";
+import {
+  type BoardCard,
+  boardCapabilities,
+  boardWorkflowRetiredMessage,
+} from "./boardPresentation";
 import {
   boardCardKey,
   boardKey,
@@ -21,6 +25,7 @@ type RunInput = components["schemas"]["ProjectBoardCardRunCreate"];
 
 interface BoardRunContext {
   api: ReturnType<typeof createApi>;
+  workflowApi: ReturnType<typeof createApi>;
   connection: ConnectionInfo;
   workspaceId: string;
   projectId: string;
@@ -37,6 +42,7 @@ function BoardRunDialog({
   invocation,
   close,
   api,
+  workflowApi,
   connection,
   workspaceId,
   projectId,
@@ -87,6 +93,8 @@ function BoardRunDialog({
     try {
       const result = await startBoardRun(
         api,
+        workflowApi,
+        options.taskResultHistory,
         workspaceId,
         projectId,
         card.id,
@@ -164,12 +172,22 @@ function BoardRunDialog({
             {ui.boardRunUpdateType}
           </Button>
         )}
-        {error != null && (
-          <ProblemNotice
-            message={ui.boardRunFailed}
-            problem={error instanceof ApiError ? error.problem : undefined}
-          />
-        )}
+        {error != null &&
+          (() => {
+            const retired = boardWorkflowRetiredMessage(
+              error instanceof ApiError ? error.problem : undefined,
+            );
+            return (
+              <ProblemNotice
+                message={retired ?? ui.boardRunFailed}
+                problem={
+                  retired || !(error instanceof ApiError)
+                    ? undefined
+                    : error.problem
+                }
+              />
+            );
+          })()}
         <BoardRunForm
           api={api}
           baseUrl={connection.baseUrl}

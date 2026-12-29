@@ -407,6 +407,59 @@ export const text = {
   boardHistoryLoading: "Loading previous runs…",
   boardHistoryLoadError: "Could not load previous runs.",
   boardNoRuns: "No previous runs.",
+  boardActiveWorkers: "Active workers",
+  boardActiveWorkerCount: (count: number) =>
+    count === 1 ? "1 active worker" : `${count} active workers`,
+  boardActiveWorkerUnit: (count: number) =>
+    count === 1 ? "active worker" : "active workers",
+  boardNoActiveWorkers: "No active workers",
+  boardWorkerOriginTake: "Take",
+  boardWorkerOriginAgentTake: "Agent take",
+  boardWorkerOriginTakeIntoChat: "Take into chat",
+  boardWorkerOriginRun: "Run",
+  boardWorkerScenario: "Scenario run",
+  boardWorkerActor: (kind: string, id: string) =>
+    kind === "human"
+      ? `Human ${id}`
+      : kind === "agent"
+        ? `Agent ${id}`
+        : kind === "system"
+          ? "System"
+          : `${kind} ${id}`,
+  boardWorkerRoster: (names: readonly string[]) => names.join(", "),
+  boardWorkerOpenChat: "Open chat",
+  boardFinishTitle: (title: string) => `Finish “${title}”`,
+  boardFinishInstructions:
+    "Choose the worker to finish and record a concise result.",
+  boardFinishTarget: "Worker",
+  boardFinishSummary: "Result",
+  boardFinishSummaryRequired: "Enter a summary before finishing.",
+  boardFinishFailed: "Could not finish this work.",
+  boardFinishConflict:
+    "This worker changed or finished elsewhere. Your text was kept; review the current workers and choose a target.",
+  boardFinishNoWorkers: "No eligible active workers remain.",
+  boardWorkflowRetired: (detail?: string | null) =>
+    `The server requires the updated board workflow. Sign in again to refresh the connection before retrying.${detail ? ` ${detail}` : ""}`,
+  boardResults: "Results",
+  boardResultsCount: (count: number) => `Results (${count})`,
+  boardResultsLoading: "Loading results…",
+  boardResultsLoadError: "Could not load results.",
+  boardNoResults: "No results yet.",
+  boardResultsMore: "Load more results",
+  boardResultsLoadingMore: "Loading more results…",
+  boardResultCompleted: "Completed",
+  boardResultFailed: "Failed",
+  boardResultCancelled: "Cancelled",
+  boardResultBy: (actor: string) => `By ${actor}`,
+  boardResultWorker: (actor: string, origin: string) =>
+    `Started by ${actor} · ${origin}`,
+  boardResultDocument: (kind: string) =>
+    kind === "review"
+      ? "Review document"
+      : kind === "debate"
+        ? "Debate document"
+        : "Ideas document",
+  boardResultConversation: "Open conversation",
   ideasProposalLimit: "Proposals per participant (1–10)",
   ideasAttachment: "Attach a project result",
   ideasNoAttachment: "No attachment",

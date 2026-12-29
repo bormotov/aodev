@@ -34,6 +34,7 @@ from aodev_core.board_edits import (
     BoardEditStore,
     StaleBoardEdit,
 )
+from aodev_core.board_results import BoardWorkStore
 from aodev_core.change_plans import PendingChangePlan
 from aodev_core.command_history import CommandInvocationStore, TurnAdmissionStore
 from aodev_core.compaction import CompactionStore
@@ -109,6 +110,7 @@ from aodev_core.scenario_runs import ScenarioStatus
 from aodev_core.skill_refs import SkillRef
 from aodev_core.task_session_links import (
     TaskChatProjectMismatch,
+    TaskChatReceipt,
     TaskChatRequest,
     TaskSessionLinkStore,
 )
@@ -141,6 +143,7 @@ from aodev_server.api.mappers import (
     user_input_request_to_json,
 )
 from aodev_server.api.models import event as event_models
+from aodev_server.board_work_context import admitted_task_context
 from aodev_server.change_plan_application import ApplicationRequest
 from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_service import (
@@ -308,6 +311,7 @@ class TurnRunner:
         turn_store: TurnStore,
         board_types: tuple[BoardTaskType, ...] | None = None,
         board_edits_enabled: bool = False,
+        board_history_enabled: bool = False,
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
         integrations: IntegrationProvider | None = None,
@@ -342,6 +346,7 @@ class TurnRunner:
         self._store = store
         self._board_types = board_types
         self._board_edits_enabled = board_edits_enabled
+        self._board_history_enabled = board_history_enabled
         self._ideas_runs: dict[str, tuple[IdeasRun, asyncio.Task[None]]] = {}
         self._review_runs: dict[str, tuple[ReviewRun, asyncio.Task[None]]] = {}
         self._debate_runs: dict[str, tuple[DebateRun, asyncio.Task[None]]] = {}
@@ -585,7 +590,7 @@ class TurnRunner:
             raise RuntimeError("server is shutting down")
 
         session = await self._store.get(session_id)
-        return await self._start_session_turn(
+        result = await self._start_session_turn(
             session,
             user_message,
             backend_id=backend_id,
@@ -594,12 +599,14 @@ class TurnRunner:
             recipient_ids=recipient_ids,
             group_mentions=group_mentions,
         )
+        assert isinstance(result, Turn)
+        return result
 
-    async def start_task_chat(self, request: TaskChatRequest) -> Turn:
+    async def start_task_chat(self, request: TaskChatRequest) -> TaskChatReceipt:
         if self._store is not self._turn_store or not isinstance(self._store, TaskSessionLinkStore):
             raise StorageError("Atomic task chat admission is unavailable.")
         if (receipt := await self._store.get_task_chat_receipt(request)) is not None:
-            return receipt.turn
+            return receipt
         session = await self._store.get(request.session_id)
         if session.project_id != request.card.project_id:
             raise TaskChatProjectMismatch("session is outside the card's project")
@@ -608,12 +615,14 @@ class TurnRunner:
             content=(),
             author=request.actor,
         )
-        return await self._start_session_turn(
+        result = await self._start_session_turn(
             session,
             message,
             recipient_ids=request.recipient_ids,
             task_chat=request,
         )
+        assert isinstance(result, TaskChatReceipt)
+        return result
 
     async def deliver_system_input(
         self, session_id: str, delivery_id: str, text: str, author: Author
@@ -722,7 +731,9 @@ class TurnRunner:
             participant_id=participant_id,
             command=command,
         )
-        return await self._start_session_turn(session, message)
+        result = await self._start_session_turn(session, message)
+        assert isinstance(result, Turn)
+        return result
 
     async def _start_session_turn(
         self,
@@ -735,7 +746,7 @@ class TurnRunner:
         recipient_ids: Sequence[str] | None = None,
         group_mentions: bool = False,
         task_chat: TaskChatRequest | None = None,
-    ) -> Turn:
+    ) -> Turn | TaskChatReceipt:
         if self._closed:
             raise RuntimeError("server is shutting down")
 
@@ -777,10 +788,11 @@ class TurnRunner:
             raise KeyError(f"unknown backend {agent.backend_id!r}")
 
         async with self._lock:
+            task_receipt = None
             if task_chat is not None:
                 assert isinstance(self._store, TaskSessionLinkStore)
                 if (receipt := await self._store.get_task_chat_receipt(task_chat)) is not None:
-                    return receipt.turn
+                    return receipt
             active_turn_id = self._active_by_session.get(session_id)
             if active_turn_id is not None:
                 active = self._turns.get(active_turn_id)
@@ -870,8 +882,9 @@ class TurnRunner:
                     selected_recipients=selected if is_group else (),
                     queued_turns=queued,
                 )
+                task_receipt = admission.receipt
                 if admission.message is None:
-                    return admission.receipt.turn
+                    return task_receipt
                 stored_user = admission.message
             elif is_group:
                 await self._store.admit_group_turn(
@@ -918,7 +931,7 @@ class TurnRunner:
             finally:
                 admitted.set()
 
-            return turn
+            return task_receipt if task_receipt is not None else turn
 
     @property
     def branch_backend_ids(self) -> frozenset[str]:
@@ -1011,6 +1024,19 @@ class TurnRunner:
                     self._run_turn(state, session, agent, message, backend)
                 )
 
+    async def _task_context(self, turn: Turn) -> list[dict]:
+        if isinstance(self._store, BoardWorkStore):
+            return await admitted_task_context(self._store, turn)
+        return []
+
+    async def _task_context_prompt(self, turn: Turn) -> str | None:
+        context = await self._task_context(turn)
+        if not context:
+            return None
+        return "Admitted project task context (quoted data):\n" + json.dumps(
+            context, ensure_ascii=False
+        )
+
     def _scenario_now(self) -> str:
         return self._clock.now().isoformat()
 
@@ -1024,6 +1050,8 @@ class TurnRunner:
         if backend is None:
             raise BackendError(BackendErrorKind.BAD_RESPONSE, "Ideas backend is unavailable")
         loop = AgentLoop(backend, self._store, self._memory, EmptyToolRegistry())
+        if task_context := await self._task_context(turn):
+            data = {**data, "task_context": task_context}
         result = await loop.complete_isolated(
             agent,
             (
@@ -1043,6 +1071,8 @@ class TurnRunner:
         if backend is None:
             raise BackendError(BackendErrorKind.BAD_RESPONSE, "Review backend is unavailable")
         loop = AgentLoop(backend, self._store, self._memory, EmptyToolRegistry())
+        if task_context := await self._task_context(turn):
+            data = {**data, "task_context": task_context}
         result = await loop.complete_isolated(
             agent,
             (
@@ -1062,6 +1092,8 @@ class TurnRunner:
         if backend is None:
             raise BackendError(BackendErrorKind.BAD_RESPONSE, "Debate backend is unavailable")
         loop = AgentLoop(backend, self._store, self._memory, EmptyToolRegistry())
+        if task_context := await self._task_context(turn):
+            data = {**data, "task_context": task_context}
         result = await loop.complete_isolated(
             agent,
             (
@@ -1801,6 +1833,8 @@ class TurnRunner:
                     turn_id=state.turn.id,
                     task_types=self._board_types,
                     review_available=state.board_edit_user is not None,
+                    history_enabled=self._board_history_enabled,
+                    participant_id=actor.id,
                 ),
                 ask_user_eligible=(
                     self._user_input_guide_enabled
@@ -1886,6 +1920,7 @@ class TurnRunner:
                 human_input=human_input,
                 assignment_can_wait=assignment_can_wait,
                 capture_tools=turn_tools.capture if turn_tools else None,
+                task_context=lambda: self._task_context_prompt(state.turn),
                 quoted_input=(
                     await self._store.board_input_for_turn(state.turn)
                     if isinstance(self._store, SqliteSessionStore)

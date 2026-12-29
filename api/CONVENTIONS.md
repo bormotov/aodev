@@ -8,7 +8,8 @@ them; all clients MAY rely on them.
 ## Base Path
 
 The default API base path is `/v1`. Versioned Memory, Agent and Role create
-and patch operations and command-aware turn submission use `/v2`. The contract is node-agnostic
+and patch operations, command-aware turn submission and negotiated board workflow
+writes use `/v2`. The contract is node-agnostic
 across paths and request and response fields.
 
 ## Content Types
@@ -64,8 +65,8 @@ Changes inside `v1` are additive only:
 - Request bodies are strict (`additionalProperties: false`); unknown request
   fields are rejected rather than silently ignored.
 - A breaking change requires a new API version (for example `/v2`).
-- The Memory and memory permissions v2 cutovers retire their superseded v1
-  writes as documented below.
+- Versioned Memory, Memory permissions and board workflow writes retire their
+  superseded v1 writes on servers advertising the corresponding capability.
 
 ## Errors
 
@@ -106,6 +107,9 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `project_board_debate_human_required` | 403 | The caller cannot continue a Debate as a human |
 | `project_board_task_type_conflict` | 409 | The card task type changed after launch review |
 | `project_board_move_conflict` | 409 | The action is unavailable in the card's current column |
+| `board_worker_conflict` | 409 | The target worker is unavailable, already consumed or scenario-controlled |
+| `board_work_request_conflict` | 409 | A Take or Finish request ID was reused with different input |
+| `board_workflow_version_retired` | 410 | The board workflow write requires v2 and the Problem detail gives the replacement path |
 | `openspec_unavailable` | 404 | The selected project has not enabled OpenSpec support |
 | `openspec_change_not_found` | 404 | The requested OpenSpec change does not exist |
 | `openspec_file_not_found` | 404 | The requested artifact or delta spec file does not exist |
@@ -126,6 +130,30 @@ or bind addresses.
 
 ## Project boards
 
+With `task-result-history`, authorized clients use POST under
+`/v2/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}`
+for Take, Finish, Run and Take into chat. Run also requires `project-board-runs`.
+Take into chat also requires `task-session-links`. The corresponding v1 POSTs
+return 410 after access checks without changing state. Clients use the existing
+v1 writes when the capability is absent.
+
+Take requires `request_id`. Finish requires `request_id`, the exact ordinary
+`worker_id` and a nonblank `summary`. These writes return the updated card and
+the admitted worker or saved result. A receipt key belongs to the actor,
+project and operation. Replaying identical input after access checks returns
+the original receipt, even if the worker has since ended. Changing the target
+or payload under that key conflicts.
+
+Run and Take into chat retain their original request shapes, replay rules and
+admission statuses. Both return `worker_id` on fresh and replayed admissions.
+Every fresh start moves the card into In progress, including starts from Done.
+
+Board and card reads include `active_workers` and `result_count`. A group
+counts as one worker with its ordered roster. The v1 card `/results` read
+uses standard pagination in descending commit order. Cursors belong to the
+requested card and project. History includes textual failures and cancellations.
+Only published scenario documents are eligible as launch attachments.
+
 Check `GET /v1/info` for `project-kanban-board` and use the returned
 `active_workspace_id`. Project boards start disabled, including on projects
 with no directory. Send `{"board_enabled":true}` with
@@ -140,8 +168,8 @@ Use the deployment's normal project authentication for all requests.
 | PATCH | `/board/columns/{column_id}` | Rename a column with a merge patch such as `{"label":"Building"}` |
 | POST | `/board/cards` | Add a card with `creation_id`, `title` and optional `description` |
 | GET | `/board/cards/{card_id}` | Read a card by its stable ID |
-| POST | `/board/cards/{card_id}/take` | Move a backlog card into progress and record the caller |
-| POST | `/board/cards/{card_id}/finish` | Move an in-progress card to Done and retain the taker |
+| POST | `/board/cards/{card_id}/take` | Start work with the negotiated workflow version |
+| POST | `/board/cards/{card_id}/finish` | Finish work with the negotiated workflow version |
 
 Servers advertising `project-board-runs` also include `task_type` on cards, accept it during
 creation, and support a strict merge PATCH with `{"task_type":"bug"}`. The type defaults to

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from board_workflow import action_schema, finish_card, run_schema, take_card, workflow_url
 from conftest import auth_headers
 from test_user_input import assert_json, assert_problem
 
@@ -156,8 +157,9 @@ def test_board_change_events_reach_project_sessions(panel_api: httpx.Client) -> 
         }
         assert event_id
 
+    card_path = f"{board}/cards/{card['id']}"
     with open_events(client, f"/sessions/{sibling['id']}/events") as sibling_live:
-        assert_json(client.post(f"{board}/cards/{card['id']}/take"), 200, "project_board_card")
+        receipt = assert_json(take_card(client, card_path), 200, action_schema(client, "take"))
         _, _, sibling_data = next_event(sibling_live, "board.updated")
         assert sibling_data["session_id"] == sibling["id"]
 
@@ -166,7 +168,8 @@ def test_board_change_events_reach_project_sessions(panel_api: httpx.Client) -> 
         f"/sessions/{other['id']}/events",
         timeout=httpx.Timeout(10, read=2),
     ) as unrelated:
-        assert_json(client.post(f"{board}/cards/{card['id']}/finish"), 200, "project_board_card")
+        worker_id = receipt.get("worker", {}).get("id", "missing")
+        assert_json(finish_card(client, card_path, worker_id), 200, action_schema(client, "finish"))
         try:
             unrelated_frames = list(frames(unrelated))
         except httpx.ReadTimeout:
@@ -266,17 +269,17 @@ def test_board_type_edit_and_run_emit_one_event(panel_api: httpx.Client) -> None
         }
         with open_events(client, f"/sessions/{card_session['id']}/events") as live:
             started = assert_json(
-                client.post(f"{card_path}/runs", json=launch_body),
+                client.post(workflow_url(client, f"{card_path}/runs"), json=launch_body),
                 201,
-                "project_board_card_run",
+                run_schema(client),
             )
             run_session = started["session_id"]
             _, event_id, data = next_event(live, "board.updated")
             assert data["project_id"] == project["id"]
         replayed_launch = assert_json(
-            client.post(f"{card_path}/runs", json=launch_body),
+            client.post(workflow_url(client, f"{card_path}/runs"), json=launch_body),
             201,
-            "project_board_card_run",
+            run_schema(client),
         )
         assert replayed_launch == started
         with open_events(

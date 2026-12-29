@@ -5,10 +5,17 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useRef } from "react";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 
 type Api = ReturnType<typeof createApi>;
+
+export function newBoardRequestId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
 type NewCard = components["schemas"]["ProjectBoardCardCreate"];
 type ColumnPatch = components["schemas"]["ProjectBoardColumnPatch"];
 type CardPatch = components["schemas"]["ProjectBoardCardPatch"];
@@ -263,21 +270,37 @@ export function useAllSessionTasks(
 
 export async function takeProjectBoardCardIntoChat(
   api: Api,
+  workflowApi: Api,
+  taskResultHistory: boolean,
   workspaceId: string,
   projectId: string,
   cardId: string,
   body: TakeIntoChatBody,
 ) {
-  const result = await api.POST(`${boardPath}/cards/{card_id}/take-into-chat`, {
-    params: {
-      path: {
-        workspace_id: workspaceId,
-        project_id: projectId,
-        card_id: cardId,
-      },
-    },
-    body,
-  });
+  const result = taskResultHistory
+    ? await workflowApi.POST(
+        "/v2/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take-into-chat",
+        {
+          params: {
+            path: {
+              workspace_id: workspaceId,
+              project_id: projectId,
+              card_id: cardId,
+            },
+          },
+          body,
+        },
+      )
+    : await api.POST(`${boardPath}/cards/{card_id}/take-into-chat`, {
+        params: {
+          path: {
+            workspace_id: workspaceId,
+            project_id: projectId,
+            card_id: cardId,
+          },
+        },
+        body,
+      });
   if (!result.data) throw new ApiError(result.response.status, result.error);
   return result.data as TaskChatTurn;
 }
@@ -314,6 +337,56 @@ export function useBoardRuns(
             return result.data;
           }
         : skipToken,
+    refetchOnMount: "always",
+    ...(enabled && live ? boardPolling : {}),
+  });
+}
+
+export function cardResultsKey(
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+) {
+  return [
+    ...boardCardKey(baseUrl, workspaceId, projectId, cardId),
+    "results",
+  ] as const;
+}
+
+export function useBoardCardResults(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+  enabled: boolean,
+  live = false,
+) {
+  return useInfiniteQuery({
+    queryKey: cardResultsKey(baseUrl, workspaceId, projectId, cardId),
+    initialPageParam: "",
+    queryFn: enabled
+      ? async ({ pageParam, signal }) => {
+          const result = await api.GET(`${boardPath}/cards/{card_id}/results`, {
+            params: {
+              path: {
+                workspace_id: workspaceId,
+                project_id: projectId,
+                card_id: cardId,
+              },
+              query: {
+                ...(pageParam ? { cursor: pageParam } : {}),
+              },
+            },
+            signal,
+          });
+          if (!result.data)
+            throw new ApiError(result.response.status, result.error);
+          return result.data;
+        }
+      : skipToken,
+    getNextPageParam: (page) => page.next_cursor || undefined,
     refetchOnMount: "always",
     ...(enabled && live ? boardPolling : {}),
   });
@@ -370,21 +443,61 @@ export function useBoardResult(
 
 export async function startBoardRun(
   api: Api,
+  workflowApi: Api,
+  taskResultHistory: boolean,
   workspaceId: string,
   projectId: string,
   cardId: string,
   body: components["schemas"]["ProjectBoardCardRunCreate"],
 ) {
-  const result = await api.POST(`${boardPath}/cards/{card_id}/runs`, {
-    params: {
-      path: {
-        workspace_id: workspaceId,
-        project_id: projectId,
-        card_id: cardId,
+  const result = taskResultHistory
+    ? await workflowApi.POST(
+        "/v2/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/runs",
+        {
+          params: {
+            path: {
+              workspace_id: workspaceId,
+              project_id: projectId,
+              card_id: cardId,
+            },
+          },
+          body,
+        },
+      )
+    : await api.POST(`${boardPath}/cards/{card_id}/runs`, {
+        params: {
+          path: {
+            workspace_id: workspaceId,
+            project_id: projectId,
+            card_id: cardId,
+          },
+        },
+        body,
+      });
+  if (!result.data) throw new ApiError(result.response.status, result.error);
+  return result.data;
+}
+
+export async function finishBoardCardWork(
+  workflowApi: Api,
+  workspaceId: string,
+  projectId: string,
+  cardId: string,
+  body: components["schemas"]["ProjectBoardFinishInput"],
+) {
+  const result = await workflowApi.POST(
+    "/v2/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/finish",
+    {
+      params: {
+        path: {
+          workspace_id: workspaceId,
+          project_id: projectId,
+          card_id: cardId,
+        },
       },
+      body,
     },
-    body,
-  });
+  );
   if (!result.data) throw new ApiError(result.response.status, result.error);
   return result.data;
 }
@@ -528,8 +641,10 @@ export function useBoardMutation(
   baseUrl: string,
   workspaceId: string,
   projectId: string,
+  options: { taskResultHistory?: boolean; workflowApi?: Api } = {},
 ) {
   const cache = useQueryClient();
+  const takeAttempts = useRef(new Map<string, string>());
   const path = { workspace_id: workspaceId, project_id: projectId };
   return useMutation({
     mutationFn: async (change: BoardChange) => {
@@ -563,14 +678,44 @@ export function useBoardMutation(
             throw new ApiError(result.response.status, result.error);
           break;
         }
-        case "take":
+        case "take": {
+          if (options.taskResultHistory) {
+            if (!options.workflowApi)
+              throw new Error("Workflow API client is unavailable");
+            let requestId = takeAttempts.current.get(change.cardId);
+            if (!requestId) {
+              requestId = newBoardRequestId();
+              takeAttempts.current.set(change.cardId, requestId);
+            }
+            const result = await options.workflowApi.POST(
+              "/v2/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take",
+              {
+                params: { path: { ...path, card_id: change.cardId } },
+                body: { request_id: requestId },
+              },
+            );
+            if (!result.data) {
+              if (
+                result.response.status === 409 &&
+                result.error?.code === "board_work_request_conflict"
+              )
+                takeAttempts.current.delete(change.cardId);
+              throw new ApiError(result.response.status, result.error);
+            }
+            takeAttempts.current.delete(change.cardId);
+            break;
+          }
+          const result = await api.POST(`${boardPath}/cards/{card_id}/take`, {
+            params: { path: { ...path, card_id: change.cardId } },
+          });
+          if (!result.data)
+            throw new ApiError(result.response.status, result.error);
+          break;
+        }
         case "finish": {
-          const result = await api.POST(
-            `${boardPath}/cards/{card_id}/${change.action}`,
-            {
-              params: { path: { ...path, card_id: change.cardId } },
-            },
-          );
+          const result = await api.POST(`${boardPath}/cards/{card_id}/finish`, {
+            params: { path: { ...path, card_id: change.cardId } },
+          });
           if (!result.data)
             throw new ApiError(result.response.status, result.error);
           break;

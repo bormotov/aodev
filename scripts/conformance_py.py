@@ -698,7 +698,8 @@ def _serve_authenticated() -> None:
     from datetime import UTC, datetime
 
     import uvicorn
-    from aodev_core.domain import BackendConfig, MemoryInput, MemorySource
+    from aodev_core.board_results import BoardWorkFinishReceipt
+    from aodev_core.domain import Author, BackendConfig, MemoryInput, MemorySource
     from aodev_core.kanban import BoardRunAdmission, BoardRunLaunch
     from aodev_core.protocols import InferenceBackend
     from aodev_core.runtime import SystemClock, Uuid4IdGenerator
@@ -743,11 +744,11 @@ def _serve_authenticated() -> None:
             "---\ndescription: Review files and concerns.\n---\n🔎 $1 / $2 / $1\n",
             encoding="utf-8",
         )
-    tied_launch = ContextVar("tied_board_launch", default=False)
+    tied_board_write = ContextVar("tied_board_write", default=False)
 
     class FixtureClock(SystemClock):
         def now(self) -> datetime:
-            if tied_launch.get():
+            if tied_board_write.get():
                 return datetime(2100, 1, 1, tzinfo=UTC)
             return super().now()
 
@@ -755,11 +756,29 @@ def _serve_authenticated() -> None:
         async def create_board_run(
             self, workspace_id: str, project_id: str, card_id: str, launch: BoardRunLaunch
         ) -> BoardRunAdmission:
-            token = tied_launch.set(launch.launch_id.startswith("board-summary-tie-"))
+            token = tied_board_write.set(launch.launch_id.startswith("board-summary-tie-"))
             try:
                 return await super().create_board_run(workspace_id, project_id, card_id, launch)
             finally:
-                tied_launch.reset(token)
+                tied_board_write.reset(token)
+
+        async def finish_board_work(
+            self,
+            workspace_id: str,
+            project_id: str,
+            card_id: str,
+            worker_id: str,
+            actor: Author,
+            request_id: str,
+            summary: str,
+        ) -> BoardWorkFinishReceipt:
+            token = tied_board_write.set(request_id.startswith("board-history-tie-"))
+            try:
+                return await super().finish_board_work(
+                    workspace_id, project_id, card_id, worker_id, actor, request_id, summary
+                )
+            finally:
+                tied_board_write.reset(token)
 
     store = FixtureStore(Path(data_dir) / "conformance.db", clock=FixtureClock())
     memory = SqliteMemoryStore(Path(data_dir) / "memory.db") if memory_fixture else None
@@ -1196,6 +1215,7 @@ def _run_suite(base_url: str, port: str, env: dict[str, str]) -> int:
     env.setdefault("CONFORMANCE_DEBATE_BACKEND_ID", "conformance")
     if env.get("CONFORMANCE_TOKEN"):
         env.setdefault("CONFORMANCE_BOARD_SUMMARY_TIES", "1")
+        env.setdefault("CONFORMANCE_BOARD_HISTORY_TIES", "1")
         command = ["python", __file__, "--serve-authenticated", port]
     else:
         command = [

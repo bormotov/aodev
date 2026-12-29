@@ -62,12 +62,14 @@ class TaskChatRequest:
     actor: Author
     request_id: str
     recipient_ids: tuple[str, ...] | None
+    track_work: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class TaskChatReceipt:
     request: TaskChatRequest
     turn: Turn
+    worker_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

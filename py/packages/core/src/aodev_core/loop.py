@@ -343,6 +343,7 @@ class AgentLoop:
         assignment_can_wait: Callable[[], Awaitable[bool]] | None = None,
         capture_tools: Callable[[tuple[ToolSpec, ...]], None] | None = None,
         quoted_input: str | None = None,
+        task_context: Callable[[], Awaitable[str | None]] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run one turn and emit its events, ending with exactly one terminal event.
 
@@ -849,8 +850,11 @@ class AgentLoop:
                 ),
                 actor_participant,
             )
+            turn_prompt = system_prompt
+            if task_context is not None and (context := await task_context()) is not None:
+                turn_prompt = "\n\n".join(part for part in (system_prompt, context) if part)
             prompt = self._build_prompt(
-                system_prompt, digest, tuple(item.message for item in history)
+                turn_prompt, digest, tuple(item.message for item in history)
             )
             if quoted_input is not None:
                 prompt = (

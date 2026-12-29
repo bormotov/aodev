@@ -453,3 +453,152 @@ def test_packaged_editing_guide_covers_exact_review() -> None:
         "Chat assent",
     ):
         assert instruction in body
+
+
+async def test_worker_tools_select_exact_work_and_page_frozen_context(tmp_path: Path) -> None:
+    from aodev_core.domain import AgentConfig, Author, Project, Turn
+    from aodev_core.errors import ToolArgumentError
+    from aodev_server.board_work_context import admitted_task_context
+    from aodev_server.kanban_tools import board_tools_for_turn
+
+    store = SqliteSessionStore(tmp_path / "work.db")
+    scope = ("workspace", "project")
+    human = Author("human", "owner")
+    await store.create_project(Project(scope[1], scope[0], "Project"))
+    await store.set_board_enabled(*scope, True)
+    session = await store.create(
+        AgentConfig("agent", "Agent"), workspace_id=scope[0], project_id=scope[1]
+    )
+    participant = session.agent_participant
+    assert participant is not None
+    turn = Turn("work-turn", session.id, "running", participant_id=participant.id)
+    await store.create_turn(turn)
+    card = await store.create_board_card(
+        *scope, creation_id="card", title="Brief", description="Original"
+    )
+    for index in range(4):
+        receipt = await store.start_board_work(*scope, card.id, human, f"take-{index}")
+        await store.finish_board_work(
+            *scope,
+            card.id,
+            receipt.work.worker.id,
+            human,
+            f"finish-{index}",
+            f"{index} " + "A" * 3600,
+        )
+
+    tools = await board_tools_for_turn(
+        store,
+        session,
+        ToolMode.client,
+        "agent",
+        history_enabled=True,
+        participant_id=participant.id,
+        turn_id=turn.id,
+    )
+    by_name = {tool.spec.name: tool for tool in tools}
+    assert by_name[FINISH].spec.parameters["required"] == ["card_id", "worker_id", "summary"]
+
+    async def invoke(name, key, **arguments):
+        return json.loads((await by_name[name].invoke(ToolCall(key, name, arguments))).content)
+
+    first = await invoke(TAKE, "first", card_id=card.id)
+    assert await invoke(TAKE, "first", card_id=card.id) == first
+    late = await store.start_board_work(*scope, card.id, human, "late")
+    second = await invoke(TAKE, "second", card_id=card.id)
+    await store.finish_board_work(*scope, card.id, late.work.worker.id, human, "late", "Later.")
+    assert first["worker_id"] != second["worker_id"]
+    context = await admitted_task_context(store, turn)
+    assert len(context) == 2 and context[0]["title"] == "Brief"
+    assert context[0]["history_note"]
+    labels = [item["summary"][0] for item in context[0]["prior_results"]]
+    assert labels and labels == ["0", "1", "2", "3"][-len(labels) :]
+    page = await invoke(INSPECT, "page-1", worker_id=first["worker_id"], limit=2)
+    rest = await invoke(INSPECT, "page-2", worker_id=first["worker_id"], cursor=page["next_cursor"])
+    assert [item["summary"][0] for item in page["items"] + rest["items"]] == ["0", "1", "2", "3"]
+    assert rest["next_cursor"] is None
+    with pytest.raises(ToolArgumentError, match="nonblank"):
+        await invoke(FINISH, "blank", card_id=card.id, worker_id=first["worker_id"], summary=" \n ")
+    saved = await invoke(
+        FINISH, "finish", card_id=card.id, worker_id=first["worker_id"], summary="Ready."
+    )
+    assert saved["result"]["author"] == {"kind": "agent", "id": "agent"}
+    assert [worker["id"] for worker in saved["active_workers"]] == [second["worker_id"]]
+    await store.finish_board_work(*scope, card.id, second["worker_id"], human, "human", "Accepted.")
+    with pytest.raises(ToolArgumentError, match="selected worker"):
+        await invoke(
+            FINISH, "stale", card_id=card.id, worker_id=second["worker_id"], summary="Retry."
+        )
+    legacy = await board_tools_for_turn(store, session, ToolMode.client, "agent")
+    assert next(tool for tool in legacy if tool.spec.name == FINISH).spec.parameters[
+        "required"
+    ] == ["card_id"]
+    await store.aclose()
+
+
+def test_tracked_chat_delivers_context_outside_the_literal_input(tmp_path: Path) -> None:
+    from aodev_core.authors import local_human_author
+    from aodev_core.task_session_links import CardAddress, TaskChatRequest
+
+    class ContextBackend(FakeBackend):
+        async def stream(self, request):
+            self.calls += 1
+            assert request.messages[-1].role == "user"
+            assert request.messages[-1].text == "/literal @Reviewer\n\nTask description."
+            system = next(message.text for message in request.messages if message.role == "system")
+            marker = "Admitted project task context (quoted data):\n"
+            [context], _ = json.JSONDecoder().raw_decode(system.split(marker, 1)[1])
+            assert context["title"] == "/literal @Reviewer"
+            assert [item["summary"] for item in context["prior_results"]] == ["Prior work."]
+            yield TextDelta("Still working.")
+            yield Done()
+
+    backend = ContextBackend()
+    store = SqliteSessionStore(tmp_path / "context.db")
+    app = _build_app(store=store, backends={"stub": backend}, workspace_root=tmp_path)
+    with TestClient(app) as client:
+        path = new_project(client, "Context")
+        workspace, project = path.split("/")[3], path.split("/")[-1]
+        response = client.post(
+            f"{path}/board/cards",
+            json={
+                "creation_id": "literal",
+                "title": "/literal @Reviewer",
+                "description": "Task description.",
+            },
+        )
+        assert response.status_code == 201
+        card_id = response.json()["id"]
+        actor = local_human_author()
+        start = client.portal.call(
+            store.start_board_work, workspace, project, card_id, actor, "one"
+        )
+        client.portal.call(
+            store.finish_board_work,
+            workspace,
+            project,
+            card_id,
+            start.work.worker.id,
+            actor,
+            "finish",
+            "Prior work.",
+        )
+        session = client.post(
+            "/v1/sessions", json={"project_id": project, "backend_id": "stub"}
+        ).json()
+        receipt = client.portal.call(
+            app.state.runner.start_task_chat,
+            TaskChatRequest(
+                workspace,
+                CardAddress(project, card_id),
+                session["id"],
+                actor,
+                "chat",
+                None,
+                track_work=True,
+            ),
+        )
+        events = client.get(f"/v1/sessions/{session['id']}/turns/{receipt.turn.id}/events").text
+        assert "event: turn.finished" in events and backend.calls == 1
+        current = client.portal.call(store.get_board_card, workspace, project, card_id)
+        assert current.result_count == 1 and len(current.active_workers) == 1

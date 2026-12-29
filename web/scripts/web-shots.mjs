@@ -853,6 +853,92 @@ const boardWithLinks = {
       : card,
   ),
 };
+const historyWorkerTake = {
+  id: "worker-take",
+  origin: "take",
+  started_at: T("2026-01-15T10:05:00Z"),
+  actor: { kind: "human", id: "local-human" },
+  scenario_controlled: false,
+};
+const historyWorkerGroup = {
+  id: "worker-group",
+  origin: "run",
+  started_at: T("2026-01-15T10:15:00Z"),
+  actor: { kind: "human", id: "local-human" },
+  roster: [
+    { membership_id: "member-1", agent_id: "agent-writer", name: "Writer" },
+    { membership_id: "member-2", agent_id: "agent-writer", name: "Reviewer" },
+    { membership_id: "member-3", agent_id: "agent-writer", name: "Editor" },
+  ],
+  session_id: "sess-conv",
+  session_available: true,
+  launch_id: "launch-history",
+  scenario_controlled: false,
+};
+const boardWithHistory = {
+  ...board,
+  cards: [
+    {
+      ...board.cards[0],
+      active_workers: [],
+      result_count: 0,
+    },
+    {
+      ...board.cards[1],
+      active_workers: [historyWorkerTake, historyWorkerGroup],
+      result_count: 3,
+    },
+    {
+      id: "stalled-rotation",
+      column_id: "building",
+      title: "Confirm backup rotation",
+      description: "Check the retention window with operations.",
+      task_type: "task",
+      taker: null,
+      active_workers: [],
+      result_count: 1,
+    },
+    {
+      ...board.cards[2],
+      active_workers: [],
+      result_count: 1,
+    },
+  ],
+};
+const cardHistoryResults = {
+  items: [
+    {
+      id: "history-3",
+      created_at: T("2026-01-15T11:45:00Z"),
+      outcome: "completed",
+      author: { kind: "human", id: "local-human" },
+      worker: historyWorkerTake,
+      summary:
+        "Confirmed the publication window and documented the long migration caveat for every regional release owner, including the fallback schedule and the remaining approvals still needed before launch.",
+      session_id: "sess-conv",
+      session_available: true,
+      launch_id: "launch-history",
+    },
+    {
+      id: "history-2",
+      created_at: T("2026-01-15T11:20:00Z"),
+      outcome: "failed",
+      summary: "The drafting run failed before producing a complete checklist.",
+      session_id: "sess-deleted",
+      session_available: false,
+    },
+    {
+      id: "history-1",
+      created_at: T("2026-01-15T10:40:00Z"),
+      outcome: "cancelled",
+      summary: "Stopped after the schedule changed.",
+      session_id: "sess-review",
+      session_available: true,
+      document: { id: "history-document", kind: "review" },
+    },
+  ],
+  next_cursor: null,
+};
 const projectTaskSessions = {
   items: [
     {
@@ -996,14 +1082,24 @@ function fixtures(url) {
   if (path === projectApiPath)
     return { items: [emptyProject, project], next_cursor: null };
   if (path === `${projectApiPath}/${project.id}`) return project;
-  const activeBoard = info.capabilities.includes("task-session-links")
-    ? boardWithLinks
-    : board;
+  const activeBoard = info.capabilities.includes("task-result-history")
+    ? boardWithHistory
+    : info.capabilities.includes("task-session-links")
+      ? boardWithLinks
+      : board;
   if (path === `${projectApiPath}/${project.id}/board`) return activeBoard;
   if (path === `${projectApiPath}/${project.id}/board/cards/launch-notes`)
     return activeBoard.cards[0];
   if (path === `${projectApiPath}/${project.id}/board/cards/launch-notes/runs`)
     return { items: [] };
+  if (
+    path === `${projectApiPath}/${project.id}/board/cards/review-dates/results`
+  )
+    return cardHistoryResults;
+  if (
+    path === `${projectApiPath}/${project.id}/board/cards/launch-notes/results`
+  )
+    return { items: [], next_cursor: null };
   if (
     path === `${projectApiPath}/${project.id}/board/cards/launch-notes/sessions`
   )
@@ -1223,6 +1319,42 @@ const SUBJECTS = [
     action: "open-linked-sessions",
     waitSelector: ".board-linked-sessions",
     viewport: { width: 1280, height: 1000 },
+  },
+  {
+    name: "board-history",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    history: true,
+    action: "open-board-history",
+    waitSelector: ".board-result-list",
+    viewport: { width: 1280, height: 1600 },
+  },
+  {
+    name: "board-history-narrow",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    history: true,
+    action: "open-board-history",
+    waitSelector: ".board-result-list",
+    viewport: { width: 390, height: 1800 },
+  },
+  {
+    name: "board-finish",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    history: true,
+    action: "open-board-finish",
+    waitSelector: ".board-finish-dialog",
+    viewport: { width: 1280, height: 800 },
+  },
+  {
+    name: "board-finish-narrow",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    history: true,
+    action: "open-board-finish",
+    waitSelector: ".board-finish-dialog",
+    viewport: { width: 390, height: 850 },
   },
   {
     name: "project-tasks",
@@ -1492,6 +1624,7 @@ async function main() {
             "project-kanban-board",
             "project-board-runs",
             "project-board-session-summaries",
+            "task-result-history",
             "task-session-links",
             "session-panel",
             "openspec",
@@ -1499,6 +1632,7 @@ async function main() {
           ].includes(capability),
       );
       if (subject.taskLinks) info.capabilities.push("task-session-links");
+      if (subject.history) info.capabilities.push("task-result-history");
       if (subject.action === "open-board-run")
         info.capabilities.push("project-board-runs");
       if (subject.action === "branch-draft")
@@ -1650,6 +1784,24 @@ async function main() {
               .getByRole("button", { name: "Show linked sessions (+2)" })
               .click();
             await page.waitForSelector(".board-linked-sessions");
+          } else if (subject.action === "open-board-history") {
+            const card = page.getByRole("article", {
+              name: "Confirm release dates",
+            });
+            await card
+              .getByRole("button", { name: "2 active workers" })
+              .click();
+            await card.getByRole("button", { name: "Results (3)" }).click();
+            await card.locator(".board-worker-list").waitFor();
+            await card.locator(".board-result-list").waitFor();
+          } else if (subject.action === "open-board-finish") {
+            const card = page.getByRole("article", {
+              name: "Confirm release dates",
+            });
+            await card
+              .getByRole("button", { name: "Finish", exact: true })
+              .click();
+            await page.locator(".board-finish-dialog").waitFor();
           }
           // Wait for the app shell to render, then let layout settle (fonts).
           await page.waitForSelector("main", { timeout: 10_000 });

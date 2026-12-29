@@ -9,6 +9,7 @@ from typing import Any
 
 from aodev_core.authors import agent_author
 from aodev_core.board_edits import BoardCardEdit, BoardEditPreview, BoardEditStore
+from aodev_core.board_results import BoardWorkStore
 from aodev_core.domain import (
     AssistantMessage,
     Author,
@@ -26,6 +27,8 @@ from aodev_core.kanban import (
     BoardMoveConflict,
     BoardTaskType,
     BoardUnavailable,
+    BoardWorkerConflict,
+    BoardWorkRequestConflict,
     ProjectBoard,
     ProjectBoardRunStore,
     ProjectBoardStore,
@@ -39,6 +42,7 @@ from aodev_core.task_session_links import (
 )
 from aodev_store import SqliteSessionStore
 
+from aodev_server.board_work_context import task_result_reference
 from aodev_server.tools import checked_arguments
 
 INSPECT = "project_board_inspect"
@@ -56,8 +60,21 @@ BOARD_GUIDES = {
 }
 
 
-def board_payload(board: ProjectBoard) -> dict[str, Any]:
-    return {**asdict(board), "transitions": [asdict(edge) for edge in board.transitions]}
+def board_card_payload(card: BoardCard, *, include_work: bool = False) -> dict[str, Any]:
+    payload = asdict(card)
+    if not include_work:
+        payload.pop("active_workers")
+        payload.pop("result_count")
+    return payload
+
+
+def board_payload(board: ProjectBoard, *, include_work: bool = False) -> dict[str, Any]:
+    return {
+        "project_id": board.project_id,
+        "columns": [asdict(column) for column in board.columns],
+        "cards": [board_card_payload(card, include_work=include_work) for card in board.cards],
+        "transitions": [asdict(edge) for edge in board.transitions],
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +102,12 @@ class BoardTool:
             raise ToolArgumentError(
                 "That action is unavailable in the card's current column."
             ) from None
+        except BoardWorkerConflict:
+            raise ToolArgumentError(
+                "The selected worker is unavailable. Inspect the card before choosing a target."
+            ) from None
+        except BoardWorkRequestConflict:
+            raise ToolArgumentError("This call already admitted different task work.") from None
         except BoardCreationConflict:
             raise ToolArgumentError(
                 "The creation identifier was already used with different input."
@@ -175,6 +198,8 @@ def project_board_tools(
     invoking_store: SessionStore | None = None,
     session_id: str | None = None,
     turn_id: str | None = None,
+    participant_id: str | None = None,
+    history_enabled: bool = False,
 ) -> tuple[Tool, ...]:
     if task_types is None:
         task_types = board_task_types(
@@ -184,6 +209,11 @@ def project_board_tools(
 
     link_store = (
         store if invoking_store is not None and isinstance(store, TaskSessionLinkStore) else None
+    )
+    work_store = (
+        store
+        if history_enabled and link_store is not None and isinstance(store, BoardWorkStore)
+        else None
     )
 
     async def source(call: ToolCall, operation_id: str | None = None) -> TaskLinkSource:
@@ -200,18 +230,57 @@ def project_board_tools(
             None,
         )
         return TaskLinkSource(
-            session_id, operation_id or json.dumps([message_id or turn_id, call.id]), message_id
+            session_id,
+            operation_id or json.dumps([session_id, message_id or turn_id, call.id]),
+            message_id,
         )
 
     async def card_result(card: BoardCard) -> dict[str, Any]:
-        result = asdict(card)
+        result = board_card_payload(card, include_work=work_store is not None)
         if link_store is not None:
             links = await board_tool_session_references(store, [card.id])
             result["linked_sessions"] = links[card.id]
         return result
 
     async def inspect(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
-        payload = board_payload(await store.get_board(workspace_id, project_id))
+        if work_store is not None and "worker_id" in arguments:
+            worker_id = arguments["worker_id"]
+            cursor = arguments.get("cursor")
+            limit = arguments.get("limit", 20)
+            if not isinstance(worker_id, str) or not worker_id.strip():
+                raise ToolArgumentError("worker_id must be nonblank text")
+            if type(limit) is not int or not 1 <= limit <= 50:
+                raise ToolArgumentError("limit must be an integer from 1 through 50")
+            if cursor is not None:
+                prefix = f"{worker_id}:"
+                if (
+                    not isinstance(cursor, str)
+                    or not cursor.startswith(prefix)
+                    or not cursor[len(prefix) :].isascii()
+                    or not cursor[len(prefix) :].isdecimal()
+                    or len(cursor[len(prefix) :]) > 19
+                ):
+                    raise ToolArgumentError("Use a cursor issued for this worker.")
+                after = int(cursor[len(prefix) :])
+            else:
+                after = None
+            assert session_id is not None
+            page = await work_store.list_board_work_results(
+                session_id,
+                worker_id,
+                after=after,
+                limit=limit,
+                board_scope=(workspace_id, project_id),
+            )
+            return {
+                "worker_id": worker_id,
+                "items": [task_result_reference(result) for result in page.items],
+                "next_cursor": f"{worker_id}:{page.cursor}" if page.cursor else None,
+            }
+        if arguments:
+            raise ToolArgumentError("worker_id is required to read a task snapshot page")
+        board = await store.get_board(workspace_id, project_id)
+        payload = board_payload(board, include_work=work_store is not None)
         if link_store is not None:
             linked = await board_tool_session_references(
                 store, [item["id"] for item in payload["cards"]]
@@ -241,6 +310,26 @@ def project_board_tools(
         return await card_result(card)
 
     async def take(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
+        if work_store is not None:
+            link = await source(call)
+            receipt = await work_store.start_board_work(
+                workspace_id,
+                project_id,
+                arguments["card_id"],
+                actor,
+                link.operation_id,
+                source=link,
+                participant_id=participant_id,
+                turn_id=turn_id,
+            )
+            result = await card_result(receipt.card)
+            result["worker_id"] = receipt.work.worker.id
+            result["task_context"] = {
+                "title": receipt.work.snapshot.title,
+                "description": receipt.work.snapshot.description,
+                "prior_result_count": receipt.work.snapshot.result_ceiling,
+            }
+            return result
         source_data = {"source": await source(call)} if link_store is not None else {}
         card = await store.take_board_card(
             workspace_id, project_id, arguments["card_id"], actor, **source_data
@@ -248,6 +337,20 @@ def project_board_tools(
         return await card_result(card)
 
     async def finish(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
+        if work_store is not None:
+            origin = await source(call)
+            receipt = await work_store.finish_board_work(
+                workspace_id,
+                project_id,
+                arguments["card_id"],
+                arguments["worker_id"],
+                actor,
+                origin.operation_id,
+                arguments["summary"],
+            )
+            result = await card_result(receipt.card)
+            result["result"] = task_result_reference(receipt.result)
+            return result
         card = await store.finish_board_card(workspace_id, project_id, arguments["card_id"])
         return await card_result(card)
 
@@ -275,7 +378,20 @@ def project_board_tools(
         )
 
     return (
-        bind(INSPECT, "Read this project's columns, cards, and allowed transitions.", inspect),
+        bind(
+            INSPECT,
+            "Read this project's cards and workers, or page a worker's admitted result snapshot."
+            if work_store is not None
+            else "Read this project's columns, cards, and allowed transitions.",
+            inspect,
+            optional={
+                "worker_id": {"type": "string"},
+                "cursor": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            }
+            if work_store is not None
+            else None,
+        ),
         bind(
             ADD,
             "Add a card to this project's backlog. Reuse the creation_id for an identical retry.",
@@ -291,12 +407,19 @@ def project_board_tools(
         ),
         bind(
             TAKE,
-            "Take a backlog card into work and record this agent as taker.",
+            "Start work on a card in any column and return the exact worker ID."
+            if work_store is not None
+            else "Take a backlog card into work and record this agent as taker.",
             take,
             ("card_id",),
         ),
         bind(
-            FINISH, "Finish a card in progress, retaining its original taker.", finish, ("card_id",)
+            FINISH,
+            "Finish one ordinary worker with a nonblank result summary."
+            if work_store is not None
+            else "Finish a card in progress, retaining its original taker.",
+            finish,
+            ("card_id", "worker_id", "summary") if work_store is not None else ("card_id",),
         ),
     )
 
@@ -310,6 +433,8 @@ async def board_tools_for_turn(
     task_types: tuple[BoardTaskType, ...] | None = None,
     review_available: bool = False,
     turn_id: str | None = None,
+    participant_id: str | None = None,
+    history_enabled: bool = False,
 ) -> tuple[Tool, ...]:
     if (
         mode is ToolMode.none
@@ -335,6 +460,8 @@ async def board_tools_for_turn(
         invoking_store=store,
         session_id=session.id,
         turn_id=turn_id,
+        participant_id=participant_id,
+        history_enabled=history_enabled,
     )
     if review_available and session.assignment is None and isinstance(store, BoardEditStore):
         tools += (

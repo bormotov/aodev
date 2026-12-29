@@ -1000,7 +1000,6 @@ Managed Skill and disk catalog responses SHALL expose optional read-only provena
 - **WHEN** a client reads Skill lists containing imported and manually created definitions
 - **THEN** imported definitions carry their available provenance and manually created definitions without provenance omit it
 
-
 ### Requirement: Project operations are discoverable and workspace-scoped
 
 Implementations supporting project management SHALL advertise `projects` and return `active_workspace_id` in `getInfo`. They SHALL expose authenticated POST and GET on `/v1/workspaces/{workspace_id}/projects` and GET, PATCH and DELETE on `/v1/workspaces/{workspace_id}/projects/{project_id}`. Project responses SHALL contain opaque `id` and `workspace_id`, `name`, and nullable workspace-relative `directory`.
@@ -1308,7 +1307,6 @@ The turn SSE stream SHALL publish `user_input.requested` after the pending reque
 - **WHEN** a process restart restores a wait whose SSE history is unavailable
 - **THEN** a request for unavailable replay returns `410 events_expired`
 - **AND** the client can load pending input and open a fresh stream for subsequent events on the original turn
-
 
 ### Requirement: Repetition interruption is available live and in session history
 
@@ -1861,7 +1859,7 @@ Authenticated GET `/v1/workspaces/{workspace_id}/board-cards/{card_id}` SHALL re
 
 ### Requirement: Admit Take into chat
 
-Supporting servers SHALL accept authenticated POST to `/v1/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take-into-chat` with only required session_id and request_id and optional recipient_ids. The session MUST currently belong to that project. The server SHALL admit literal input from the current card under normal chat rules and return 202 with turn and input message identity. Only a human request SHALL initiate this operation.
+Servers with task-session-links SHALL accept authenticated POST to the card take-into-chat route at v2 with task-result-history and v1 otherwise with only required session_id and request_id and optional recipient_ids. The session MUST currently belong to that project. The server SHALL admit literal input from the current card under normal chat rules and return 202 with turn and input message identity. Only a human request SHALL initiate this operation.
 
 #### Scenario: Retry a lost response
 
@@ -1878,3 +1876,44 @@ Supporting servers SHALL accept authenticated POST to `/v1/workspaces/{workspace
 
 - **WHEN** the capability is absent
 - **THEN** older representations and existing run operations remain valid and clients issue no new requests
+
+### Requirement: Negotiate versioned board workflow
+
+Servers advertising `task-result-history` SHALL support project-kanban-board and expose authenticated v2 POST actions under /v2/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id} for take and finish, plus runs with project-board-runs and take-into-chat with task-session-links. Other board operations SHALL keep their existing paths. Requests SHALL reject unknown fields.
+
+#### Scenario: Version selection
+
+- **WHEN** a supporting server receives an authorized POST to a superseded v1 workflow route
+- **THEN** it returns 410 board_workflow_version_retired with the replacement path and makes no change
+- **AND** clients on servers without task-result-history keep existing v1 behavior and send no history requests
+
+### Requirement: Start and finish contracts
+
+Take SHALL require request_id. Finish SHALL require request_id, worker_id and nonblank summary and record completed. Both SHALL return 200 with the updated card and the admitted worker or saved result respectively. Runs and Take into chat SHALL retain their existing strict request shapes, replay keys, admission status and response data, adding the new worker_id. Existing access checks SHALL apply.
+
+#### Scenario: Retry or conflict
+
+- **WHEN** an authorized caller retries the same operation key and inputs
+- **THEN** the original receipt is returned without duplicate effects
+- **AND** changed input under a Take or Finish key returns 409 board_work_request_conflict
+
+#### Scenario: Reject invalid finish
+
+- **WHEN** a user omits the summary, uses whitespace only or sends unsupported fields
+- **THEN** the server returns 400 validation_error without removing a worker
+- **AND** an unavailable worker on the authorized card, a stale target or a scenario-controlled worker returns 409 board_worker_conflict for an otherwise valid finish
+
+### Requirement: Active workers and task history reads
+
+Supporting board and card responses SHALL include active_workers and result_count. Each worker SHALL expose id, origin, started_at, actor or roster and applicable session and launch IDs. Authenticated GET on the v1 card /results subresource SHALL return cursor-paged task history, newest committed first, with immutable IDs, timestamps, outcomes, attribution, source metadata, summaries and optional document references.
+
+#### Scenario: Older result and stable pagination
+
+- **WHEN** a client pages through equal-time entries while another result arrives
+- **THEN** continuation yields older entries without duplication and existing legacy documents remain accessible with an absent summary
+- **AND** current worker lists and history use the original project's access and board availability rules
+
+#### Scenario: Preserve attachments
+
+- **WHEN** cancellation or failure records a textual outcome
+- **THEN** the task history includes it while the v1 project document list, run document reference and attachment API expose no new document for that outcome

@@ -65,6 +65,7 @@ class Capability(Enum):
     group_chat_mentions = "group-chat-mentions"
     agent_roles = "agent-roles"
     session_roles = "session-roles"
+    task_result_history = "task-result-history"
 
 
 class Info(BaseModel):
@@ -142,7 +143,11 @@ class Info(BaseModel):
             ". Subagent-delegation enables du"
             "rable worker assignments, indivi"
             "dual parent deliveries and assig"
-            "nment-level stop."
+            "nment-level stop. Task-result-hi"
+            "story requires project-kanban-bo"
+            "ard and enables active workers, "
+            "task result history and v2 workf"
+            "low writes."
         ),
     )
     active_workspace_id: str | None = Field(

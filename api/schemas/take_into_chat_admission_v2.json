@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/take_into_chat_admission_v2.json",
+  "title": "TakeIntoChatAdmissionV2",
+  "description": "A turn resource, decoupled from any client connection.",
+  "type": "object",
+  "required": [
+    "id",
+    "session_id",
+    "status",
+    "started_at",
+    "user_message_id",
+    "worker_id"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque turn identifier."
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the session this turn belongs to."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "running",
+        "finished",
+        "failed",
+        "cancelled"
+      ],
+      "description": "Turn status. Exactly one terminal status when not running."
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Machine-readable failure reason (failed turns only). Known reasons: backend_error, tool_error, session_not_found, max_steps_exceeded, session_conflict, storage_error, event_limit_exceeded, repetition_detected, server_shutdown, server_restarted. `repetition_detected` reports generation stopped by stream repetition detection; `detail` carries human-readable context with no backend error kind. `tool_error` describes turns recorded by earlier releases; current loops deliver tool failures as tool results without failing the turn. Tolerate unknown reasons."
+    },
+    "error_kind": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Machine-readable backend error kind (failed turns only). `model_required` means no required model or model source was selected. `model_not_found` means a selected model could not be resolved. Clients must tolerate unknown kinds."
+    },
+    "detail": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Human-readable failure detail (failed turns only)."
+    },
+    "source": {
+      "$ref": "message.json#/$defs/Author",
+      "description": "Source follows the API failure reason mapping: configured memory implementation for errors raised by recall; the turn agent for backend_error, max_steps_exceeded, and repetition_detected; for historical tool_error turns, the resolved tool for invocation failures and runtime tool-registry for lookup failures; runtime session-store for session_not_found, session_conflict, and session-store storage_error; runtime turn-store for turn-store storage_error; and runtime turn-runner for general storage_error, event_limit_exceeded, server_shutdown, and server_restarted. Runtime ids are stable across processes and deployments. Older failed turns may omit source; other statuses omit it."
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Turn start time, RFC 3339 UTC."
+    },
+    "finished_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "description": "Turn finish time, RFC 3339 UTC."
+    },
+    "user_message_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Id of the user message appended for this turn."
+    },
+    "participant_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Agent membership responsible for this turn, present for group answers."
+    },
+    "overrides": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Per-turn overrides applied to this turn only.",
+      "properties": {
+        "backend_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Backend id for this turn only."
+        },
+        "max_steps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Maximum number of backend calls for this turn only."
+        }
+      },
+      "additionalProperties": false
+    },
+    "worker_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    }
+  },
+  "if": {
+    "properties": {
+      "status": {
+        "const": "failed"
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "source": false
+    }
+  },
+  "additionalProperties": false
+}

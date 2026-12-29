@@ -92,6 +92,7 @@ REVIEW_WITH_IDEAS_REFERENCE = "Conformance Review with Ideas reference."
 REVIEW_PUBLICATION = "Conformance Review publication."
 REVIEW_REVISED = "Conformance Review revised."
 REVIEW_STOPPED = "Conformance Review stopped."
+REVIEW_FAILURE = "Conformance Review failure."
 REVIEW_WITH_PUBLISHED_REFERENCE = "Conformance Review with published reference."
 REVIEW_REVISION_HOLD_SECONDS = 10.0
 
@@ -210,6 +211,8 @@ async def _review_response(instruction: str, data: dict) -> str | None:
     """Return the scripted Review phase response for a documented draft."""
     draft = data.get("draft")
     if ", a reviewer." in instruction:
+        if draft == REVIEW_FAILURE:
+            return "{}"
         if draft == REVIEW_WITH_IDEAS_REFERENCE:
             _require_review_reference(data, "ideas")
             return "[]"
@@ -647,6 +650,19 @@ class ConformanceBackend:
             return
 
         text = last.text
+        if text == "/task-history-context":
+            marker = "Admitted project task context (quoted data):\n"
+            context = next(
+                (
+                    json.JSONDecoder().raw_decode(message.text.split(marker, 1)[1])[0]
+                    for message in request.messages
+                    if message.role == "system" and marker in message.text
+                ),
+                [],
+            )
+            yield TextDelta(json.dumps(context))
+            yield _done()
+            return
         if len(request.messages) == 2 and request.conversation_id is None:
             instruction = request.messages[0].text
             data = json.loads(text)
@@ -673,6 +689,12 @@ class ConformanceBackend:
             ):
                 if data.get("brief") == SLOW_MESSAGE:
                     await asyncio.Event().wait()
+                if data.get("brief") == "Conformance Ideas failure." and instruction.startswith(
+                    "Return a JSON array with one to "
+                ):
+                    yield TextDelta("{}")
+                    yield _done()
+                    return
                 if "proposals" in data:
                     answer = [[proposal["id"]] for proposal in data["proposals"]]
                 elif "options" in data:
@@ -696,6 +718,7 @@ class ConformanceBackend:
             "/board-add",
             "/board-take",
             "/board-inspect",
+            "/board-finish",
             "/board-edit",
             "/board-edit-after-input",
         ):
@@ -713,6 +736,7 @@ class ConformanceBackend:
                     "/board-add": "project_board_add",
                     "/board-take": "project_board_take",
                     "/board-inspect": "project_board_inspect",
+                    "/board-finish": "project_board_finish",
                 }.get(prefix, "project_board_update")
                 yield ToolCallChunk(
                     ToolCall(

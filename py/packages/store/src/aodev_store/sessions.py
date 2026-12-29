@@ -21,6 +21,7 @@ from aodev_core.board_edits import (
     BoardEditReview,
     validate_board_edit_decision,
 )
+from aodev_core.board_results import BoardResult, BoardWorkFinishReceipt
 from aodev_core.catalog_order import name_id_page
 from aodev_core.command_history import (
     CommandEvent,
@@ -92,6 +93,14 @@ from aodev_core.kanban import (
     BoardSessionState,
     BoardTaskType,
     BoardUnavailable,
+    BoardWork,
+    BoardWorker,
+    BoardWorkerConflict,
+    BoardWorkerOrigin,
+    BoardWorkOutcome,
+    BoardWorkRequestConflict,
+    BoardWorkSnapshot,
+    BoardWorkStartReceipt,
     ColumnRole,
     ProjectBoard,
     board_destination,
@@ -134,6 +143,7 @@ from aodev_store.backend_error_history import (
     failure_key,
     history_entry,
 )
+from aodev_store.board_work import worker_roster
 from aodev_store.message_codec import (
     bind_turn_input,
     link_interrupted_message,
@@ -221,6 +231,14 @@ class InMemorySessionStore:
         self._projects: dict[str, Project] = {}
         self._project_ids: set[str] = set()
         self._session_ids: set[str] = set()
+        self._board_work: dict[str, tuple[str, str, BoardWork]] = {}
+        self._board_results: dict[str, list[BoardResult]] = {}
+        self._board_start_receipts: dict[
+            tuple[str, Author, BoardWorkerOrigin, str], BoardWorkStartReceipt
+        ] = {}
+        self._board_finish_receipts: dict[
+            tuple[str, Author, str], tuple[str, BoardWorkFinishReceipt]
+        ] = {}
         self._board_card_ids: set[str] = set()
         self._board_card_owners: dict[str, str] = {}
         self._task_event_ids: set[str] = set()
@@ -387,7 +405,17 @@ class InMemorySessionStore:
             raise ProjectInUse(project_id)
         del self._projects[project_id]
         self._board_columns.pop(project_id, None)
+        self._board_work = {
+            key: value for key, value in self._board_work.items() if value[0] != project_id
+        }
+        self._board_start_receipts = {
+            key: value for key, value in self._board_start_receipts.items() if key[0] != project_id
+        }
+        self._board_finish_receipts = {
+            key: value for key, value in self._board_finish_receipts.items() if key[0] != project_id
+        }
         for card_id in self._board_cards.pop(project_id, {}):
+            self._board_results.pop(card_id, None)
             del self._board_card_owners[card_id]
             for session_id in self._task_sessions_by_card.pop(card_id, ()):
                 del self._task_links[(card_id, session_id)]
@@ -596,6 +624,23 @@ class InMemorySessionStore:
         source = TaskLinkSource(request.session_id, request.request_id, message.id)
         event = self._prepare_task_event(TaskLinkOrigin.TAKE_INTO_CHAT, source)
         message = replace(message, content=(TextPart(task_chat_text(card)),))
+        work = None
+        if request.track_work:
+            roster = worker_roster(
+                self._sessions[request.session_id].participants, tuple(selected_recipients)
+            )
+            worker = BoardWorker(
+                self._ids.new_id(),
+                BoardWorkerOrigin.TAKE_INTO_CHAT,
+                event.created_at,
+                request.actor,
+                roster,
+                request.session_id,
+                turn.participant_id if len(roster) == 1 else None,
+            )
+            work = self._prepare_board_work(
+                card, project_id, worker, turn_id=turn.id, input_message_id=message.id
+            )
         # In-memory admission commits only after validation and does not yield.
         if selected_recipients:
             await self.admit_group_turn(
@@ -608,7 +653,9 @@ class InMemorySessionStore:
         else:
             await self.admit_turn(turn, message, expected_count=expected_count)
         columns = self._board_columns[project_id]
-        if card.column_id == columns[ColumnRole.BACKLOG].id:
+        if work is not None:
+            self._commit_board_work(project_id, work)
+        elif card.column_id == columns[ColumnRole.BACKLOG].id:
             self._write_board_card(
                 project_id,
                 replace(card, column_id=columns[ColumnRole.IN_PROGRESS].id, taker=request.actor),
@@ -616,7 +663,7 @@ class InMemorySessionStore:
         else:
             self._record_board_event(project_id)
         self._write_task_link(project_id, card, source, event)
-        receipt = TaskChatReceipt(request, turn)
+        receipt = TaskChatReceipt(request, turn, work.work.worker.id if work else None)
         self._task_chat_receipts[self._task_chat_key(request)] = receipt
         return TaskChatAdmission(receipt, message)
 
@@ -716,6 +763,244 @@ class InMemorySessionStore:
         updated = replace(card, column_id=destination.id, taker=taker or card.taker)
         self._write_board_card(project_id, updated)
         return updated
+
+    def _prepare_board_work(
+        self,
+        card: BoardCard,
+        project_id: str,
+        worker: BoardWorker,
+        *,
+        turn_id: str | None = None,
+        input_message_id: str | None = None,
+    ) -> BoardWorkStartReceipt:
+        doing = self._board_columns[project_id][ColumnRole.IN_PROGRESS].id
+        updated = card.start_work(worker, doing)
+        work = BoardWork(
+            worker,
+            BoardWorkSnapshot(card.title, card.description, card.result_count),
+            turn_id,
+            input_message_id,
+        )
+        return BoardWorkStartReceipt(updated, work)
+
+    def _commit_board_work(self, project_id: str, receipt: BoardWorkStartReceipt) -> None:
+        self._board_work[receipt.work.worker.id] = (project_id, receipt.card.id, receipt.work)
+        self._write_board_card(project_id, receipt.card)
+
+    async def start_board_work(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        actor: Author,
+        request_id: str,
+        *,
+        source: TaskLinkSource | None = None,
+        participant_id: str | None = None,
+        turn_id: str | None = None,
+    ) -> BoardWorkStartReceipt:
+        if not request_id.strip():
+            raise ValueError("request ID must be nonblank")
+        card = self._board_card_record(workspace_id, project_id, card_id).current
+        origin = BoardWorkerOrigin.AGENT_TAKE if source is not None else BoardWorkerOrigin.TAKE
+        key = (project_id, actor, origin, request_id)
+        if source is not None:
+            self._require_task_link_membership(source.session_id, project_id)
+        if previous := self._board_start_receipts.get(key):
+            if previous.card.id != card.id:
+                raise BoardWorkRequestConflict(
+                    "request identifier already used with different input"
+                )
+            return previous
+        event = (
+            self._prepare_task_event(TaskLinkOrigin.TAKE, source) if source is not None else None
+        )
+        worker = BoardWorker(
+            self._ids.new_id(),
+            origin,
+            self._clock.now().isoformat(),
+            actor,
+            session_id=source.session_id if source else None,
+            participant_id=participant_id,
+        )
+        receipt = self._prepare_board_work(card, project_id, worker, turn_id=turn_id)
+        self._commit_board_work(project_id, receipt)
+        if source is not None and event is not None:
+            self._write_task_link(project_id, card, source, event)
+        self._board_start_receipts[key] = receipt
+        return receipt
+
+    def _settle_board_work(
+        self,
+        project_id: str,
+        card: BoardCard,
+        worker_id: str,
+        outcome: BoardWorkOutcome,
+        summary: str,
+        author: Author | None = None,
+    ) -> BoardWorkFinishReceipt:
+        columns = self._board_columns[project_id]
+        updated = card.settle_work(
+            worker_id,
+            outcome,
+            columns[ColumnRole.IN_PROGRESS].id,
+            columns[ColumnRole.DONE].id,
+        )
+        worker = self._board_work[worker_id][2].worker
+        result = BoardResult(
+            self._ids.new_id(),
+            project_id,
+            card.id,
+            self._clock.now().isoformat(),
+            "text",
+            author=author,
+            summary=summary,
+            outcome=outcome,
+            worker=worker,
+            sequence=updated.result_count,
+        )
+        self._board_results.setdefault(card.id, []).append(result)
+        del self._board_work[worker_id]
+        self._write_board_card(project_id, updated)
+        return BoardWorkFinishReceipt(updated, result)
+
+    async def finish_board_work(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        worker_id: str,
+        actor: Author,
+        request_id: str,
+        summary: str,
+    ) -> BoardWorkFinishReceipt:
+        if not request_id.strip() or not summary.strip():
+            raise ValueError("request ID and summary must be nonblank")
+        card = self._board_card_record(workspace_id, project_id, card_id).current
+        key = (project_id, actor, request_id)
+        if prior := self._board_finish_receipts.get(key):
+            original_summary, previous = prior
+            worker = previous.result.worker
+            if (previous.card.id, worker.id if worker else None, original_summary) != (
+                card.id,
+                worker_id,
+                summary,
+            ):
+                raise BoardWorkRequestConflict(
+                    "request identifier already used with different input"
+                )
+            return previous
+        receipt = self._settle_board_work(
+            project_id,
+            card,
+            worker_id,
+            BoardWorkOutcome.COMPLETED,
+            summary,
+            actor,
+        )
+        self._board_finish_receipts[key] = (summary, receipt)
+        return receipt
+
+    async def get_turn_board_work(self, turn: Turn) -> tuple[BoardWork, ...]:
+        return tuple(entry[2] for entry in self._turn_board_work(turn))
+
+    def _turn_board_work(self, turn: Turn) -> tuple[tuple[str, str, BoardWork], ...]:
+        return tuple(
+            (project_id, card_id, work)
+            for project_id, card_id, work in self._board_work.values()
+            if work.worker.session_id == turn.session_id
+            and (
+                work.turn_id == turn.id
+                or (
+                    work.input_message_id is not None
+                    and work.input_message_id == turn.input_message_id
+                )
+            )
+        )
+
+    async def list_board_work_results(
+        self,
+        session_id: str,
+        worker_id: str,
+        *,
+        after: int | None = None,
+        limit: int = 50,
+        newest: bool = False,
+        board_scope: tuple[str, str] | None = None,
+    ) -> Page[BoardResult]:
+        if not 1 <= limit <= 200 or (after is not None and after < 0):
+            raise ValueError("invalid task snapshot page")
+        entry = self._board_work.get(worker_id)
+        if entry is None or entry[2].worker.session_id != session_id:
+            raise BoardWorkerConflict("worker does not belong to this session")
+        project_id, card_id, work = entry
+        if board_scope is not None:
+            if project_id != board_scope[1]:
+                raise BoardWorkerConflict("worker does not belong to this project")
+            self._require_enabled_board(*board_scope)
+        history = self._board_results.get(card_id, [])
+        start, ceiling = after or 0, work.snapshot.result_ceiling
+        if newest:
+            items = tuple(reversed(history[max(start, ceiling - limit) : ceiling]))
+        else:
+            items = tuple(history[start : min(start + limit, ceiling)])
+        return Page(items, str(items[-1].sequence) if ceiling - start > limit else None)
+
+    def _settle_turn_board_work(
+        self,
+        turn: Turn,
+        status: str,
+        *,
+        group_complete: bool = False,
+        group_stopped: bool = False,
+    ) -> None:
+        if status == "finished" and not group_complete:
+            return
+        for project_id, card_id, work in self._turn_board_work(turn):
+            outcome = status
+            if work.input_message_id is not None:
+                session = self._sessions.get(turn.session_id)
+                if session is not None:
+                    statuses = {
+                        self._turns[turn_id].status
+                        for turn_id in session.pending_turn_ids
+                        if turn_id in self._turns
+                        and self._turns[turn_id].input_message_id == work.input_message_id
+                    }
+                    if statuses & {"pending", "running"}:
+                        continue
+                    if group_complete and not group_stopped and statuses:
+                        outcome = next(
+                            item for item in ("finished", "cancelled", "failed") if item in statuses
+                        )
+            if outcome in {"failed", "cancelled"}:
+                card = self._board_cards[project_id][card_id].current
+                summary = (
+                    "The associated execution was cancelled."
+                    if outcome == "cancelled"
+                    else "The associated execution failed."
+                )
+                self._settle_board_work(
+                    project_id, card, work.worker.id, BoardWorkOutcome(outcome), summary
+                )
+
+    async def list_card_results(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        *,
+        limit: int = 50,
+        before: int | None = None,
+    ) -> Page[BoardResult]:
+        if not 1 <= limit <= 200 or (before is not None and before < 1):
+            raise ValueError("invalid result page")
+        card = self._board_card_record(workspace_id, project_id, card_id).current
+        history = self._board_results.get(card.id, [])
+        upper = len(history) if before is None else min(before - 1, len(history))
+        lower = max(upper - limit, 0)
+        items = tuple(reversed(history[lower:upper]))
+        return Page(items, str(items[-1].sequence) if lower else None)
 
     async def take_board_card(
         self,
@@ -2136,6 +2421,7 @@ class InMemorySessionStore:
             else ToolApprovalRequestStatus.failed
         )
         await self.close_tool_approval_requests(turn_id, request_status, finished_at)
+        self._settle_turn_board_work(turn, status)
         return True
 
     async def stop_group_message(
@@ -2213,6 +2499,7 @@ class InMemorySessionStore:
         await self.close_tool_approval_requests(
             active_turn_id, ToolApprovalRequestStatus.cancelled, finished_at
         )
+        self._settle_turn_board_work(active, "cancelled", group_complete=True, group_stopped=True)
         return True
 
     async def handoff_group_turn(
@@ -2273,6 +2560,7 @@ class InMemorySessionStore:
             )
             if turn_id in self._user_input:
                 await self.cancel_user_input(turn_id, finished_at=finished_at, reason=reason)
+        self._settle_turn_board_work(turn, status, group_complete=started is None)
         return started
 
     async def reconcile_group_turns(
@@ -2407,6 +2695,7 @@ class InMemorySessionStore:
             updated_at=now,
         )
         self._turns[turn_id] = updated_turn
+        self._settle_turn_board_work(turn, "failed")
         return True
 
     async def active_turn_for_session(self, session_id: str) -> Turn | None:
@@ -2714,6 +3003,8 @@ class InMemorySessionStore:
                     + tuple(stored_message(message, now) for message in projected),
                     updated_at=self._clock.now(),
                 )
+        if turn is not None and turn.status == "running":
+            self._settle_turn_board_work(turn, "cancelled")
         return True
 
     async def get_user_input_resolution(

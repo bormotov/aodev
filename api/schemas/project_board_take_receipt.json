@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_take_receipt.json",
+  "title": "ProjectBoardTakeReceipt",
+  "type": "object",
+  "required": [
+    "card",
+    "worker"
+  ],
+  "properties": {
+    "card": {
+      "allOf": [
+        {
+          "$ref": "https://aodev.dev/schemas/project_board_card.json"
+        },
+        {
+          "required": [
+            "active_workers",
+            "result_count"
+          ]
+        }
+      ]
+    },
+    "worker": {
+      "$ref": "https://aodev.dev/schemas/project_board_worker.json"
+    }
+  }
+}

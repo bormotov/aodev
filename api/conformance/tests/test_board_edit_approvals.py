@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from board_workflow import action_schema, run_schema, take_card, workflow_url
 from conftest import auth_headers
 from test_projects import MERGE_PATCH, create_project
 from test_session_panel import next_event, open_events
@@ -332,8 +333,9 @@ def test_direct_take_invalidates_pending_edit(board_edit_api: tuple) -> None:
         card = create_card(client, session, board, creation_id=uuid4().hex, title="Original")
         turn, request = propose(client, session, card, title="Stale title")
         taken = assert_json(
-            client.post(f"{board}/cards/{card['id']}/take"), 200, "project_board_card"
+            take_card(client, f"{board}/cards/{card['id']}"), 200, action_schema(client, "take")
         )
+        taken = taken.get("card", taken)
         assert taken["column_id"] != card["column_id"]
         assert_problem(accept(client, session, request), 409, "tool_approval_not_pending")
         events = completed(client, session, turn)
@@ -499,7 +501,7 @@ def test_edit_preserves_prior_launch_input(board_edit_api: tuple) -> None:
 
         def launch() -> tuple[str, str]:
             response = client.post(
-                runs,
+                workflow_url(client, runs),
                 json={
                     "launch_id": uuid4().hex,
                     "task_type": "task",
@@ -574,14 +576,14 @@ def test_typed_add_missing_description_approval_then_launch(board_edit_api: tupl
         assert saved["description"] == "Detailed launch brief"
 
         response = client.post(
-            f"{board}/cards/{card['id']}/runs",
+            workflow_url(client, f"{board}/cards/{card['id']}/runs"),
             json={
                 "launch_id": uuid4().hex,
                 "task_type": "bug",
                 "agent_id": agent["id"],
             },
         )
-        launched_run = assert_json(response, 201, "project_board_card_run")
+        launched_run = assert_json(response, 201, run_schema(client))
         launched.append(launched_run["session_id"])
         assert launched_run["task_type"] == "bug"
         completed(client, {"id": launched_run["session_id"]}, {"id": launched_run["turn_id"]})

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_finish_receipt.json",
+  "title": "ProjectBoardFinishReceipt",
+  "type": "object",
+  "required": [
+    "card",
+    "result"
+  ],
+  "properties": {
+    "card": {
+      "allOf": [
+        {
+          "$ref": "https://aodev.dev/schemas/project_board_card.json"
+        },
+        {
+          "required": [
+            "active_workers",
+            "result_count"
+          ]
+        }
+      ]
+    },
+    "result": {
+      "$ref": "https://aodev.dev/schemas/project_board_card_result.json"
+    }
+  }
+}

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from board_workflow import assert_scenario_history, run_schema, workflow_url
 from conftest import auth_headers
 from test_agents import create_agent
 from test_projects import assert_json, assert_problem, create_project, set_board
@@ -92,7 +93,7 @@ def test_ideas_launch_validation_and_replay(
         for extra in invalid:
             assert_problem(
                 client.post(
-                    f"{card_path}/runs",
+                    workflow_url(client, f"{card_path}/runs"),
                     json={"launch_id": uuid4().hex, "task_type": "ideas", **extra},
                 ),
                 400,
@@ -106,7 +107,9 @@ def test_ideas_launch_validation_and_replay(
             "max_proposals": 2,
         }
         result = assert_json(
-            client.post(f"{card_path}/runs", json=launch), 201, "project_board_card_run"
+            client.post(workflow_url(client, f"{card_path}/runs"), json=launch),
+            201,
+            run_schema(client),
         )
         session_id = result["session_id"]
         assert result["task_type"] == "ideas"
@@ -122,7 +125,9 @@ def test_ideas_launch_validation_and_replay(
             assert private_field not in public_history
         assert (
             assert_json(
-                client.post(f"{card_path}/runs", json=launch), 201, "project_board_card_run"
+                client.post(workflow_url(client, f"{card_path}/runs"), json=launch),
+                201,
+                run_schema(client),
             )
             == result
         )
@@ -146,14 +151,17 @@ def test_ideas_launch_validation_and_replay(
 
         changed = {**launch, "max_proposals": 3}
         assert_problem(
-            client.post(f"{card_path}/runs", json=changed),
+            client.post(workflow_url(client, f"{card_path}/runs"), json=changed),
             409,
             "project_board_run_conflict",
         )
         history = assert_json(
             client.get(f"{card_path}/runs"), 200, "project_board_card_run_history"
         )["items"]
-        assert any(item["launch_id"] == launch["launch_id"] for item in history)
+        entry = next(item for item in history if item["launch_id"] == launch["launch_id"])
+        assert_scenario_history(
+            client, card_path, result, entry["scenario_status"], entry.get("result_id")
+        )
 
         changed_card = assert_json(
             client.patch(
@@ -167,7 +175,7 @@ def test_ideas_launch_validation_and_replay(
         assert changed_card["task_type"] == "bug"
         assert_problem(
             client.post(
-                f"{card_path}/runs",
+                workflow_url(client, f"{card_path}/runs"),
                 json={**launch, "launch_id": uuid4().hex},
             ),
             409,

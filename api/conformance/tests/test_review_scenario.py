@@ -10,6 +10,12 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from board_workflow import (
+    assert_scenario_history,
+    has_task_result_history,
+    run_schema,
+    workflow_url,
+)
 from conftest import auth_headers
 from test_agents import create_agent
 from test_projects import assert_json, assert_problem, create_project, set_board
@@ -88,7 +94,9 @@ def launch_body(roster: list[dict], **settings: object) -> dict:
 
 
 def launch(client: httpx.Client, card: str, body: dict) -> dict:
-    return assert_json(client.post(f"{card}/runs", json=body), 201, "project_board_card_run")
+    return assert_json(
+        client.post(workflow_url(client, f"{card}/runs"), json=body), 201, run_schema(client)
+    )
 
 
 def test_review_launch_validation_and_replay(
@@ -109,9 +117,13 @@ def test_review_launch_validation_and_replay(
         {**body, "unknown": True},
     ]
     for request in invalid:
-        assert_problem(client.post(f"{card}/runs", json=request), 400, "validation_error")
+        assert_problem(
+            client.post(workflow_url(client, f"{card}/runs"), json=request), 400, "validation_error"
+        )
     assert_problem(
-        client.post(f"{card}/runs", json={**body, "input_result_id": uuid4().hex}),
+        client.post(
+            workflow_url(client, f"{card}/runs"), json={**body, "input_result_id": uuid4().hex}
+        ),
         404,
         "project_board_result_not_found",
     )
@@ -135,7 +147,7 @@ def test_review_launch_validation_and_replay(
     assert replay["turn_id"] == run["turn_id"]
     for change in ({"holder_index": 0}, {"max_rounds": 4}):
         assert_problem(
-            client.post(f"{card}/runs", json={**body, **change}),
+            client.post(workflow_url(client, f"{card}/runs"), json={**body, **change}),
             409,
             "project_board_run_conflict",
         )
@@ -151,7 +163,7 @@ def test_review_launch_validation_and_replay(
         "project_board_card",
     )
     assert_problem(
-        client.post(f"{card}/runs", json={**body, "launch_id": uuid4().hex}),
+        client.post(workflow_url(client, f"{card}/runs"), json={**body, "launch_id": uuid4().hex}),
         409,
         "project_board_task_type_conflict",
     )
@@ -161,7 +173,7 @@ def test_review_launch_validation_and_replay(
     for change in ({"holder_index": 0}, {"max_rounds": 3}):
         assert_problem(
             client.post(
-                f"{ideas}/runs",
+                workflow_url(client, f"{ideas}/runs"),
                 json={
                     "launch_id": uuid4().hex,
                     "task_type": "ideas",
@@ -214,7 +226,10 @@ def test_review_attachment_is_separate_from_initial_draft(scripted_review: Revie
     assert final["review"]["draft"] == description
     blank = make_card(client, board, " ")
     assert_problem(
-        client.post(f"{blank}/runs", json=launch_body(roster, input_result_id=result_id)),
+        client.post(
+            workflow_url(client, f"{blank}/runs"),
+            json=launch_body(roster, input_result_id=result_id),
+        ),
         400,
         "validation_error",
     )
@@ -256,6 +271,7 @@ def test_review_closure_publication_and_reuse(scripted_review: ReviewAPI) -> Non
     assert final["completed_steps"] == final["total_steps"]
     result_path = f"{board}/results/{final['result_id']}"
     result = assert_json(client.get(result_path), 200, "project_board_result")
+    assert_scenario_history(client, card, run, "completed", result["id"])
     assert result["kind"] == "review"
     assert result["options"] == result["unscored_option_ids"] == []
     assert result["review"]["accepted_risk_ids"] == [accepted["id"]]
@@ -290,12 +306,30 @@ def test_review_stop_prevents_publication(scripted_review: ReviewAPI) -> None:
     run = launch(client, card, launch_body(roster, max_rounds=1))
     session = f"/sessions/{run['session_id']}"
     progress = await_progress(client, session, lambda p: p["phase"] == "revision")
+    assert_scenario_history(client, card, run, "running")
     cancel = f"{session}/messages/{progress['message_id']}/cancel"
     for _ in range(2):
         assert assert_json(client.post(cancel), 200, "session")["scenario"]["status"] == "cancelled"
     assert client.post(f"{session}/turns", json={"text": "Ordinary follow-up."}).status_code == 202
     [entry] = history(client, card)
     assert entry["scenario_status"] == "cancelled" and entry.get("result_id") is None
+    assert_scenario_history(client, card, run, "cancelled")
+    assert (
+        assert_json(client.get(f"{board}/results"), 200, "project_board_result_page")["items"] == []
+    )
+
+
+def test_review_rejected_submissions_record_one_failure(scripted_review: ReviewAPI) -> None:
+    client, board, roster = scripted_review
+    if not has_task_result_history(client):
+        pytest.skip("requires task-result-history")
+    card = make_card(client, board, "Conformance Review failure.")
+    run = launch(client, card, launch_body(roster, max_rounds=1))
+    failed = await_progress(
+        client, f"/sessions/{run['session_id']}", lambda p: p["status"] == "failed"
+    )
+    assert failed["failure_count"] and not failed.get("result_id")
+    assert_scenario_history(client, card, run, "failed")
     assert (
         assert_json(client.get(f"{board}/results"), 200, "project_board_result_page")["items"] == []
     )

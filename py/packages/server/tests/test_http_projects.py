@@ -967,11 +967,15 @@ def test_legacy_card_address_resolves_only_with_its_owner(
         )
         payload = {"session_id": session["id"], "request_id": "receipt"}
         received = checked(
-            client.post(f"{first}/shared-old-id/take-into-chat", json=payload), 202, "turn"
+            client.post(f"/v2{first[3:]}/shared-old-id/take-into-chat", json=payload),
+            202,
+            "take_into_chat_admission_v2",
         )
         assert (
             checked(
-                client.post(f"{first}/{first_card['id']}/take-into-chat", json=payload), 202, "turn"
+                client.post(f"/v2{first[3:]}/{first_card['id']}/take-into-chat", json=payload),
+                202,
+                "take_into_chat_admission_v2",
             )
             == received
         )

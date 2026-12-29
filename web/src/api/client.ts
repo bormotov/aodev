@@ -101,3 +101,16 @@ export function createMemoryWriteApi(
   }
   return createApi(v2BaseUrl, token, onUnauthorized);
 }
+
+/** Create a client rooted at the server origin for explicit /v2 paths. */
+export function createRootApi(
+  baseUrl: string,
+  token: string,
+  onUnauthorized: () => void,
+) {
+  const rootUrl = baseUrl.replace(/\/v1\/?$/, "");
+  if (rootUrl === baseUrl) {
+    throw new Error("Root API client requires a /v1 API base URL");
+  }
+  return createApi(rootUrl, token, onUnauthorized);
+}

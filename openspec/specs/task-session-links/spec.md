@@ -49,10 +49,23 @@ An explicit user action SHALL submit the card title followed by two line breaks 
 #### Scenario: Revisit existing work
 
 - **WHEN** a user takes an In progress or Done card into the chat
-- **THEN** column and taker are preserved and the literal message is submitted
+- **THEN** the literal message is submitted and the original taker is preserved
 - **AND** a deliberate second submission adds a message and origin event to the same association
+- **AND** with task-result-history each fresh admission starts one worker in In progress, while legacy submissions preserve the column
 
 #### Scenario: Commands in task text
 
 - **WHEN** the card starts with a slash command and contains mentions, substitutions or formatting
 - **THEN** the stored user message contains the literal text and no command, implicit recipient change or expansion occurs
+
+#### Scenario: Finish shared chat work
+
+- **WHEN** the user or an eligible agent in the receiving chat finishes the Take into chat worker
+- **THEN** one result is recorded against the shared worker with the actual finisher as author
+- **AND** a second finish cannot consume another worker or alter the existing link
+
+#### Scenario: Replay a literal submission
+
+- **WHEN** the same admitted request is retried after a lost response
+- **THEN** no second message, worker or link event is created
+- **AND** the initial history snapshot remains separate from literal user text

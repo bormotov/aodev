@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_worker.json",
+  "title": "ProjectBoardWorker",
+  "type": "object",
+  "required": [
+    "id",
+    "origin",
+    "started_at",
+    "scenario_controlled"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "origin": {
+      "enum": [
+        "take",
+        "agent_take",
+        "take_into_chat",
+        "run"
+      ]
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "actor": {
+      "$ref": "https://aodev.dev/schemas/project_board_card.json#/$defs/Author"
+    },
+    "roster": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/project_board_worker_member.json"
+      }
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "participant_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "launch_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "session_available": {
+      "type": "boolean"
+    },
+    "scenario_controlled": {
+      "type": "boolean"
+    }
+  },
+  "if": {
+    "not": {
+      "required": [
+        "actor"
+      ]
+    }
+  },
+  "then": {
+    "required": [
+      "roster"
+    ]
+  },
+  "dependentRequired": {
+    "launch_id": [
+      "session_id"
+    ],
+    "participant_id": [
+      "session_id"
+    ],
+    "session_available": [
+      "session_id"
+    ]
+  }
+}

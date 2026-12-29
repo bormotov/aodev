@@ -28,6 +28,13 @@ class LinkedSessionSummary(BaseModel):
     waiting_for_user: bool | None = None
 
 
+class Origin1(Enum):
+    take = "take"
+    agent_take = "agent_take"
+    take_into_chat = "take_into_chat"
+    run = "run"
+
+
 class Author(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -51,6 +58,25 @@ class ProjectBoardSessionSummary(BaseModel):
     waiting_for_user: bool | None = None
 
 
+class ProjectBoardWorkerMember(BaseModel):
+    membership_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str
+
+
+class ProjectBoardWorker(BaseModel):
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    origin: Origin1
+    started_at: AwareDatetime
+    actor: Author | None = None
+    roster: list[ProjectBoardWorkerMember] | None = None
+    session_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    participant_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    launch_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    session_available: bool | None = None
+    scenario_controlled: bool
+
+
 class ProjectBoardCard(BaseModel):
     linked_session_count: int | None = Field(
         None,
@@ -65,3 +91,12 @@ class ProjectBoardCard(BaseModel):
     taker: Author | None
     session_count: int | None = Field(None, ge=0)
     recent_sessions: list[ProjectBoardSessionSummary] | None = Field(None, max_length=3)
+    active_workers: list[ProjectBoardWorker] | None = Field(
+        None,
+        description=("Present with task-result-history. Each group launch contributes one worker."),
+    )
+    result_count: int | None = Field(
+        None,
+        description=("Total terminal results on the card. Present with task-result-history."),
+        ge=0,
+    )

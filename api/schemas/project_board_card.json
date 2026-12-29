@@ -55,6 +55,18 @@
       "items": {
         "$ref": "#/$defs/ProjectBoardSessionSummary"
       }
+    },
+    "active_workers": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/project_board_worker.json"
+      },
+      "description": "Present with task-result-history. Each group launch contributes one worker."
+    },
+    "result_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Total terminal results on the card. Present with task-result-history."
     }
   },
   "required": [
@@ -166,6 +178,12 @@
     ],
     "recent_sessions": [
       "session_count"
+    ],
+    "active_workers": [
+      "result_count"
+    ],
+    "result_count": [
+      "active_workers"
     ]
   }
 }

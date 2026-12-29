@@ -71,7 +71,7 @@ async def test_review_migration_preserves_disabled_board_and_published_ideas(
     with pytest.raises(BoardUnavailable):
         await upgraded.get_board(*scope)
     await upgraded.set_board_enabled(*scope, True)
-    assert (await upgraded.get_board(*scope)).cards == (card,)
+    assert (await upgraded.get_board(*scope)).cards == (replace(card, result_count=1),)
     history = await upgraded.list_board_card_runs(*scope, card.id)
     assert history[0].available is False and history[0].result_id == "result"
     assert (await upgraded.create_board_run(*scope, card.id, launch)).replayed
@@ -102,7 +102,7 @@ async def test_review_migration_preserves_disabled_board_and_published_ideas(
 
 
 @pytest.fixture
-async def review_run(tmp_path: Path):
+async def review_run(tmp_path: Path, request: pytest.FixtureRequest):
     store = SqliteSessionStore(tmp_path / "sessions.db")
     scope = ("workspace", "review-project")
     await store.create_project(Project(scope[1], scope[0], "Review"))
@@ -122,6 +122,7 @@ async def review_run(tmp_path: Path):
         (SessionAgentMemberConfig(agent.id, "First"), SessionAgentMemberConfig(agent.id, "Second")),
         holder_index=0,
         max_rounds=2,
+        work_actor=Author("human", "viewer") if getattr(request, "param", False) else None,
     )
     run = await store.create_board_run(*scope, card.id, launch)
     return store, scope, card, launch, run
@@ -200,6 +201,7 @@ async def test_review_admission_and_stale_turn_guards(review_run) -> None:
     assert retry.replayed and retry.session_id == default_run.session_id
 
 
+@pytest.mark.parametrize("review_run", [False, True], indirect=True)
 async def test_review_failure_leaves_no_partial_draft(review_run) -> None:
     store, scope, card, _, run = review_run
     review = await settle(store, run.session_id, [{"classification": "suggestion", "text": "Edit"}])
@@ -213,8 +215,14 @@ async def test_review_failure_leaves_no_partial_draft(review_run) -> None:
         run.session_id, 1, "unpublished", datetime.now(UTC).isoformat()
     )
     assert await store.list_board_results(*scope) == []
+    if run.worker_id is not None:
+        [result] = (await store.list_card_results(*scope, card.id)).items
+        assert result.outcome == "failed" and result.worker.id == run.worker_id
+        assert "revision" in result.summary and result.document_json is None
+        assert not (await store.get_board_card(*scope, card.id)).active_workers
 
 
+@pytest.mark.parametrize("review_run", [True], indirect=True)
 @pytest.mark.parametrize("competing", ["duplicate", "stop", "restart"])
 async def test_review_close_retries_and_atomic_result_attachment(
     review_run, competing, board_event_count, check_publication_rollback
@@ -298,7 +306,11 @@ async def test_review_close_retries_and_atomic_result_attachment(
     assert await board_event_count(store, scope[1]) == events + 1
     assert await store.active_turn_for_session(run.session_id) is None
     scenario = (await store.get(run.session_id)).scenario
+    [card_result] = (await store.list_card_results(*scope, card.id)).items
+    assert card_result.worker.id == run.worker_id
+    assert not (await store.get_board_card(*scope, card.id)).active_workers
     if competing == "stop" and second:
+        assert card_result.outcome == "cancelled" and card_result.document_json is None
         assert scenario.status is ScenarioStatus.CANCELLED and scenario.result_id is None
         assert await store.list_board_results(*scope) == []
         return
@@ -306,7 +318,9 @@ async def test_review_close_retries_and_atomic_result_attachment(
     [summary] = await store.list_board_results(*scope)
     assert summary["kind"] == "review"
     result_id = summary["id"]
-    assert result_id == scenario.result_id
+    assert result_id == scenario.result_id == card_result.id
+    assert "Open blocker: Second risk" in card_result.summary
+    assert "Accepted risk: First risk" in card_result.summary
     result = await store.get_board_result(*scope, result_id)
     assert result["review"]["accepted_risk_ids"] == [accepted.id]
     assert result["review"]["open_disagreement_ids"] == [unresolved.id]

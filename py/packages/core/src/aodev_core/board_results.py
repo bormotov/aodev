@@ -4,9 +4,20 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from aodev_core.domain import Author
-from aodev_core.kanban import BoardTaskType
+from aodev_core.domain import Author, Page, Turn
+from aodev_core.kanban import (
+    BoardCard,
+    BoardTaskType,
+    BoardWork,
+    BoardWorker,
+    BoardWorkOutcome,
+    BoardWorkStartReceipt,
+)
+
+if TYPE_CHECKING:
+    from aodev_core.task_session_links import TaskLinkSource
 
 SCENARIO_RESULT_KINDS = (BoardTaskType.IDEAS, BoardTaskType.REVIEW, BoardTaskType.DEBATE)
 
@@ -37,6 +48,9 @@ class BoardResult:
     summary: str | None = None
     document_json: str | None = None
     source: BoardResultSource | None = None
+    outcome: BoardWorkOutcome = BoardWorkOutcome.COMPLETED
+    worker: BoardWorker | None = None
+    sequence: int | None = None
 
     def __post_init__(self) -> None:
         if any(
@@ -67,6 +81,27 @@ class BoardResult:
             self.document_json is None or self.source is None
         ):
             raise ValueError("scenario result requires a document and launch source")
+        if self.sequence is not None and self.sequence < 1:
+            raise ValueError("result sequence must be positive")
+        if self.worker is not None:
+            if self.summary is None:
+                raise ValueError("worker results require a summary")
+            object.__setattr__(self, "summary", self.summary.strip())
+            expected_source = (
+                BoardResultSource(self.worker.launch_id, self.worker.session_id)
+                if self.worker.launch_id and self.worker.session_id
+                else None
+            )
+            if self.source != expected_source:
+                raise ValueError("result launch must match the worker")
+        if self.outcome != BoardWorkOutcome.COMPLETED and (
+            self.kind != "text" or self.document_json is not None or self.worker is None
+        ):
+            raise ValueError("non-success outcomes require a worker and text-only result")
+
+    @property
+    def is_published_document(self) -> bool:
+        return self.outcome == BoardWorkOutcome.COMPLETED and self.kind in SCENARIO_RESULT_KINDS
 
     @classmethod
     def from_scenario(
@@ -79,10 +114,22 @@ class BoardResult:
         kind: BoardTaskType,
         source: BoardResultSource,
         document_json: str,
+        summary: str | None = None,
+        worker: BoardWorker | None = None,
+        sequence: int | None = None,
     ) -> BoardResult:
         """Map a new scenario document using the accepted launch's identity."""
         result = cls(
-            id, project_id, card_id, created_at, kind, document_json=document_json, source=source
+            id,
+            project_id,
+            card_id,
+            created_at,
+            kind,
+            summary=summary,
+            document_json=document_json,
+            source=source,
+            worker=worker,
+            sequence=sequence,
         )
         if kind not in SCENARIO_RESULT_KINDS:
             raise ValueError("board result kind is not a scenario")
@@ -98,3 +145,59 @@ class BoardResult:
         if any(document.get(key, value) != value for key, value in identity.items()):
             raise ValueError("board result document scope does not match the publication")
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class BoardWorkFinishReceipt:
+    card: BoardCard
+    result: BoardResult
+
+
+@runtime_checkable
+class BoardWorkStore(Protocol):
+    async def start_board_work(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        actor: Author,
+        request_id: str,
+        *,
+        source: TaskLinkSource | None = None,
+        participant_id: str | None = None,
+        turn_id: str | None = None,
+    ) -> BoardWorkStartReceipt: ...
+
+    async def finish_board_work(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        worker_id: str,
+        actor: Author,
+        request_id: str,
+        summary: str,
+    ) -> BoardWorkFinishReceipt: ...
+
+    async def get_turn_board_work(self, turn: Turn) -> tuple[BoardWork, ...]: ...
+
+    async def list_board_work_results(
+        self,
+        session_id: str,
+        worker_id: str,
+        *,
+        after: int | None = None,
+        limit: int = 50,
+        newest: bool = False,
+        board_scope: tuple[str, str] | None = None,
+    ) -> Page[BoardResult]: ...
+
+    async def list_card_results(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        *,
+        limit: int = 50,
+        before: int | None = None,
+    ) -> Page[BoardResult]: ...

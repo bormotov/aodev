@@ -1,19 +1,23 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
-import { ApiError, type createApi } from "../../api/client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, type createApi, createRootApi } from "../../api/client";
 import { routeHref } from "../../app/routes";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { useBoardFinishDialog } from "./BoardFinishDialog";
 import { CreateCardForm, RenameColumnForm } from "./BoardForms";
 import { useBoardRunDialog } from "./BoardRunDialog";
 import {
   ExpandedBoardLinkedSessions,
   ExpandedBoardRuns,
 } from "./BoardSessionLinks";
-import { boardCapabilities } from "./boardPresentation";
+import {
+  boardCapabilities,
+  boardWorkflowRetiredMessage,
+} from "./boardPresentation";
 import { ProjectBoardCard } from "./ProjectBoardCard";
 import {
   boardAccessError,
@@ -28,15 +32,21 @@ export function ProjectBoardView({
   connection,
   project,
   cardId,
+  onUnauthorized = () => {},
 }: {
   api: ReturnType<typeof createApi>;
   connection: ConnectionInfo;
   project: Project;
   cardId?: string;
+  onUnauthorized?: () => void;
 }) {
   const { baseUrl } = connection;
   const { id: projectId, workspace_id: workspaceId } = project;
   const cache = useQueryClient();
+  const workflowApi = useMemo(
+    () => createRootApi(connection.baseUrl, connection.token, onUnauthorized),
+    [connection.baseUrl, connection.token, onUnauthorized],
+  );
   const [accessLost, setAccessLost] = useState(false);
   const target = useRef<HTMLElement>(null);
   const lastRevealed = useRef<string | undefined>(undefined);
@@ -51,12 +61,23 @@ export function ProjectBoardView({
     !accessLost,
     true,
   );
-  const mutation = useBoardMutation(api, baseUrl, workspaceId, projectId);
+  const options = boardCapabilities(connection.capabilities);
+  const mutation = useBoardMutation(api, baseUrl, workspaceId, projectId, {
+    taskResultHistory: options.taskResultHistory,
+    workflowApi,
+  });
   const denied =
     boardAccessError(query.error) || boardAccessError(mutation.error);
-  const options = boardCapabilities(connection.capabilities);
+  const { openFinish, dialog: finishDialog } = useBoardFinishDialog({
+    api,
+    workflowApi,
+    connection,
+    workspaceId,
+    projectId,
+  });
   const { openRun, dialog } = useBoardRunDialog({
     api,
+    workflowApi,
     connection,
     workspaceId,
     projectId,
@@ -129,22 +150,27 @@ export function ProjectBoardView({
   return (
     <section className="project-board-view" aria-label={ui.projectBoard}>
       {dialog}
+      {finishDialog}
       {query.isError && (
         <ProblemNotice
           message={ui.projectBoardLoadError}
           onRetry={() => void query.refetch()}
         />
       )}
-      {mutation.isError && (
-        <ProblemNotice
-          message={ui.projectBoardSaveError}
-          problem={
+      {mutation.isError &&
+        (() => {
+          const problem =
             mutation.error instanceof ApiError
               ? mutation.error.problem
-              : undefined
-          }
-        />
-      )}
+              : undefined;
+          const retired = boardWorkflowRetiredMessage(problem);
+          return (
+            <ProblemNotice
+              message={retired ?? ui.projectBoardSaveError}
+              problem={retired ? undefined : problem}
+            />
+          );
+        })()}
       {cardId && !selected && (
         <div>
           <ProblemNotice message={ui.projectBoardCardUnavailable} />
@@ -231,8 +257,14 @@ export function ProjectBoardView({
                       <li key={card.id}>
                         <ProjectBoardCard
                           card={card}
+                          columnRole={column.role}
+                          workspaceId={workspaceId}
+                          projectId={projectId}
                           api={api}
                           connection={connection}
+                          onFinish={(target, opener) =>
+                            openFinish(target, opener)
+                          }
                           extraActions={
                             options.runs && (
                               <IconButton

@@ -52,7 +52,8 @@ from aodev_core.board_edits import (
     StaleBoardEdit,
     validate_board_edit_decision,
 )
-from aodev_core.board_results import BoardResult, BoardResultSource
+from aodev_core.board_result_summary import scenario_result_summary
+from aodev_core.board_results import BoardResult, BoardResultSource, BoardWorkFinishReceipt
 from aodev_core.catalog_order import name_id_page
 from aodev_core.change_plans import (
     ChangePlanApproval,
@@ -179,6 +180,15 @@ from aodev_core.kanban import (
     BoardTaskType,
     BoardTaskTypeConflict,
     BoardUnavailable,
+    BoardWork,
+    BoardWorker,
+    BoardWorkerConflict,
+    BoardWorkerMember,
+    BoardWorkerOrigin,
+    BoardWorkOutcome,
+    BoardWorkRequestConflict,
+    BoardWorkSnapshot,
+    BoardWorkStartReceipt,
     ColumnRole,
     ProjectBoard,
     board_destination,
@@ -245,6 +255,7 @@ from aodev_store.backend_error_history import (
     history_entry,
     legacy_failure_timestamp,
 )
+from aodev_store.board_work import read_card, read_result, read_work, read_worker, worker_roster
 from aodev_store.debate_codec import decode_debate_progress, encode_debate_result
 from aodev_store.mcp import McpRecord, McpRecordInUse, McpRecordNotFound, McpRevisionConflict
 from aodev_store.message_codec import (
@@ -291,7 +302,8 @@ DEBATE_SCHEMA_VERSION = 48
 BOARD_EDIT_SCHEMA_VERSION = 49
 TASK_SESSION_LINK_SCHEMA_VERSION = 50
 BOARD_RESULT_SCHEMA_VERSION = 51
-SCHEMA_VERSION = BOARD_RESULT_SCHEMA_VERSION
+BOARD_WORK_SCHEMA_VERSION = 52
+SCHEMA_VERSION = BOARD_WORK_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT *
@@ -2011,6 +2023,84 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON project_board_results(project_id, created_at DESC, id DESC);
         """,
     ),
+    (
+        BOARD_WORK_SCHEMA_VERSION,
+        """
+        ALTER TABLE project_board_results ADD COLUMN sequence INTEGER CHECK (sequence > 0);
+        ALTER TABLE project_board_results ADD COLUMN outcome TEXT NOT NULL DEFAULT 'completed'
+            CHECK (outcome IN ('completed', 'failed', 'cancelled'));
+        ALTER TABLE project_board_results ADD COLUMN worker_id TEXT
+            CHECK (worker_id IS NULL OR trim(worker_id) <> '');
+        ALTER TABLE project_board_results ADD COLUMN worker_json TEXT CHECK (
+            (worker_id IS NULL AND worker_json IS NULL AND outcome = 'completed') OR
+            (worker_id IS NOT NULL AND worker_json IS NOT NULL AND json_valid(worker_json)
+             AND json_extract(worker_json, '$.id') IS worker_id AND summary IS NOT NULL
+             AND (outcome = 'completed' OR (kind = 'text' AND document_json IS NULL)))
+        );
+        WITH ordered AS (
+            SELECT id, row_number() OVER (
+                PARTITION BY project_id, card_id ORDER BY created_at, id
+            ) AS sequence
+            FROM project_board_results
+        )
+        UPDATE project_board_results
+        SET sequence = (SELECT sequence FROM ordered WHERE ordered.id = project_board_results.id);
+        CREATE UNIQUE INDEX project_board_results_card_sequence
+            ON project_board_results(project_id, card_id, sequence DESC);
+        CREATE UNIQUE INDEX project_board_results_worker
+            ON project_board_results(worker_id) WHERE worker_id IS NOT NULL;
+        CREATE TRIGGER project_board_result_sequence_required
+        BEFORE INSERT ON project_board_results
+        WHEN new.sequence IS NULL
+        BEGIN
+            SELECT raise(ABORT, 'board result sequence is required');
+        END;
+
+        ALTER TABLE project_board_runs ADD COLUMN worker_id TEXT;
+        ALTER TABLE task_chat_receipts ADD COLUMN worker_id TEXT;
+
+        CREATE TABLE project_board_workers (
+            id TEXT PRIMARY KEY NOT NULL CHECK (trim(id) <> ''),
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            session_id TEXT,
+            launch_id TEXT,
+            turn_id TEXT,
+            input_message_id TEXT,
+            worker_json TEXT NOT NULL CHECK (
+                json_valid(worker_json) AND json_extract(worker_json, '$.id') IS id
+                AND json_extract(worker_json, '$.session_id') IS session_id
+                AND json_extract(worker_json, '$.launch_id') IS launch_id
+            ),
+            title TEXT NOT NULL,
+            description TEXT,
+            result_ceiling INTEGER NOT NULL CHECK (result_ceiling >= 0),
+            UNIQUE (project_id, card_id, launch_id),
+            FOREIGN KEY (project_id, card_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE,
+            FOREIGN KEY (project_id, card_id, launch_id)
+                REFERENCES project_board_runs(project_id, card_id, launch_id) ON DELETE CASCADE,
+            CHECK (session_id IS NOT NULL OR (
+                launch_id IS NULL AND turn_id IS NULL AND input_message_id IS NULL
+            ))
+        );
+        CREATE INDEX project_board_workers_card ON project_board_workers(project_id, card_id);
+        CREATE INDEX project_board_workers_turn ON project_board_workers(session_id, turn_id);
+        CREATE INDEX project_board_workers_input
+            ON project_board_workers(session_id, input_message_id);
+        CREATE TABLE project_board_work_receipts (
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            actor_kind TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            operation TEXT NOT NULL
+                CHECK (operation IN ('take', 'agent_take', 'finish', 'agent_finish')),
+            request_id TEXT NOT NULL CHECK (trim(request_id) <> ''),
+            input_json TEXT NOT NULL CHECK (json_valid(input_json)),
+            receipt_json TEXT NOT NULL CHECK (json_valid(receipt_json)),
+            PRIMARY KEY (project_id, actor_kind, actor_id, operation, request_id)
+        );
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -2390,6 +2480,14 @@ def _row_to_user_input(row) -> UserInputCheckpoint:
     )
 
 
+def _board_result_document_join() -> str:
+    if SCHEMA_VERSION >= BOARD_WORK_SCHEMA_VERSION:
+        return "AND result.outcome = 'completed' AND result.kind IN ('ideas', 'review', 'debate')"
+    if SCHEMA_VERSION >= BOARD_RESULT_SCHEMA_VERSION:
+        return "AND result.kind IN ('ideas', 'review', 'debate')"
+    return ""
+
+
 def _parse_cursor(cursor: str) -> tuple[str, str]:
     """Parse an opaque cursor into (updated_at_iso, id)."""
     try:
@@ -2616,6 +2714,8 @@ class SqliteSessionStore:
                         await self._migrate_task_session_links(conn)
                     if version == MEMORY_PERMISSIONS_SCHEMA_VERSION:
                         await self._migrate_memory_permissions(conn)
+                    if version == BOARD_WORK_SCHEMA_VERSION:
+                        await self._migrate_running_board_workers(conn)
             if migration_pragmas_changed:
                 violation = await (await conn.execute("PRAGMA foreign_key_check")).fetchone()
                 if violation is not None:
@@ -2628,6 +2728,66 @@ class SqliteSessionStore:
             if migration_pragmas_changed:
                 await conn.execute("PRAGMA legacy_alter_table=OFF")
                 await conn.execute("PRAGMA foreign_keys=ON")
+
+    async def _migrate_running_board_workers(self, conn: aiosqlite.Connection) -> None:
+        rows = await (
+            await conn.execute(
+                """SELECT run.project_id, run.card_id, run.launch_id, run.session_id, run.turn_id,
+                          run.created_at, card.title, card.description, turn.input_message_id,
+                          COALESCE(review.members_json, debate.members_json) AS roster_json
+                   FROM project_board_runs AS run
+                   JOIN project_board_cards AS card ON (card.project_id, card.id) =
+                                                       (run.project_id, run.card_id)
+                   LEFT JOIN turns AS turn ON turn.id = run.turn_id
+                   LEFT JOIN project_board_review AS review
+                     ON (review.project_id, review.card_id, review.launch_id) =
+                        (run.project_id, run.card_id, run.launch_id)
+                   LEFT JOIN project_board_debate AS debate
+                     ON (debate.project_id, debate.card_id, debate.launch_id) =
+                        (run.project_id, run.card_id, run.launch_id)
+                   WHERE run.scenario_status = 'running'
+                   ORDER BY run.created_at, run.project_id, run.card_id, run.launch_id"""
+            )
+        ).fetchall()
+        for row in rows:
+            members = await self._session_participants(conn, (row["session_id"],))
+            roster = worker_roster(members.get(row["session_id"], ()))
+            if not roster and row["roster_json"] is not None:
+                roster = tuple(
+                    BoardWorkerMember(**entry) for entry in json.loads(row["roster_json"])
+                )
+            worker = BoardWorker(
+                self._ids.new_id(),
+                BoardWorkerOrigin.RUN,
+                row["created_at"],
+                actor=None if roster else Author("runtime", "board-migration"),
+                roster=roster,
+                session_id=row["session_id"],
+                launch_id=row["launch_id"],
+                scenario_controlled=True,
+            )
+            scope = (row["project_id"], row["card_id"])
+            work = BoardWork(
+                worker,
+                BoardWorkSnapshot(
+                    row["title"], row["description"], await self._board_result_ceiling(conn, *scope)
+                ),
+                row["turn_id"],
+                row["input_message_id"],
+            )
+            await self._insert_board_worker(conn, *scope, work)
+            await conn.execute(
+                """UPDATE project_board_runs SET worker_id = ?
+                   WHERE (project_id, card_id, launch_id) = (?, ?, ?)""",
+                (worker.id, *scope, worker.launch_id),
+            )
+            await conn.execute(
+                """UPDATE project_board_cards SET column_id = (
+                       SELECT id FROM project_board_columns
+                       WHERE project_id = ? AND role = 'in_progress'
+                   ) WHERE (project_id, id) = (?, ?)""",
+                (scope[0], *scope),
+            )
 
     async def _migrate_task_session_links(self, conn: aiosqlite.Connection) -> None:
         collisions = await (
@@ -4618,6 +4778,7 @@ class SqliteSessionStore:
             columns = await self._board_columns(conn, project_id)
             async with conn.execute(_BOARD_CARD_SELECT + " ORDER BY id", (project_id,)) as rows:
                 cards = tuple(self._row_to_board_card(row) for row in await rows.fetchall())
+            cards = await self._project_board_work(conn, project_id, cards)
             return ProjectBoard(
                 project_id, tuple(columns[role] for role, _ in DEFAULT_COLUMNS), cards
             )
@@ -4804,7 +4965,11 @@ class SqliteSessionStore:
             list(request.recipient_ids) if request.recipient_ids is not None else None,
         ):
             raise TaskChatRequestConflict("request identifier already used with different input")
-        return TaskChatReceipt(request, Turn(**json.loads(row["turn_json"])))
+        return TaskChatReceipt(
+            request,
+            Turn(**json.loads(row["turn_json"])),
+            row["worker_id"] if "worker_id" in row.keys() else None,
+        )
 
     async def get_task_chat_receipt(self, request: TaskChatRequest) -> TaskChatReceipt | None:
         async with self._connect() as conn:
@@ -4856,11 +5021,28 @@ class SqliteSessionStore:
                 await self._admit_turn_in_transaction(
                     conn, turn, message, expected_count=expected_count
                 )
-            columns = await self._board_columns(conn, project_id)
-            if card.column_id == columns[ColumnRole.BACKLOG].id:
-                await self._write_board_move(
-                    conn, project_id, card, columns[ColumnRole.IN_PROGRESS], request.actor
+            worker = None
+            if request.track_work:
+                memberships = await self._session_participants(conn, (request.session_id,))
+                roster = worker_roster(memberships[request.session_id], tuple(selected_recipients))
+                worker = BoardWorker(
+                    self._ids.new_id(),
+                    BoardWorkerOrigin.TAKE_INTO_CHAT,
+                    now,
+                    request.actor,
+                    roster,
+                    request.session_id,
+                    turn.participant_id if len(roster) == 1 else None,
                 )
+                await self._start_board_work(
+                    conn, project_id, card, worker, turn_id=turn.id, input_message_id=message.id
+                )
+            else:
+                columns = await self._board_columns(conn, project_id)
+                if card.column_id == columns[ColumnRole.BACKLOG].id:
+                    await self._write_board_move(
+                        conn, project_id, card, columns[ColumnRole.IN_PROGRESS], request.actor
+                    )
             await self._record_task_link(
                 conn,
                 project_id,
@@ -4871,9 +5053,11 @@ class SqliteSessionStore:
                 ),
                 now,
             )
-            receipt = TaskChatReceipt(request, turn)
+            receipt = TaskChatReceipt(request, turn, worker.id if worker else None)
             await conn.execute(
-                "INSERT INTO task_chat_receipts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                """INSERT INTO task_chat_receipts
+                   (session_id, actor_kind, actor_id, request_id, project_id, card_id,
+                    recipient_ids, turn_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     *self._task_chat_key(request),
                     project_id,
@@ -4882,8 +5066,497 @@ class SqliteSessionStore:
                     json.dumps(asdict(replace(turn, execution=None))),
                 ),
             )
+            if worker is not None:
+                await conn.execute(
+                    """UPDATE task_chat_receipts SET worker_id = ?
+                       WHERE (session_id, actor_kind, actor_id, request_id) = (?, ?, ?, ?)""",
+                    (worker.id, *self._task_chat_key(request)),
+                )
             await self._record_board_event(conn, project_id)
             return TaskChatAdmission(receipt, message)
+
+    @staticmethod
+    async def _insert_board_worker(
+        conn: aiosqlite.Connection, project_id: str, card_id: str, work: BoardWork
+    ) -> None:
+        worker = work.worker
+        snapshot = work.snapshot
+        await conn.execute(
+            """INSERT INTO project_board_workers
+               (id, project_id, card_id, session_id, launch_id, turn_id, input_message_id,
+                worker_json, title, description, result_ceiling)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                worker.id,
+                project_id,
+                card_id,
+                worker.session_id,
+                worker.launch_id,
+                work.turn_id,
+                work.input_message_id,
+                json.dumps(asdict(worker)),
+                snapshot.title,
+                snapshot.description,
+                snapshot.result_ceiling,
+            ),
+        )
+
+    @staticmethod
+    async def _board_result_ceiling(
+        conn: aiosqlite.Connection, project_id: str, card_id: str
+    ) -> int:
+        row = await (
+            await conn.execute(
+                """SELECT COALESCE(MAX(sequence), 0) FROM project_board_results
+               WHERE (project_id, card_id) = (?, ?)""",
+                (project_id, card_id),
+            )
+        ).fetchone()
+        return row[0]
+
+    @staticmethod
+    def _row_to_board_work(row: aiosqlite.Row) -> BoardWork:
+        return BoardWork(
+            read_worker(json.loads(row["worker_json"])),
+            BoardWorkSnapshot(row["title"], row["description"], row["result_ceiling"]),
+            row["turn_id"],
+            row["input_message_id"],
+        )
+
+    @staticmethod
+    def _row_to_board_result(row: aiosqlite.Row) -> BoardResult:
+        return BoardResult(
+            row["id"],
+            row["project_id"],
+            row["card_id"],
+            row["created_at"],
+            row["kind"],
+            Author(**json.loads(row["author_json"])) if row["author_json"] else None,
+            row["summary"],
+            row["document_json"],
+            BoardResultSource(row["launch_id"], row["session_id"]) if row["launch_id"] else None,
+            BoardWorkOutcome(row["outcome"]),
+            read_worker(json.loads(row["worker_json"])) if row["worker_json"] else None,
+            row["sequence"],
+        )
+
+    async def _project_board_work(
+        self, conn: aiosqlite.Connection, project_id: str, cards: tuple[BoardCard, ...]
+    ) -> tuple[BoardCard, ...]:
+        if SCHEMA_VERSION < BOARD_WORK_SCHEMA_VERSION or not cards:
+            return cards
+        filtered = len(cards) == 1
+        where = "project_id = ? AND card_id = ?" if filtered else "project_id = ?"
+        params = (project_id, cards[0].id) if filtered else (project_id,)
+        rows = await (
+            await conn.execute(
+                f"SELECT card_id, worker_json FROM project_board_workers "
+                f"WHERE {where} ORDER BY rowid",
+                params,
+            )
+        ).fetchall()
+        workers: dict[str, list[BoardWorker]] = {}
+        for row in rows:
+            workers.setdefault(row["card_id"], []).append(
+                read_worker(json.loads(row["worker_json"]))
+            )
+        counts = await (
+            await conn.execute(
+                f"""SELECT card_id, COUNT(*) AS result_count FROM project_board_results
+                WHERE {where} GROUP BY card_id""",
+                params,
+            )
+        ).fetchall()
+        count_by_card = {row["card_id"]: row["result_count"] for row in counts}
+        return tuple(
+            replace(
+                card,
+                active_workers=tuple(workers.get(card.id, ())),
+                result_count=count_by_card.get(card.id, 0),
+            )
+            for card in cards
+        )
+
+    @staticmethod
+    async def _read_board_work_receipt(
+        conn: aiosqlite.Connection,
+        key: tuple[str, str, str, str, str],
+        requested: list[str],
+    ) -> dict | None:
+        row = await (
+            await conn.execute(
+                """SELECT input_json, receipt_json FROM project_board_work_receipts
+               WHERE (project_id, actor_kind, actor_id, operation, request_id) = (?, ?, ?, ?, ?)""",
+                key,
+            )
+        ).fetchone()
+        if row is None:
+            return None
+        if json.loads(row["input_json"]) != requested:
+            raise BoardWorkRequestConflict("request identifier already used with different input")
+        return json.loads(row["receipt_json"])
+
+    async def _start_board_work(
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card: BoardCard,
+        worker: BoardWorker,
+        *,
+        turn_id: str | None = None,
+        input_message_id: str | None = None,
+    ) -> BoardWorkStartReceipt:
+        columns = await self._board_columns(conn, project_id)
+        doing = columns[ColumnRole.IN_PROGRESS]
+        updated = card.start_work(worker, doing.id)
+        work = BoardWork(
+            worker,
+            BoardWorkSnapshot(
+                card.title,
+                card.description,
+                await self._board_result_ceiling(conn, project_id, card.id),
+            ),
+            turn_id,
+            input_message_id,
+        )
+        await self._insert_board_worker(conn, project_id, card.id, work)
+        await self._write_board_move(conn, project_id, updated, doing, updated.taker)
+        return BoardWorkStartReceipt(updated, work)
+
+    async def start_board_work(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        actor: Author,
+        request_id: str,
+        *,
+        source: TaskLinkSource | None = None,
+        participant_id: str | None = None,
+        turn_id: str | None = None,
+    ) -> BoardWorkStartReceipt:
+        if not request_id.strip():
+            raise ValueError("request ID must be nonblank")
+        origin = BoardWorkerOrigin.AGENT_TAKE if source is not None else BoardWorkerOrigin.TAKE
+        key = (project_id, actor.kind, actor.id, origin.value, request_id)
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            card = await self._require_board_card(conn, project_id, card_id)
+            if source is not None:
+                await self._require_task_link_membership(conn, source.session_id, project_id)
+            requested = [card.id]
+            if previous := await self._read_board_work_receipt(conn, key, requested):
+                return BoardWorkStartReceipt(
+                    read_card(previous["card"]), read_work(previous["work"])
+                )
+            now = self._clock.now().isoformat()
+            worker = BoardWorker(
+                self._ids.new_id(),
+                origin,
+                now,
+                actor,
+                session_id=source.session_id if source else None,
+                participant_id=participant_id,
+            )
+            receipt = await self._start_board_work(conn, project_id, card, worker, turn_id=turn_id)
+            if source is not None:
+                await self._record_task_link(
+                    conn, project_id, card, TaskLinkOrigin.TAKE, source, now
+                )
+            await conn.execute(
+                "INSERT INTO project_board_work_receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (*key, json.dumps(requested), json.dumps(asdict(receipt))),
+            )
+            await self._record_board_event(conn, project_id)
+            return receipt
+
+    @staticmethod
+    async def _insert_board_history_result(conn: aiosqlite.Connection, result: BoardResult) -> None:
+        source = result.source
+        await conn.execute(
+            """INSERT INTO project_board_results
+               (id, project_id, card_id, launch_id, session_id, created_at, kind, author_json,
+                summary, document_json, sequence, outcome, worker_id, worker_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                result.id,
+                result.project_id,
+                result.card_id,
+                source.launch_id if source else None,
+                source.session_id if source else None,
+                result.created_at,
+                result.kind,
+                json.dumps(asdict(result.author)) if result.author else None,
+                result.summary,
+                result.document_json,
+                result.sequence,
+                result.outcome,
+                result.worker.id if result.worker else None,
+                json.dumps(asdict(result.worker)) if result.worker else None,
+            ),
+        )
+
+    async def _settle_board_work(
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card: BoardCard,
+        worker_id: str,
+        outcome: BoardWorkOutcome,
+        summary: str,
+        *,
+        author: Author | None = None,
+        automatic: bool = False,
+        result_id: str | None = None,
+        created_at: str | None = None,
+        document_json: str | None = None,
+        kind: BoardTaskType | None = None,
+    ) -> BoardWorkFinishReceipt:
+        columns = await self._board_columns(conn, project_id)
+        doing, done = columns[ColumnRole.IN_PROGRESS], columns[ColumnRole.DONE]
+        updated = card.settle_work(worker_id, outcome, doing.id, done.id, automatic=automatic)
+        worker = next(item for item in card.active_workers if item.id == worker_id)
+        source = (
+            BoardResultSource(worker.launch_id, worker.session_id)
+            if worker.launch_id and worker.session_id
+            else None
+        )
+        sequence = await self._board_result_ceiling(conn, project_id, card.id) + 1
+        if kind is not None and source is not None and document_json is not None:
+            result = BoardResult.from_scenario(
+                id=result_id or self._ids.new_id(),
+                project_id=project_id,
+                card_id=card.id,
+                created_at=created_at or self._clock.now().isoformat(),
+                kind=kind,
+                source=source,
+                document_json=document_json,
+                worker=worker,
+                summary=summary,
+                sequence=sequence,
+            )
+        else:
+            result = BoardResult(
+                result_id or self._ids.new_id(),
+                project_id,
+                card.id,
+                created_at or self._clock.now().isoformat(),
+                "text",
+                author=author,
+                summary=summary,
+                source=source,
+                outcome=outcome,
+                worker=worker,
+                sequence=sequence,
+            )
+        await self._insert_board_history_result(conn, result)
+        await conn.execute("DELETE FROM project_board_workers WHERE id = ?", (worker_id,))
+        destination = done if updated.column_id == done.id else doing
+        await self._write_board_move(conn, project_id, updated, destination, updated.taker)
+        return BoardWorkFinishReceipt(updated, result)
+
+    async def finish_board_work(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        worker_id: str,
+        actor: Author,
+        request_id: str,
+        summary: str,
+    ) -> BoardWorkFinishReceipt:
+        if not request_id.strip() or not summary.strip():
+            raise ValueError("request ID and summary must be nonblank")
+        operation = "agent_finish" if actor.kind == "agent" else "finish"
+        key = (project_id, actor.kind, actor.id, operation, request_id)
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            card = await self._require_board_card(conn, project_id, card_id)
+            requested = [card.id, worker_id, summary]
+            if previous := await self._read_board_work_receipt(conn, key, requested):
+                return BoardWorkFinishReceipt(
+                    read_card(previous["card"]), read_result(previous["result"])
+                )
+            receipt = await self._settle_board_work(
+                conn,
+                project_id,
+                card,
+                worker_id,
+                BoardWorkOutcome.COMPLETED,
+                summary,
+                author=actor,
+            )
+            await conn.execute(
+                "INSERT INTO project_board_work_receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (*key, json.dumps(requested), json.dumps(asdict(receipt))),
+            )
+            await self._record_board_event(conn, project_id)
+            return receipt
+
+    async def get_turn_board_work(self, turn: Turn) -> tuple[BoardWork, ...]:
+        async with self._connect() as conn:
+            rows = await self._turn_board_work_rows(conn, turn.id)
+            return tuple(self._row_to_board_work(row) for row in rows)
+
+    @staticmethod
+    async def _turn_board_work_rows(
+        conn: aiosqlite.Connection,
+        turn_id: str,
+    ) -> list[aiosqlite.Row]:
+        if SCHEMA_VERSION < BOARD_WORK_SCHEMA_VERSION:
+            return []
+        return list(
+            await (
+                await conn.execute(
+                    """SELECT worker.*
+               FROM turns AS turn JOIN project_board_workers AS worker
+                 ON worker.session_id = turn.session_id AND
+                    (worker.turn_id = turn.id OR worker.input_message_id = turn.input_message_id)
+               WHERE turn.id = ? ORDER BY worker.rowid""",
+                    (turn_id,),
+                )
+            ).fetchall()
+        )
+
+    async def list_board_work_results(
+        self,
+        session_id: str,
+        worker_id: str,
+        *,
+        after: int | None = None,
+        limit: int = 50,
+        newest: bool = False,
+        board_scope: tuple[str, str] | None = None,
+    ) -> Page[BoardResult]:
+        if not 1 <= limit <= 200 or (after is not None and after < 0):
+            raise ValueError("invalid task snapshot page")
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            worker = await (
+                await conn.execute(
+                    """SELECT project_id, card_id, result_ceiling FROM project_board_workers
+                   WHERE id = ? AND session_id = ?""",
+                    (worker_id, session_id),
+                )
+            ).fetchone()
+            if worker is None:
+                raise BoardWorkerConflict("worker does not belong to this session")
+            if board_scope is not None:
+                workspace_id, project_id = board_scope
+                if worker["project_id"] != project_id:
+                    raise BoardWorkerConflict("worker does not belong to this project")
+                await self._require_enabled_board(conn, workspace_id, project_id)
+            order = "DESC" if newest else "ASC"
+            rows = await (
+                await conn.execute(
+                    f"""SELECT * FROM project_board_results
+                    WHERE (project_id, card_id) = (?, ?) AND sequence > ? AND sequence <= ?
+                    ORDER BY sequence {order} LIMIT ?""",
+                    (
+                        worker["project_id"],
+                        worker["card_id"],
+                        after or 0,
+                        worker["result_ceiling"],
+                        limit + 1,
+                    ),
+                )
+            ).fetchall()
+            items = tuple(self._row_to_board_result(row) for row in rows[:limit])
+            return Page(items, str(items[-1].sequence) if len(rows) > limit else None)
+
+    async def _settle_turn_board_work(
+        self,
+        conn: aiosqlite.Connection,
+        turn_id: str,
+        status: str,
+        finished_at: str,
+        *,
+        group_complete: bool = False,
+        group_stopped: bool = False,
+    ) -> None:
+        if status == "finished" and not group_complete:
+            return
+        rows = await self._turn_board_work_rows(conn, turn_id)
+        for row in rows:
+            work = self._row_to_board_work(row)
+            if work.worker.scenario_controlled:
+                continue
+            outcome = status
+            if group_complete and not group_stopped and work.input_message_id is not None:
+                group_status = await (
+                    await conn.execute(
+                        """SELECT CASE WHEN MAX(turn.status = 'finished') THEN 'finished'
+                                   WHEN MAX(turn.status = 'cancelled') THEN 'cancelled'
+                                   ELSE 'failed' END
+                       FROM session_group_turn_queue AS queue
+                       JOIN turns AS turn ON turn.id = queue.turn_id
+                       WHERE queue.session_id = ? AND queue.message_id = ?""",
+                        (row["session_id"], row["input_message_id"]),
+                    )
+                ).fetchone()
+                outcome = group_status[0]
+            if outcome not in {"failed", "cancelled"}:
+                continue
+            # Input-bound work belongs to a group as a whole. A participant
+            # error alone cannot settle it while other answers are pending.
+            if not group_complete and work.input_message_id is not None:
+                pending = await (
+                    await conn.execute(
+                        """SELECT 1 FROM session_group_turn_queue AS queue
+                       JOIN turns AS turn ON turn.id = queue.turn_id
+                       WHERE (queue.session_id, queue.message_id) = (?, ?)
+                         AND turn.status IN ('pending', 'running') LIMIT 1""",
+                        (row["session_id"], row["input_message_id"]),
+                    )
+                ).fetchone()
+                if pending is not None:
+                    continue
+            project_id, card_id = row["project_id"], row["card_id"]
+            card = await self._require_board_card(conn, project_id, card_id)
+            summary = (
+                "The associated execution was cancelled."
+                if outcome == "cancelled"
+                else "The associated execution failed."
+            )
+            await self._settle_board_work(
+                conn,
+                project_id,
+                card,
+                work.worker.id,
+                BoardWorkOutcome(outcome),
+                summary,
+                automatic=True,
+                created_at=finished_at,
+            )
+            await self._record_board_event(conn, project_id)
+
+    async def list_card_results(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        *,
+        limit: int = 50,
+        before: int | None = None,
+    ) -> Page[BoardResult]:
+        if not 1 <= limit <= 200 or (before is not None and before < 1):
+            raise ValueError("invalid result page")
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            card = await self._require_board_card(conn, project_id, card_id)
+            condition = "" if before is None else "AND sequence < ?"
+            bound = () if before is None else (before,)
+            rows = await (
+                await conn.execute(
+                    f"""SELECT * FROM project_board_results
+                    WHERE (project_id, card_id) = (?, ?) {condition}
+                    ORDER BY sequence DESC LIMIT ?""",
+                    (project_id, card.id, *bound, limit + 1),
+                )
+            ).fetchall()
+            items = tuple(self._row_to_board_result(row) for row in rows[:limit])
+            return Page(items, str(items[-1].sequence) if len(rows) > limit else None)
 
     async def _require_board_card(
         self, conn: aiosqlite.Connection, project_id: str, card_id: str
@@ -4893,7 +5566,8 @@ class SqliteSessionStore:
             row = await rows.fetchone()
         if row is None:
             raise BoardCardNotFound("card does not belong to the project board")
-        return self._row_to_board_card(row)
+        card = self._row_to_board_card(row)
+        return (await self._project_board_work(conn, project_id, (card,)))[0]
 
     async def get_board_card(self, workspace_id: str, project_id: str, card_id: str) -> BoardCard:
         async with self._connect() as conn:
@@ -4990,7 +5664,8 @@ class SqliteSessionStore:
                 "scenario_status, (SELECT id FROM project_board_results AS result "
                 "WHERE result.project_id = project_board_runs.project_id "
                 "AND result.card_id = project_board_runs.card_id "
-                "AND result.launch_id = project_board_runs.launch_id) AS result_id"
+                "AND result.launch_id = project_board_runs.launch_id "
+                f"{_board_result_document_join()}) AS result_id"
                 if SCHEMA_VERSION >= SCENARIO_RUNS_SCHEMA_VERSION
                 else "NULL AS scenario_status, NULL AS result_id"
             )
@@ -5028,7 +5703,7 @@ class SqliteSessionStore:
             return None
         row = await (
             await conn.execute(
-                """SELECT run.scenario_phase, run.scenario_completed_steps,
+                f"""SELECT run.scenario_phase, run.scenario_completed_steps,
                           run.scenario_total_steps, run.scenario_failure_count,
                           run.scenario_status, turn.input_message_id, result.id AS result_id
                    FROM project_board_runs AS run
@@ -5037,6 +5712,7 @@ class SqliteSessionStore:
                      ON result.project_id = run.project_id
                     AND result.card_id = run.card_id
                     AND result.launch_id = run.launch_id
+                    {_board_result_document_join()}
                    WHERE run.session_id = ? AND run.task_type = 'ideas'""",
                 (session_id,),
             )
@@ -5069,13 +5745,16 @@ class SqliteSessionStore:
     ) -> aiosqlite.Row | None:
         return await (
             await conn.execute(
-                """SELECT debate.*, run.session_id, run.scenario_status, run.scenario_phase,
+                f"""SELECT debate.*, run.session_id, run.scenario_status, run.scenario_phase,
                           run.scenario_completed_steps, run.scenario_total_steps,
                           run.scenario_failure_count, run.input_snapshot_json,
                           result.id AS result_id
                    FROM project_board_runs AS run
                    JOIN project_board_debate AS debate USING (project_id, card_id, launch_id)
-                   LEFT JOIN project_board_results AS result USING (project_id, card_id, launch_id)
+                   LEFT JOIN project_board_results AS result
+                     ON (result.project_id, result.card_id, result.launch_id) =
+                        (run.project_id, run.card_id, run.launch_id)
+                    {_board_result_document_join()}
                    WHERE run.task_type = 'debate' AND run.session_id = ?""",
                 (session_id,),
             )
@@ -5277,6 +5956,15 @@ class SqliteSessionStore:
                         progress, status=ScenarioStatus.COMPLETED, result_id=result_id
                     )
             await self._write_board_debate_progress(conn, row, progress, successor)
+            if progress.status == ScenarioStatus.FAILED:
+                await self._write_scenario_terminal_outcome(
+                    conn,
+                    self._board_debate_scope(row),
+                    BoardTaskType.DEBATE,
+                    phase,
+                    progress.status,
+                    now,
+                )
             if progress.status != ScenarioStatus.RUNNING:
                 await self._record_board_event(conn, row["project_id"])
             return progress
@@ -5383,14 +6071,17 @@ class SqliteSessionStore:
     ) -> aiosqlite.Row | None:
         return await (
             await conn.execute(
-                """SELECT review.*, run.scenario_status, run.scenario_phase,
+                f"""SELECT review.*, run.scenario_status, run.scenario_phase,
                           run.scenario_completed_steps, run.scenario_total_steps,
                           run.scenario_failure_count, run.input_snapshot_json,
                           first_turn.input_message_id, result.id AS result_id
                    FROM project_board_runs AS run
                    JOIN project_board_review AS review USING (project_id, card_id, launch_id)
                    LEFT JOIN turns AS first_turn ON first_turn.id = run.turn_id
-                   LEFT JOIN project_board_results AS result USING (project_id, card_id, launch_id)
+                   LEFT JOIN project_board_results AS result
+                     ON (result.project_id, result.card_id, result.launch_id) =
+                        (run.project_id, run.card_id, run.launch_id)
+                    {_board_result_document_join()}
                    WHERE run.task_type = 'review' AND run.session_id = ?""",
                 (session_id,),
             )
@@ -5699,6 +6390,9 @@ class SqliteSessionStore:
                 (outcome, next_phase, completed, total, len(review.failures), *scope),
             )
             if outcome == ScenarioStatus.FAILED:
+                await self._write_scenario_terminal_outcome(
+                    conn, scope, BoardTaskType.REVIEW, phase, outcome, now
+                )
                 await self._record_board_event(conn, scope[0])
             return ScenarioProgress(
                 progress.message_id,
@@ -5939,6 +6633,8 @@ class SqliteSessionStore:
         # Only published scenario documents are exposed by the v1 result API.
         scope = """FROM project_board_results WHERE project_id = ?
                    AND kind IN ('ideas', 'review', 'debate')"""
+        if SCHEMA_VERSION >= BOARD_WORK_SCHEMA_VERSION:
+            scope += " AND outcome = 'completed'"
         if result_id is None:
             return await conn.execute(
                 f"""SELECT id, card_id, launch_id, created_at,
@@ -6052,7 +6748,51 @@ class SqliteSessionStore:
         )
 
     @staticmethod
+    async def _scenario_worker_id(
+        conn: aiosqlite.Connection, scope: tuple[str, str, str]
+    ) -> str | None:
+        if SCHEMA_VERSION < BOARD_WORK_SCHEMA_VERSION:
+            return None
+        row = await (
+            await conn.execute(
+                """SELECT worker_id FROM project_board_runs
+               WHERE (project_id, card_id, launch_id) = (?, ?, ?)""",
+                scope,
+            )
+        ).fetchone()
+        return row["worker_id"] if row is not None else None
+
+    async def _write_scenario_terminal_outcome(
+        self,
+        conn: aiosqlite.Connection,
+        scope: tuple[str, str, str],
+        kind: BoardTaskType,
+        phase: ScenarioPhase,
+        status: ScenarioStatus,
+        created_at: str,
+        *,
+        interrupted: bool = False,
+    ) -> None:
+        worker_id = await self._scenario_worker_id(conn, scope)
+        if worker_id is None:
+            return
+        project_id, card_id, _ = scope
+        card = await self._require_board_card(conn, project_id, card_id)
+        action = "interrupted by service restart" if interrupted else status.value
+        summary = f"{kind.value.title()} {action} during {phase.value.replace('_', ' ')}."
+        await self._settle_board_work(
+            conn,
+            project_id,
+            card,
+            worker_id,
+            BoardWorkOutcome(status.value),
+            summary,
+            automatic=True,
+            created_at=created_at,
+        )
+
     async def _write_board_scenario_result(
+        self,
         conn: aiosqlite.Connection,
         scope: tuple[str, str, str],
         session_id: str,
@@ -6072,6 +6812,27 @@ class SqliteSessionStore:
             source=source,
             document_json=document_json,
         )
+        if SCHEMA_VERSION >= BOARD_WORK_SCHEMA_VERSION:
+            worker_id = await self._scenario_worker_id(conn, scope)
+            if worker_id is not None:
+                card = await self._require_board_card(conn, project_id, card_id)
+                await self._settle_board_work(
+                    conn,
+                    project_id,
+                    card,
+                    worker_id,
+                    BoardWorkOutcome.COMPLETED,
+                    scenario_result_summary(kind, json.loads(document_json)),
+                    automatic=True,
+                    result_id=result_id,
+                    created_at=created_at,
+                    document_json=document_json,
+                    kind=kind,
+                )
+            else:
+                sequence = await self._board_result_ceiling(conn, project_id, card_id) + 1
+                await self._insert_board_history_result(conn, replace(result, sequence=sequence))
+            return
         await conn.execute(
             """INSERT INTO project_board_results
                (id, project_id, card_id, launch_id, session_id, created_at, kind, document_json)
@@ -6153,16 +6914,21 @@ class SqliteSessionStore:
                 )
             ).fetchall()
         for row in rows:
-            await self.terminate_board_run(row["session_id"], ScenarioStatus.FAILED)
+            await self.terminate_board_run(
+                row["session_id"], ScenarioStatus.FAILED, interrupted=True
+            )
 
-    async def terminate_board_run(self, session_id: str, status: ScenarioStatus) -> bool:
+    async def terminate_board_run(
+        self, session_id: str, status: ScenarioStatus, *, interrupted: bool = False
+    ) -> bool:
         if status not in {ScenarioStatus.FAILED, ScenarioStatus.CANCELLED}:
             raise ValueError("scenario termination must be failed or cancelled")
         async with self._agent_transaction() as conn:
             run = await (
                 await conn.execute(
-                    """SELECT project_id, card_id, launch_id, task_type FROM project_board_runs
-                       WHERE session_id = ? AND task_type IN ('ideas', 'review', 'debate')
+                    """SELECT project_id, card_id, launch_id, task_type, scenario_phase
+                       FROM project_board_runs WHERE session_id = ?
+                         AND task_type IN ('ideas', 'review', 'debate')
                          AND scenario_status = 'running'""",
                     (session_id,),
                 )
@@ -6175,8 +6941,16 @@ class SqliteSessionStore:
                      AND scenario_status = 'running'""",
                 (status.value, run["project_id"], run["card_id"], run["launch_id"]),
             )
-            await self._close_scenario_turns(
-                conn, session_id, status.value, self._clock.now().isoformat()
+            now = self._clock.now().isoformat()
+            await self._close_scenario_turns(conn, session_id, status.value, now)
+            await self._write_scenario_terminal_outcome(
+                conn,
+                (run["project_id"], run["card_id"], run["launch_id"]),
+                BoardTaskType(run["task_type"]),
+                ScenarioPhase(run["scenario_phase"]),
+                status,
+                now,
+                interrupted=interrupted,
             )
             await conn.execute(
                 """DELETE FROM project_board_run_private
@@ -6203,8 +6977,6 @@ class SqliteSessionStore:
             await self._require_enabled_board(conn, workspace_id, project_id)
             card = await self._require_board_card(conn, project_id, card_id)
             card_id = card.id
-            if launch.description != card.description:
-                raise ValueError("launch description must match the current card description")
             digest_input = {
                 "task_type": launch.task_type.value,
                 "description": card.description,
@@ -6225,6 +6997,11 @@ class SqliteSessionStore:
                 digest_input["max_rounds"] = launch.max_rounds
             if launch.input_result_id is not None:
                 digest_input["input_result_id"] = launch.input_result_id
+            if launch.work_actor is not None:
+                del digest_input["description"]
+                digest_input["actor"] = asdict(launch.work_actor)
+                if len(launch.participants) == 1:
+                    del digest_input["participants"][0]["display_name"]
             request_digest = hashlib.sha256(
                 json.dumps(
                     digest_input,
@@ -6235,9 +7012,7 @@ class SqliteSessionStore:
             ).hexdigest()
             existing = await (
                 await conn.execute(
-                    """SELECT request_digest, session_id, turn_id, task_type,
-                              input_result_id, input_snapshot_json
-                       FROM project_board_runs
+                    """SELECT * FROM project_board_runs
                        WHERE project_id = ? AND card_id = ? AND launch_id = ?""",
                     (project_id, card_id, launch.launch_id),
                 )
@@ -6255,9 +7030,12 @@ class SqliteSessionStore:
                     True,
                     existing["input_result_id"],
                     existing["input_snapshot_json"],
+                    existing["worker_id"] if "worker_id" in existing.keys() else None,
                 )
             if card.task_type != launch.task_type:
                 raise BoardTaskTypeConflict("card task type changed after launch review")
+            if launch.description is not None and launch.description != card.description:
+                raise ValueError("launch description must match the current card description")
             if card.description is None or not card.description.strip():
                 raise ValueError("card description must be nonblank to start a run")
 
@@ -6454,6 +7232,31 @@ class SqliteSessionStore:
                     TaskLinkSource(session.id, launch.launch_id, message.id),
                     started_at,
                 )
+            worker = None
+            if launch.work_actor is not None:
+                roster = tuple(
+                    BoardWorkerMember(participant.id, member.agent_id, member.display_name)
+                    for participant, member in zip(session.agent_participants, members, strict=True)
+                )
+                worker = BoardWorker(
+                    self._ids.new_id(),
+                    BoardWorkerOrigin.RUN,
+                    started_at,
+                    launch.work_actor,
+                    roster,
+                    session.id,
+                    roster[0].membership_id if len(roster) == 1 else None,
+                    launch.launch_id,
+                    phase is not None,
+                )
+                await self._start_board_work(
+                    conn, project_id, card, worker, turn_id=turn.id, input_message_id=message.id
+                )
+                await conn.execute(
+                    """UPDATE project_board_runs SET worker_id = ?
+                       WHERE (project_id, card_id, launch_id) = (?, ?, ?)""",
+                    (worker.id, project_id, card.id, launch.launch_id),
+                )
             await self._record_board_event(conn, project_id)
             return BoardRunAdmission(
                 launch.launch_id,
@@ -6482,6 +7285,7 @@ class SqliteSessionStore:
                 False,
                 launch.input_result_id,
                 input_result_document,
+                worker.id if worker else None,
             )
 
     async def create_board_card(
@@ -7482,10 +8286,9 @@ class SqliteSessionStore:
             if row["edit_outcome"] is not None:
                 outcome = BoardEditOutcome(row["edit_outcome"])
             if row["receipt_json"] is not None:
-                values = json.loads(row["receipt_json"])
-                if values["taker"] is not None:
-                    values["taker"] = Author(**values["taker"])
-                receipt = BoardEditReceipt(row["id"], row["tool_call_id"], BoardCard(**values))
+                receipt = BoardEditReceipt(
+                    row["id"], row["tool_call_id"], read_card(json.loads(row["receipt_json"]))
+                )
         return ToolApprovalRequest(
             id=row["id"],
             session_id=row["session_id"],
@@ -7673,7 +8476,9 @@ class SqliteSessionStore:
             row = await rows.fetchone()
         if row is None:
             raise BoardCardNotFound("card does not belong to the project board")
-        return self._row_to_board_card(row), int(row["revision"])
+        card = self._row_to_board_card(row)
+        (card,) = await self._project_board_work(conn, project_id, (card,))
+        return card, int(row["revision"])
 
     async def get_board_card_revision(
         self, workspace_id: str, project_id: str, card_id: str
@@ -10050,6 +10855,14 @@ class SqliteSessionStore:
                     await conn.execute(
                         "DELETE FROM user_input_checkpoints WHERE turn_id = ?", (active_turn_id,)
                     )
+                await self._settle_turn_board_work(
+                    conn,
+                    active_turn_id,
+                    "cancelled",
+                    finished_at,
+                    group_complete=True,
+                    group_stopped=True,
+                )
                 await conn.commit()
                 return True
             except BaseException:
@@ -10150,6 +10963,9 @@ class SqliteSessionStore:
                         (current["session_id"], current["message_id"]),
                     )
                 ).fetchone()
+                await self._settle_turn_board_work(
+                    conn, turn_id, status, finished_at, group_complete=next_row is None
+                )
                 if next_row is None:
                     await conn.commit()
                     return None
@@ -10407,6 +11223,7 @@ class SqliteSessionStore:
                     await self._terminalize_assignment(
                         conn, row["session_id"], assignment_disposition
                     )
+            await self._settle_turn_board_work(conn, turn_id, status, finished_at)
             return True
 
     async def _place_backend_error(
@@ -10593,6 +11410,7 @@ class SqliteSessionStore:
                             AssignmentStatus.failed, reason="Worker generation was interrupted."
                         ),
                     )
+                await self._settle_turn_board_work(conn, turn_id, "failed", finished_at or now)
                 await conn.commit()
                 return True
             except BaseException:
@@ -11004,6 +11822,8 @@ class SqliteSessionStore:
                     await conn.execute(
                         "UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id)
                     )
+                if cancelled.rowcount:
+                    await self._settle_turn_board_work(conn, turn_id, "cancelled", finished_at)
                 await conn.commit()
                 return True
             except BaseException:

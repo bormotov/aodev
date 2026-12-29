@@ -355,8 +355,9 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
     async with store._connect() as conn:
         await conn.execute(
             """INSERT INTO project_board_results
-               (id, project_id, card_id, launch_id, session_id, created_at, document_json, kind)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'ideas')""",
+               (id, project_id, card_id, launch_id, session_id, created_at,
+                document_json, kind, sequence)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'ideas', 1)""",
             (
                 "result-local",
                 project.id,
@@ -369,8 +370,9 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
         )
         await conn.execute(
             """INSERT INTO project_board_results
-               (id, project_id, card_id, launch_id, session_id, created_at, document_json, kind)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'ideas')""",
+               (id, project_id, card_id, launch_id, session_id, created_at,
+                document_json, kind, sequence)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'ideas', 1)""",
             (
                 "result-foreign",
                 foreign_project.id,
@@ -383,8 +385,9 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
         )
         await conn.execute(
             """INSERT INTO project_board_results
-               (id, project_id, card_id, launch_id, session_id, created_at, document_json, kind)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'ideas')""",
+               (id, project_id, card_id, launch_id, session_id, created_at,
+                document_json, kind, sequence)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'ideas', 2)""",
             (
                 "result-z",
                 project.id,
@@ -397,8 +400,8 @@ async def test_ideas_launch_replay_and_result_snapshot_are_atomic(tmp_path: Path
         )
         await conn.execute(
             """INSERT INTO project_board_results
-               (id, project_id, card_id, created_at, kind, summary)
-               VALUES ('summary-only', ?, ?, '2026-12-26T12:00:00Z', 'summary', 'Completed')""",
+               (id, project_id, card_id, created_at, kind, summary, sequence)
+               VALUES ('summary-only', ?, ?, '2026-12-26T12:00:00Z', 'summary', 'Completed', 3)""",
             (project.id, source.id),
         )
         await conn.commit()

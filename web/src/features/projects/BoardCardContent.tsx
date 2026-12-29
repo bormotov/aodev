@@ -13,7 +13,13 @@ import {
   ExpandedBoardLinkedSessions,
 } from "./BoardSessionLinks";
 import { BoardTaker } from "./BoardTaker";
-import { boardActions, boardCapabilities } from "./boardPresentation";
+import { BoardResultsSection, BoardWorkStatus } from "./BoardWork";
+import {
+  boardActions,
+  boardCapabilities,
+  boardCardStalled,
+  boardEligibleWorkers,
+} from "./boardPresentation";
 
 type Card = components["schemas"]["ProjectBoardCard"];
 export type CardAction =
@@ -37,6 +43,7 @@ export function BoardCardContent({
   debateEnabled = false,
   runs = [],
   takeIntoChat,
+  onFinish,
   onTypeChange,
   onRun,
   sessionHref,
@@ -53,6 +60,7 @@ export function BoardCardContent({
   reviewEnabled?: boolean;
   debateEnabled?: boolean;
   move: (cardId: string, action: CardAction) => void;
+  onFinish?: (card: Card, opener: HTMLButtonElement) => void;
   runEnabled?: boolean;
   runs?: History;
   takeIntoChat?: {
@@ -72,14 +80,23 @@ export function BoardCardContent({
     (ideasEnabled && taskType === "ideas") ||
     (reviewEnabled && taskType === "review") ||
     (debateEnabled && taskType === "debate");
-  const actions = board.transitions.filter(
-    ({ source_column_id, action }) =>
-      source_column_id === card.column_id &&
-      (action === "take" || action === "finish"),
-  );
-  const linkedSessions = boardCapabilities(
-    connection.capabilities,
-  ).taskSessionLinks;
+  const options = boardCapabilities(connection.capabilities);
+  const actions = options.taskResultHistory
+    ? ([
+        "take",
+        ...(boardEligibleWorkers(card).length ? (["finish"] as const) : []),
+      ] as readonly CardAction[])
+    : board.transitions
+        .filter(
+          ({ source_column_id, action }) =>
+            source_column_id === card.column_id &&
+            (action === "take" || action === "finish"),
+        )
+        .map(({ action }) => action);
+  const linkedSessions = options.taskSessionLinks;
+  const columnRole = board.columns.find(
+    (column) => column.id === card.column_id,
+  )?.role;
   const sessionPreview = boardSessionPreview(card, linkedSessions);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const sessionsId = useId();
@@ -138,13 +155,22 @@ export function BoardCardContent({
             )}
           </IconButton>
         )}
-        {actions.map(({ action }) => (
+        {actions.map((action) => (
           <IconButton
             key={action}
             label={boardActions[action].label}
-            variant="secondary"
-            disabled={pending}
-            onClick={() => move(card.id, action)}
+            variant={action === "finish" ? "primary" : "secondary"}
+            disabled={
+              pending ||
+              (action === "finish" && options.taskResultHistory && !onFinish)
+            }
+            onClick={(event) => {
+              if (action === "finish" && options.taskResultHistory) {
+                onFinish?.(card, event.currentTarget);
+                return;
+              }
+              move(card.id, action);
+            }}
           >
             <MaterialSymbol name={boardActions[action].icon} />
           </IconButton>
@@ -166,6 +192,23 @@ export function BoardCardContent({
           </IconButton>
         )}
       </div>
+      {options.taskResultHistory && (
+        <BoardWorkStatus
+          workers={card.active_workers}
+          stalled={boardCardStalled(card, columnRole)}
+          sessionHref={sessionHref}
+        />
+      )}
+      {options.taskResultHistory && (
+        <BoardResultsSection
+          api={api}
+          baseUrl={connection.baseUrl}
+          workspaceId={workspaceId}
+          projectId={board.project_id}
+          card={card}
+          sessionHref={sessionHref}
+        />
+      )}
       {preview && (
         <section className="board-card-sessions" aria-label={ui.linkedSessions}>
           <div className="board-card-session-controls">
