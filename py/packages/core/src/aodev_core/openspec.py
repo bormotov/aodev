@@ -8,12 +8,35 @@ installed CLI.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
-# The versions this implementation knows how to read. A later change can narrow
-# or widen the range without changing the wire shape.
-SUPPORTED_OPENSPEC_VERSIONS = ">=1.0.0 <2.0.0"
+# The release line this implementation knows how to read. A later change can
+# change the release line without changing the wire shape.
+SUPPORTED_OPENSPEC_MAJOR = 2
+SUPPORTED_OPENSPEC_MINOR = 5
+SUPPORTED_OPENSPEC_VERSIONS = (
+    f">={SUPPORTED_OPENSPEC_MAJOR}.{SUPPORTED_OPENSPEC_MINOR}.0 "
+    f"<{SUPPORTED_OPENSPEC_MAJOR}.{SUPPORTED_OPENSPEC_MINOR + 1}.0"
+)
+_STABLE_VERSION = re.compile(
+    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+
+
+def is_supported_openspec_version(value: str) -> bool:
+    """Return whether ``value`` is a stable release in the supported line."""
+    if not isinstance(value, str):
+        return False
+    match = _STABLE_VERSION.fullmatch(value.strip())
+    if match is None:
+        return False
+    return (int(match.group(1)), int(match.group(2))) == (
+        SUPPORTED_OPENSPEC_MAJOR,
+        SUPPORTED_OPENSPEC_MINOR,
+    )
 
 
 @dataclass(frozen=True, slots=True)

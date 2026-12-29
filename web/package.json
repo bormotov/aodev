@@ -1,7 +1,7 @@
 {
   "name": "aodev-web",
   "private": true,
-  "version": "3.20.0",
+  "version": "4.0.0",
   "type": "module",
   "packageManager": "pnpm@11.25.0",
   "engines": {

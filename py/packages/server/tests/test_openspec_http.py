@@ -15,6 +15,7 @@ from starlette.testclient import TestClient
 from test_api import _build_app, _settings
 
 MERGE = "application/merge-patch+json"
+INSTALL_LOCATION = "/opt/openspec-secret/bin"
 
 
 def _seed_project(workspace: Path, name: str = "openspec-fixture") -> Path:
@@ -41,10 +42,19 @@ def _seed_project(workspace: Path, name: str = "openspec-fixture") -> Path:
 def _probe() -> OpenSpecCliProbe:
     async def runner(directory, time_limit, output_cap):
         name = Path(directory).name
-        version = "2.0.0" if name.endswith("-unsupported") else "1.16.1"
+        version = "1.16.1" if name.endswith("-unsupported") else "2.5.0"
         if name.endswith("-no-cli"):
             raise FileNotFoundError("openspec")
-        return 0, json.dumps({"version": version, "install": {"scope": "global"}}).encode(), b""
+        payload = {
+            "schemaVersion": 1,
+            "version": version,
+            "install": {
+                "location": INSTALL_LOCATION,
+                "packageManager": None,
+                "scope": "standalone",
+            },
+        }
+        return 0, json.dumps(payload).encode(), b""
 
     return OpenSpecCliProbe(runner=runner)
 
@@ -97,10 +107,17 @@ async def test_enable_and_read_openspec(tmp_path) -> None:
             )
             assert enabled.status_code == 200, enabled.text
             assert enabled.json()["openspec_enabled"] is True
+            assert INSTALL_LOCATION not in enabled.text
 
-            state = (await client.get(f"{path}/openspec")).json()
+            state_response = await client.get(f"{path}/openspec")
+            assert state_response.status_code == 200
+            assert INSTALL_LOCATION not in state_response.text
+            state = state_response.json()
             assert state["compatibility"]["supported"] is True
-            assert state["compatibility"]["version"] == "1.16.1"
+            assert state["compatibility"]["version"] == "2.5.0"
+            assert state["compatibility"]["install_scope"] == "standalone"
+            assert state["compatibility"]["supported_range"] == ">=2.5.0 <2.6.0"
+            assert "location" not in state["compatibility"]
             change = next(item for item in state["changes"] if item["name"] == "add-greeting")
             assert (change["completed_tasks"], change["total_tasks"]) == (2, 3)
 
@@ -161,7 +178,11 @@ async def test_enabling_failures_leave_project_disabled(tmp_path) -> None:
                     path, json={"openspec_enabled": True}, headers={"Content-Type": MERGE}
                 )
                 assert (response.status_code, response.json()["code"]) == (409, code)
+                assert INSTALL_LOCATION not in response.text
                 assert (await client.get(path)).json()["openspec_enabled"] is False
+                if code == "openspec_version_unsupported":
+                    assert "1.16.1" in response.json()["detail"]
+                    assert ">=2.5.0 <2.6.0" in response.json()["detail"]
 
 
 async def test_symbolic_links_and_store_declarations_stay_inside(tmp_path) -> None:
@@ -223,10 +244,19 @@ async def test_probe_rechecks_when_stale(tmp_path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     _seed_project(workspace)
-    version = {"value": "1.16.1"}
+    version = {"value": "2.5.0"}
 
     async def runner(directory, time_limit, output_cap):
-        return 0, json.dumps({"version": version["value"]}).encode(), b""
+        payload = {
+            "schemaVersion": 1,
+            "version": version["value"],
+            "install": {
+                "location": INSTALL_LOCATION,
+                "packageManager": None,
+                "scope": "standalone",
+            },
+        }
+        return 0, json.dumps(payload).encode(), b""
 
     probe = OpenSpecCliProbe(runner=runner, cache_seconds=0)
     store = InMemorySessionStore()
@@ -239,14 +269,133 @@ async def test_probe_rechecks_when_stale(tmp_path) -> None:
             await client.patch(
                 path, json={"openspec_enabled": True}, headers={"Content-Type": MERGE}
             )
-            assert (await client.get(f"{path}/openspec")).status_code == 200
-            version["value"] = "2.0.0"
-            response = await client.get(f"{path}/openspec")
-            assert (response.status_code, response.json()["code"]) == (
+            enabled = await client.get(f"{path}/openspec")
+            assert enabled.status_code == 200
+            assert enabled.json()["compatibility"]["version"] == "2.5.0"
+            assert INSTALL_LOCATION not in enabled.text
+
+            version["value"] = "1.16.1"
+            downgraded = await client.get(f"{path}/openspec")
+            assert (downgraded.status_code, downgraded.json()["code"]) == (
                 409,
                 "openspec_version_unsupported",
             )
-            assert "2.0.0" in response.json()["detail"]
+            assert "1.16.1" in downgraded.json()["detail"]
+            assert ">=2.5.0 <2.6.0" in downgraded.json()["detail"]
+            assert INSTALL_LOCATION not in downgraded.text
+            project_response = await client.get(path)
+            assert project_response.json()["openspec_enabled"] is True
+            assert INSTALL_LOCATION not in project_response.text
+
+            version["value"] = "2.5.12"
+            restored = await client.get(f"{path}/openspec")
+            assert restored.status_code == 200
+            assert restored.json()["compatibility"]["version"] == "2.5.12"
+            assert INSTALL_LOCATION not in restored.text
+            detail = await client.get(f"{path}/openspec/changes/add-greeting")
+            assert detail.status_code == 200
+            assert INSTALL_LOCATION not in detail.text
+
+
+async def test_task_markers_match_summary_detail_and_archive(tmp_path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    project_root = _seed_project(workspace)
+    active = project_root / "openspec" / "changes" / "add-greeting" / "tasks.md"
+    active.write_text(
+        "\n".join(
+            [
+                "# Tasks",
+                "",
+                "- [x] Done",
+                "- [] Empty marker",
+                "- [ x] Padded lower",
+                "- [ X ] Padded upper",
+                "- [~] Unknown marker",
+                "- Plain note",
+                "  - [x] Nested complete",
+                "  - [ ] Nested open",
+                "* [ ] Star open",
+                "+ [X] Plus complete",
+                "1. [x] Ordered complete",
+                "1) [ ] Ordered paren open",
+                "- [xx] Too long",
+            ]
+        )
+        + "\n"
+    )
+    archived_tasks = (
+        project_root / "openspec" / "changes" / "archive" / "2026-01-01-old-change" / "tasks.md"
+    )
+    archived_tasks.write_text(
+        "\n".join(
+            [
+                "- [x] Archived complete",
+                "- [] Archived empty",
+                "  - [~] Archived nested unknown",
+                "- [ X ] Archived padded",
+                "- Plain archived note",
+            ]
+        )
+        + "\n"
+    )
+    store = InMemorySessionStore()
+    app = _build_app(store=store, workspace_root=workspace, openspec_probe=_probe())
+    async with app.router.lifespan_context(app):
+        async with await _client(app) as client:
+            workspace_id = (await client.get("/v1/info")).json()["active_workspace_id"]
+            project = await _create_project(client, workspace_id, "openspec-fixture")
+            path = f"/v1/workspaces/{workspace_id}/projects/{project['id']}"
+            enabled = await client.patch(
+                path, json={"openspec_enabled": True}, headers={"Content-Type": MERGE}
+            )
+            assert enabled.status_code == 200
+
+            state = (await client.get(f"{path}/openspec")).json()
+            summary = next(item for item in state["changes"] if item["name"] == "add-greeting")
+            detail = (await client.get(f"{path}/openspec/changes/add-greeting")).json()
+            assert (detail["completed_tasks"], detail["total_tasks"]) == (6, 11)
+            assert (summary["completed_tasks"], summary["total_tasks"]) == (
+                detail["completed_tasks"],
+                detail["total_tasks"],
+            )
+            tasks = {task["text"]: task["completed"] for task in detail["tasks"]}
+            assert tasks["Done"] is True
+            assert tasks["Empty marker"] is False
+            assert tasks["Padded lower"] is True
+            assert tasks["Padded upper"] is True
+            assert tasks["Unknown marker"] is False
+            assert tasks["Nested complete"] is True
+            assert tasks["Nested open"] is False
+            assert tasks["Star open"] is False
+            assert tasks["Plus complete"] is True
+            assert tasks["Ordered complete"] is True
+            assert tasks["Ordered paren open"] is False
+            assert "Plain note" not in tasks
+            assert "Too long" not in tasks
+            assert len(detail["tasks"]) == 11
+
+            archive = (await client.get(f"{path}/openspec/archive")).json()
+            archived_summary = next(
+                item for item in archive["changes"] if item["name"] == "2026-01-01-old-change"
+            )
+            archived_detail = (
+                await client.get(f"{path}/openspec/archive/2026-01-01-old-change")
+            ).json()
+            assert (archived_detail["completed_tasks"], archived_detail["total_tasks"]) == (2, 4)
+            assert (archived_summary["completed_tasks"], archived_summary["total_tasks"]) == (
+                archived_detail["completed_tasks"],
+                archived_detail["total_tasks"],
+            )
+            archived_by_text = {
+                task["text"]: task["completed"] for task in archived_detail["tasks"]
+            }
+            assert archived_by_text == {
+                "Archived complete": True,
+                "Archived empty": False,
+                "Archived nested unknown": False,
+                "Archived padded": True,
+            }
 
 
 async def test_change_events_reach_sessions_and_replay(tmp_path) -> None:

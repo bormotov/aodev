@@ -195,9 +195,13 @@
 - OpenSpec projects: regular servers with project routes and an injected OpenSpec probe advertise
   `openspec`. `Project` carries `openspec_enabled` (default false, including upgraded projects) and
   the project merge patch accepts it. Enabling requires a resolved project directory containing an
-  `openspec` directory and runs `openspec version --json` once through the bounded probe; the
-  supported range is advertised by reads. Enabling and disabling record one durable
-  `openspec.updated` event in the same transaction as the flag. Turns in enabled projects also
+  `openspec` directory and runs `openspec version --json` once through the bounded probe. Stable
+  OpenSpec 2.5.x releases are supported (`>=2.5.0 <2.6.0`), and the checked version and supported
+  range are advertised by reads. Upgrading from 1.x requires installing a stable 2.5.x CLI on the
+  server PATH; stored opt-in flags and project change files stay in place, so previously enabled
+  projects return `openspec_version_unsupported` on a fresh check until the CLI is upgraded.
+  Enabling and disabling record one durable `openspec.updated` event in the same transaction as the
+  flag. Turns in enabled projects also
   compare a bounded tree fingerprint after each `tool.returned` event and record one event when it
   changed. The event carries the receiving `session_id` and `project_id`, order with other session
   events and replay after `Last-Event-ID`. Reads under the project's `/openspec` URL use only the

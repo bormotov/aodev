@@ -123,8 +123,8 @@ def test_openspec_reads_and_refusals(openspec_api: tuple[httpx.Client, str, str]
 
         state = assert_json(client.get(f"{path}/openspec"), 200, "openspec_state")
         assert state["compatibility"]["supported"] is True
-        assert state["compatibility"]["version"] == "1.16.1"
-        assert state["compatibility"]["supported_range"]
+        assert state["compatibility"]["version"] == "2.5.0"
+        assert state["compatibility"]["supported_range"] == ">=2.5.0 <2.6.0"
         change = next(item for item in state["changes"] if item["name"] == "add-greeting")
         assert (change["completed_tasks"], change["total_tasks"]) == (2, 3)
         assert {item["id"] for item in change["artifacts"]} == {
@@ -203,7 +203,8 @@ def test_openspec_enabling_outcomes(openspec_api: tuple[httpx.Client, str, str])
             409,
             "openspec_version_unsupported",
         )
-        assert "2.0.0" in problem["detail"]
+        assert "1.16.1" in problem["detail"]
+        assert ">=2.5.0 <2.6.0" in problem["detail"]
         assert unsupported["openspec_enabled"] is False
         assert (
             assert_json(client.get(unsupported_path), 200, "project")["openspec_enabled"] is False

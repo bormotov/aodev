@@ -27,9 +27,9 @@ const archivedPath = `${base}/archive/${encodeURIComponent("old change")}`;
 const state: State = {
   compatibility: {
     supported: true,
-    version: "1.16.1",
-    install_scope: "global",
-    supported_range: ">=1.0.0 <2.0.0",
+    version: "2.5.0",
+    install_scope: "standalone",
+    supported_range: ">=2.5.0 <2.6.0",
   },
   changes: [
     {
@@ -239,7 +239,7 @@ it("reports an unsupported CLI as a load problem", async () => {
             code: "openspec_version_unsupported",
             title: "OpenSpec version unsupported",
             detail:
-              "OpenSpec CLI version 2.0.0 is outside the supported range >=1.0.0 <2.0.0.",
+              "OpenSpec CLI version 1.16.1 is outside the supported range >=2.5.0 <2.6.0.",
           },
           {
             status: 409,
@@ -248,7 +248,9 @@ it("reports an unsupported CLI as a load problem", async () => {
         )
       : standard(url),
   );
-  expect(await screen.findByRole("alert")).toHaveTextContent(/2.0.0/);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(/1\.16\.1/);
+  expect(alert).toHaveTextContent(/>=2\.5\.0 <2\.6\.0/);
 });
 
 it("shows an unavailable project without requests", () => {

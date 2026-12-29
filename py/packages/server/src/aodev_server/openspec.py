@@ -25,6 +25,7 @@ from aodev_core.domain import Session
 from aodev_core.openspec import (
     SUPPORTED_OPENSPEC_VERSIONS,
     OpenSpecProbeResult,
+    is_supported_openspec_version,
 )
 from aodev_core.protocols import ProjectManagementStore, ProjectStore, SessionStore
 
@@ -37,8 +38,7 @@ FINGERPRINT_MAX_ENTRIES = 2000
 _SAFE_ENVIRONMENT = frozenset(
     {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "USER", "SHELL"}
 )
-_VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
-_TASK = re.compile(r"^\s*[-*+]\s+\[(.)\]\s+(.*?)\s*$")
+_TASK = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([^\]]*)\]\s*(.*?)\s*$")
 _KNOWN_SCHEMA = "spec-driven"
 
 # The OpenSpec action catalog exposed by the state read. The command names match
@@ -88,19 +88,6 @@ def _single_line(value: object, limit: int = 500) -> str:
     return text[:limit]
 
 
-def _parse_version(value: str) -> tuple[int, int, int] | None:
-    match = _VERSION.match(value.strip())
-    if match is None:
-        return None
-    return int(match.group(1)), int(match.group(2)), int(match.group(3))
-
-
-def _version_supported(value: str) -> bool:
-    parsed = _parse_version(value)
-    # The supported range is ">=1.0.0 <2.0.0".
-    return parsed is not None and parsed[0] == 1
-
-
 def parse_version_output(stdout: str) -> OpenSpecProbeResult:
     """Interpret ``openspec version --json`` output."""
     try:
@@ -128,7 +115,7 @@ def parse_version_output(stdout: str) -> OpenSpecProbeResult:
     scope = install.get("scope") if isinstance(install, dict) else None
     if not isinstance(scope, str):
         scope = None
-    supported = _version_supported(version)
+    supported = is_supported_openspec_version(version)
     detail = (
         ""
         if supported
@@ -245,8 +232,8 @@ class StubOpenSpecProbe:
         self._default = default or OpenSpecProbeResult(
             available=True,
             supported=True,
-            version="1.16.1",
-            install_scope="global",
+            version="2.5.0",
+            install_scope="standalone",
         )
 
     def set(self, directory: str, result: OpenSpecProbeResult) -> None:
@@ -271,18 +258,18 @@ class ConformanceOpenSpecProbe:
             return OpenSpecProbeResult(
                 available=True,
                 supported=False,
-                version="2.0.0",
-                install_scope="global",
+                version="1.16.1",
+                install_scope="standalone",
                 detail=(
-                    "OpenSpec CLI version 2.0.0 is outside the supported range "
+                    "OpenSpec CLI version 1.16.1 is outside the supported range "
                     f"{SUPPORTED_OPENSPEC_VERSIONS}."
                 ),
             )
         return OpenSpecProbeResult(
             available=True,
             supported=True,
-            version="1.16.1",
-            install_scope="global",
+            version="2.5.0",
+            install_scope="standalone",
         )
 
 
@@ -426,11 +413,15 @@ def _task_items(change_dir: Path) -> tuple[list[dict[str, Any]], int, int]:
         match = _TASK.match(line)
         if match is None:
             continue
-        is_complete = match.group(1) in {"x", "X"}
+        marker = match.group(1).strip()
+        task_text = match.group(2)
+        if len(marker) > 1:
+            continue
+        is_complete = marker in {"x", "X"}
         completed += int(is_complete)
         tasks.append(
             {
-                "text": match.group(2),
+                "text": task_text,
                 "completed": is_complete,
                 "line": number,
             }

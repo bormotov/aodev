@@ -15,7 +15,16 @@ class Compatibility(BaseModel):
     supported: bool
     version: str | None = None
     install_scope: str | None = None
-    supported_range: str = Field(..., min_length=1)
+    supported_range: str = Field(
+        ...,
+        description=(
+            "The version range this implement"
+            "ation supports, currently stable"
+            " 2.5.x releases (>=2.5.0 <2.6.0)"
+            "."
+        ),
+        min_length=1,
+    )
 
 
 class Id(Enum):

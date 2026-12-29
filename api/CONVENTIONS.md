@@ -675,9 +675,9 @@ stays HTTP-only:
 - `openspec-fixture` contains `openspec/changes/add-greeting/{proposal.md,design.md,tasks.md,specs/greeting/spec.md}`
   and `.openspec.yaml`. `tasks.md` has two complete and one open checkbox item
   and one plain list item. `openspec/changes/archive/2026-01-01-old-change`
-  contains a proposal and a tasks file. The probe reports `1.16.1` here.
+  contains a proposal and a tasks file. The probe reports `2.5.0` here.
 - `openspec-fixture-unsupported` has the same layout, and its probe reports
-  `2.0.0`.
+  `1.16.1`.
 - `openspec-fixture-no-cli` has the same layout, and its probe is unavailable.
 
 The suite enables these fixture projects, reads state, a change, an artifact

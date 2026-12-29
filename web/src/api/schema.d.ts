@@ -4665,10 +4665,15 @@ export interface components {
             /** @description Requires openspec. Enables OpenSpec support for a project with a directory containing openspec, after checking the installed CLI. */
             openspec_enabled?: boolean;
         };
+        /** @description The server's current OpenSpec CLI compatibility check for a project. */
         OpenSpecCompatibility: {
+            /** @description Whether the checked CLI is available and inside the supported range. */
             supported: boolean;
+            /** @description The version reported by the CLI, when readable. */
             version?: string | null;
+            /** @description The CLI's reported install scope, when available. */
             install_scope?: string | null;
+            /** @description The version range this implementation supports, currently stable 2.5.x releases (>=2.5.0 <2.6.0). */
             supported_range: string;
         };
         OpenSpecArtifact: {

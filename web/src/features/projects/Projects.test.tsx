@@ -436,9 +436,9 @@ it("enables and disables OpenSpec through project settings", async () => {
       return Response.json({
         compatibility: {
           supported: true,
-          version: "1.16.1",
-          install_scope: "global",
-          supported_range: ">=1.0.0 <2.0.0",
+          version: "2.5.0",
+          install_scope: "standalone",
+          supported_range: ">=2.5.0 <2.6.0",
         },
         changes: [],
         actions: [],
@@ -465,7 +465,9 @@ it("enables and disables OpenSpec through project settings", async () => {
   expect(
     screen.getByRole("switch", { name: "Enable OpenSpec support" }),
   ).toBeChecked();
-  expect(await screen.findByText(/CLI 1.16.1/)).toBeVisible();
+  expect(
+    await screen.findByText("CLI 2.5.0 (supported >=2.5.0 <2.6.0)"),
+  ).toBeVisible();
   fireEvent.click(
     screen.getByRole("switch", { name: "Enable OpenSpec support" }),
   );

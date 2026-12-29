@@ -18,5 +18,12 @@ class OpenSpecCompatibility(BaseModel):
         None, description=("The CLI's reported install scope, when available.")
     )
     supported_range: str = Field(
-        ..., description=("The version range this implementation supports."), min_length=1
+        ...,
+        description=(
+            "The version range this implement"
+            "ation supports, currently stable"
+            " 2.5.x releases (>=2.5.0 <2.6.0)"
+            "."
+        ),
+        min_length=1,
     )

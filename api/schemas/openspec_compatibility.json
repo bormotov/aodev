@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://aodev.dev/schemas/openspec_compatibility.json",
   "title": "OpenSpecCompatibility",
-  "description": "The server's current OpenSpec CLI compatibility check for a project.",
+  "description": "The server's current OpenSpec CLI compatibility check for a project. Stable 2.5.x releases (>=2.5.0 <2.6.0) are supported.",
   "type": "object",
   "required": [
     "supported",
@@ -30,7 +30,7 @@
     "supported_range": {
       "type": "string",
       "minLength": 1,
-      "description": "The version range this implementation supports."
+      "description": "The version range this implementation supports, currently stable 2.5.x releases (>=2.5.0 <2.6.0)."
     }
   },
   "additionalProperties": false
