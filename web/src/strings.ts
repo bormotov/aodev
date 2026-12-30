@@ -652,6 +652,26 @@ export const text = {
   boardRunUpdateType: "Reload card",
   boardAgentUnavailable: "Unavailable",
   boardRunStale: "The card type changed. Review the type and try again.",
+  boardRequestedSkill: "Requested Skill",
+  boardRunSkillNone: "None",
+  boardRunSkillSearch: "Search Skills",
+  boardRunSkillSearchPlaceholder: "Filter by name, description or reference",
+  boardRunSkillsLoading: "Loading Skills…",
+  boardRunSkillsLoadError: "Could not load available Skills.",
+  boardRunSkillsEmpty: "No Skills are attached for this agent and roles.",
+  boardRunSkillsNoMatches: "No Skills match the search.",
+  boardRunSkillChecking: "Checking the selected Skill…",
+  boardRunSkillUnavailable: (name: string) =>
+    `The requested Skill “${name}” is no longer available. Choose another Skill, retry, or choose None.`,
+  boardRunSkillRefreshError: (name: string) =>
+    `Could not refresh the requested Skill “${name}”. Retry or choose None.`,
+  boardRunSkillSelectedDescription: "Selected Skill description",
+  boardRunSkillOrigins: {
+    global: "Global",
+    workspace: "Workspace",
+    project: "Project",
+    "built-in": "Built-in",
+  } as const,
   addBoardRunAgent: "Add agent",
   removeBoardRunAgent: "Remove agent",
   boardCardTaker: (kind: string, name?: string) =>

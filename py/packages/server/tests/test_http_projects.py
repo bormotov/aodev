@@ -431,6 +431,7 @@ def test_board_run_routes_are_capability_gated_and_start_regular_and_group_chats
             "project-board-session-summaries",
             "multi-agent-chats",
         } <= set(info["capabilities"])
+        assert "task-run-skill" not in info["capabilities"]
         collection = f"/v1/workspaces/{info['active_workspace_id']}/projects"
         project = checked(client.post(collection, json={"name": "Runs"}), 201, "project")
         detail = f"{collection}/{project['id']}"
@@ -489,6 +490,7 @@ def test_board_run_routes_are_capability_gated_and_start_regular_and_group_chats
 
         for invalid in (
             single_body | {"run_mode": "regular"},
+            single_body | {"skill_ref": "/skill"},
             single_body | {"author": {"kind": "agent", "id": "spoofed"}},
             single_body | {"task_type": "unknown", "launch_id": "bad-type"},
             {

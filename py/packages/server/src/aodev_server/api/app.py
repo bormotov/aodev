@@ -46,6 +46,7 @@ from aodev_core.debate import DebateContinuation
 from aodev_core.delegation import DelegationExecutor, DelegationSettings
 from aodev_core.domain import (
     Agent,
+    AgentConfig,
     AssistantMessage,
     Author,
     BackendConfig,
@@ -112,11 +113,13 @@ from aodev_core.kanban import (
     BoardDebateConflict,
     BoardDebateNotFound,
     BoardMoveConflict,
+    BoardRequestedSkill,
     BoardResultNotFound,
     BoardReviewCommentConflict,
     BoardReviewCommentNotFound,
     BoardRunConflict,
     BoardRunLaunch,
+    BoardRunSkillUnavailable,
     BoardSessionLaunch,
     BoardSessionLaunchStore,
     BoardSessionState,
@@ -265,9 +268,14 @@ from aodev_server.api.models.project_board_card_run_create import (
     ProjectBoardCardRunCreate,
     ProjectBoardCardRunCreate1,
 )
+from aodev_server.api.models.project_board_card_run_create_v2 import (
+    ProjectBoardCardRunCreateV2,
+    ProjectBoardCardRunCreateV21,
+)
 from aodev_server.api.models.project_board_card_run_v2 import ProjectBoardCardRunV2
 from aodev_server.api.models.project_board_column_patch import ProjectBoardColumnPatch
 from aodev_server.api.models.project_board_finish_input import ProjectBoardFinishInput
+from aodev_server.api.models.project_board_run_skills import ProjectBoardRunSkills
 from aodev_server.api.models.project_board_take_input import ProjectBoardTakeInput
 from aodev_server.api.models.project_create import ProjectCreate
 from aodev_server.api.models.project_patch import ProjectPatch
@@ -1090,6 +1098,13 @@ def create_app(
         runs=board_runs_supported, scenarios=scenario_runs_supported
     )
     skills_supported = agents_supported and isinstance(store, ManagedSkillStore)
+    board_run_skill_store = (
+        board_work_store
+        if board_runs_supported
+        and skills_supported
+        and isinstance(board_work_store, SqliteSessionStore)
+        else None
+    )
     user_input_supported = isinstance(store, UserInputStore)
     tool_approval_supported = isinstance(store, ToolApprovalStore)
     board_edits_supported = (
@@ -1246,6 +1261,8 @@ def create_app(
             capabilities.append("project-kanban-board")
         if board_work_store is not None:
             capabilities.append("task-result-history")
+        if board_run_skill_store is not None:
+            capabilities.append("task-run-skill")
         if task_link_store is not None:
             capabilities.append("task-session-links")
         if board_runs_supported:
@@ -3753,6 +3770,11 @@ def create_app(
         BoardWorkerConflict: (409, "board_worker_conflict", "Worker unavailable"),
         BoardWorkRequestConflict: (409, "board_work_request_conflict", "Work request conflict"),
         BoardRunConflict: (409, "project_board_run_conflict", "Card launch conflict"),
+        BoardRunSkillUnavailable: (
+            409,
+            "board_run_skill_unavailable",
+            "Requested Skill unavailable",
+        ),
         BoardResultNotFound: (404, "project_board_result_not_found", "Result unavailable"),
         BoardReviewCommentNotFound: (
             404,
@@ -4309,11 +4331,48 @@ def create_app(
                             else {}
                         ),
                         **({"result_id": item.result_id} if item.result_id is not None else {}),
+                        **(asdict(item.requested_skill) if item.requested_skill else {}),
                     }
                     for item in history
                 ]
             },
         )
+
+    async def list_board_run_skills(
+        request: Request, boards: ProjectBoardStore, ws: str, project: str
+    ) -> Response:
+        assert board_run_skill_store is boards
+        assert isinstance(boards, SqliteSessionStore)
+        agent_ids = request.query_params.getlist("agent_id")
+        role_ids = tuple(request.query_params.getlist("session_role_ids"))
+        if len(agent_ids) != 1 or _OPAQUE_ID.fullmatch(agent_ids[0]) is None:
+            return _agent_validation_problem(
+                request, "one valid agent_id is required", ["agent_id"]
+            )
+        if any(_OPAQUE_ID.fullmatch(role) is None for role in role_ids):
+            return _agent_validation_problem(
+                request, "invalid session role IDs", ["session_role_ids"]
+            )
+        if role_ids and (role_api is None or not role_api.ready):
+            return _agent_validation_problem(
+                request, "session role selection requires session-roles", ["session_role_ids"]
+            )
+        agent, role_ids = await boards.get_board_run_member(ws, project, agent_ids[0], role_ids)
+        choices = await runner.board_run_skill_choices(project, agent, role_ids)
+        payload = ProjectBoardRunSkills.model_validate(
+            {
+                "items": [
+                    {
+                        "skill_ref": reference,
+                        "name": skill.name,
+                        "description": skill.description,
+                        "origin": origin,
+                    }
+                    for reference, (skill, origin, _) in choices.items()
+                ]
+            }
+        )
+        return _json_response(request, payload.model_dump(mode="json"))
 
     async def create_board_run(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
@@ -4323,10 +4382,32 @@ def create_app(
                 request, 404, "project_board_unavailable", "Project board unavailable"
             )
         work_actor = _viewer_author() if board_work_store is not None else None
-        payload = await _parse_board_body(request, ProjectBoardCardRunCreate)
+        model = ProjectBoardCardRunCreateV2 if work_actor is not None else ProjectBoardCardRunCreate
+        payload = await _parse_board_body(request, model)
         if isinstance(payload, JSONResponse):
             return payload
         body = payload.root
+        single = isinstance(body, (ProjectBoardCardRunCreate1, ProjectBoardCardRunCreateV21))
+        skill_ref = getattr(body, "skill_ref", None)
+        if "skill_ref" in body.model_fields_set:
+            if (
+                board_run_skill_store is None
+                or not single
+                or body.task_type.value not in ("task", "bug", "feature", "improvement")
+                or skill_ref is None
+            ):
+                return _agent_validation_problem(
+                    request, "skill_ref requires an ordinary single-agent v2 run", ["skill_ref"]
+                )
+            try:
+                if SkillRef.parse(skill_ref).legacy:
+                    raise ValueError("legacy reference")
+            except ValueError:
+                return _agent_validation_problem(
+                    request,
+                    "skill_ref must be a canonical qualified Skill reference",
+                    ["skill_ref"],
+                )
         is_debate = body.task_type.value == BoardTaskType.DEBATE.value
         is_review = body.task_type.value == BoardTaskType.REVIEW.value
         if is_debate and not scenario_runs_supported:
@@ -4372,7 +4453,7 @@ def create_app(
                 ["max_proposals"],
             )
         if is_review:
-            if isinstance(body, ProjectBoardCardRunCreate1):
+            if single:
                 return _agent_validation_problem(
                     request,
                     "Review requires two to four agent participants",
@@ -4382,14 +4463,14 @@ def create_app(
                 return _agent_validation_problem(
                     request, "Review requires holder_index", ["holder_index"]
                 )
-        if is_debate and isinstance(body, ProjectBoardCardRunCreate1):
+        if is_debate and single:
             return _agent_validation_problem(
                 request,
                 "Debate requires two to four agent participants",
                 ["agent_participants"],
             )
-        if isinstance(body, ProjectBoardCardRunCreate1):
-            role_ids = tuple(item.root for item in (body.session_role_ids or ()))
+        if single:
+            role_ids = tuple(dict.fromkeys(item.root for item in (body.session_role_ids or ())))
             if role_ids and (role_api is None or not role_api.ready):
                 return _agent_validation_problem(
                     request, "session role selection requires session-roles", ["session_role_ids"]
@@ -4442,11 +4523,27 @@ def create_app(
                 holder_index=body.holder_index,
                 max_rounds=body.max_rounds,
                 work_actor=work_actor,
+                skill_ref=skill_ref,
             )
             assert isinstance(boards, ProjectBoardRunStore)
-            admission = await boards.create_board_run(
-                ws, project, request.path_params["card_id"], launch
-            )
+            if skill_ref is None:
+                admission = await boards.create_board_run(
+                    ws, project, request.path_params["card_id"], launch
+                )
+            else:
+
+                async def resolve_skill(
+                    agent: AgentConfig, roles: tuple[str, ...]
+                ) -> tuple[BoardRequestedSkill, str | None] | None:
+                    choices = await runner.board_run_skill_choices(project, agent, roles)
+                    if (choice := choices.get(skill_ref)) is None:
+                        return None
+                    skill, _, ambiguous_id = choice
+                    return BoardRequestedSkill(skill_ref, skill.name), ambiguous_id
+
+                admission = await boards.create_board_run(
+                    ws, project, request.path_params["card_id"], launch, resolve_skill=resolve_skill
+                )
         except BoardDependencyBlocked:
             raise
         except ValueError as exc:
@@ -4463,6 +4560,8 @@ def create_app(
             "task_type": admission.task_type.value,
             "turn_id": admission.turn_id,
         }
+        if admission.requested_skill is not None:
+            response.update(asdict(admission.requested_skill))
         if work_actor is not None:
             response = ProjectBoardCardRunV2.model_validate(
                 {**response, "worker_id": admission.worker_id}
@@ -6865,6 +6964,12 @@ def create_app(
                             methods=["POST"],
                         ),
                     ]
+                )
+            if board_run_skill_store is not None:
+                routes.append(
+                    Route(
+                        board + "/run-skills", _board_route(list_board_run_skills), methods=["GET"]
+                    )
                 )
             if board_runs_supported:
                 routes.extend(

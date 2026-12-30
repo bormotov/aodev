@@ -317,7 +317,9 @@ async def test_v52_upgrade_backup_atomic_retry_and_reopen(tmp_path, monkeypatch)
     migrations = sqlite_store.MIGRATIONS
     with monkeypatch.context() as legacy:
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", 52)
-        legacy.setattr(sqlite_store, "MIGRATIONS", migrations[:-1])
+        legacy.setattr(
+            sqlite_store, "MIGRATIONS", tuple(item for item in migrations if item[0] <= 52)
+        )
         old = SqliteSessionStore(database)
         await old.create_project(Project(PROJECT, WORKSPACE, "Project"))
         await old.set_board_enabled(*SCOPE, True)
@@ -327,11 +329,14 @@ async def test_v52_upgrade_backup_atomic_retry_and_reopen(tmp_path, monkeypatch)
         source = await origin(old)
         assert await old.schema_version() == 52
         await old.aclose()
-    version, sql = migrations[-1]
-    assert version == 53
     with monkeypatch.context() as broken:
         broken.setattr(
-            sqlite_store, "MIGRATIONS", (*migrations[:-1], (version, sql + "INVALID SQL;"))
+            sqlite_store,
+            "MIGRATIONS",
+            tuple(
+                (version, sql + "INVALID SQL;" if version == 53 else sql)
+                for version, sql in migrations
+            ),
         )
         with pytest.raises(sqlite3.OperationalError):
             await SqliteSessionStore(database).schema_version()
@@ -344,7 +349,7 @@ async def test_v52_upgrade_backup_atomic_retry_and_reopen(tmp_path, monkeypatch)
             assert conn.execute("SELECT COUNT(*) FROM project_board_workers").fetchone() == (1,)
             assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     upgraded = SqliteSessionStore(database)
-    assert await upgraded.schema_version() == 53
+    assert await upgraded.schema_version() == sqlite_store.SCHEMA_VERSION
     assert (await upgraded.get_board_relation_graph(*SCOPE)).relations == ()
     assert (await card_for(upgraded, "b")) == b
     assert await upgraded.start_board_work(*SCOPE, a.id, USER, "existing") == active
@@ -357,7 +362,7 @@ async def test_v52_upgrade_backup_atomic_retry_and_reopen(tmp_path, monkeypatch)
     assert backup.read_bytes() == snapshot
     await reopened.aclose()
     with closing(sqlite3.connect(database)) as conn:
-        conn.execute("PRAGMA user_version = 54")
+        conn.execute(f"PRAGMA user_version = {sqlite_store.SCHEMA_VERSION + 1}")
     with pytest.raises(StorageError, match="newer"):
         await SqliteSessionStore(database).schema_version()
 
@@ -365,7 +370,7 @@ async def test_v52_upgrade_backup_atomic_retry_and_reopen(tmp_path, monkeypatch)
 async def test_fresh_schema_has_relations_without_backup(tmp_path):
     database = tmp_path / "fresh.db"
     store = SqliteSessionStore(database)
-    assert await store.schema_version() == 53
+    assert await store.schema_version() == sqlite_store.SCHEMA_VERSION
     await store.aclose()
     assert not list(tmp_path.glob("*.bak-*"))
 

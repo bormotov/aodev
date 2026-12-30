@@ -144,9 +144,27 @@ project and operation. Replaying identical input after access checks returns
 the original receipt, even if the worker has since ended. Changing the target
 or payload under that key conflicts.
 
-Run and Take into chat retain their original request shapes, replay rules and
-admission statuses. Both return `worker_id` on fresh and replayed admissions.
+Run and Take into chat return `worker_id` on fresh and replayed admissions.
 Every fresh start moves the card into In progress, including starts from Done.
+
+Servers advertising `task-run-skill` also advertise `task-result-history`,
+`project-board-runs` and `skill-references`. On an enabled board,
+`GET /board/run-skills?agent_id=agent-1&session_role_ids=role-a&session_role_ids=role-b`
+lists the effective attached Skills for one prospective member. Repeat the
+optional role key in the intended order when `session-roles` is supported.
+Membership and board access follow Run. Each item contains the canonical
+`skill_ref`, `name`, `description` and `origin`. A valid membership without
+eligible attachments gets an empty list.
+
+For task, bug, feature and improvement, a single-agent v2 Run can include
+one of these references as `skill_ref`. The server prefixes the literal
+opening user message with the Skill request. A malformed reference or
+selection on a group or scenario returns `400 validation_error`. A fresh
+request whose reference is no longer effectively attached returns
+`409 board_run_skill_unavailable` without starting work. Authorized retries
+compare the requested reference or its absence before checking current
+attachments. The receipt, run history and corresponding result include
+`skill_ref` and the captured `skill_name` together when selected.
 
 Board and card reads include `active_workers` and `result_count`. A group
 counts as one worker with its ordered roster. The v1 card `/results` read

@@ -125,7 +125,9 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
   if (runsSupported && agent) {
     await page.getByRole("button", { name: "Run" }).click();
     const runDialog = page.getByRole("region", { name: "Run" });
-    await expect(runDialog.getByLabel("Agent")).toHaveValue(agent.id);
+    await expect(
+      runDialog.getByRole("combobox", { name: "Agent", exact: true }),
+    ).toHaveValue(agent.id);
     await runDialog.getByRole("button", { name: "Run" }).click();
     await expect(page).not.toHaveURL(
       new RegExp(`/sessions/${session.id}(?:/|$)`),

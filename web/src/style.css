@@ -3556,6 +3556,18 @@ details[open] > .transcript-disclosure .transcript-chevron {
   min-width: 0;
   margin: 0;
 }
+.board-run-member {
+  --board-run-control-height: 2.5rem;
+}
+.board-run-member > .inline-actions {
+  align-self: end;
+}
+.board-run-member > .inline-actions .btn {
+  width: var(--board-run-control-height);
+  height: var(--board-run-control-height);
+  min-height: var(--board-run-control-height);
+  padding-block: 0;
+}
 @container board-run (width < 26rem) {
   .board-run-member {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -3568,6 +3580,11 @@ details[open] > .transcript-disclosure .transcript-chevron {
 .board-form textarea {
   min-width: 0;
   width: 100%;
+}
+.board-form :is(input:not([type="checkbox"], [type="radio"]), select) {
+  height: var(--board-run-control-height, 2.5rem);
+  min-height: var(--board-run-control-height, 2.5rem);
+  padding-block: 0;
 }
 .board-form label:has(input[type="checkbox"]) {
   display: flex;
@@ -4258,6 +4275,105 @@ a.board-session-preview:hover {
 }
 .board-run-member-roles {
   grid-column: 1 / -1;
+}
+.board-run-skill-picker {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.board-run-skill-picker legend {
+  padding-inline: var(--space-1);
+  font-weight: var(--weight-title);
+}
+.board-run-skill-options {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  max-height: min(18rem, 45vh);
+  overflow: auto;
+  padding-inline-end: var(--space-1);
+}
+.board-form .board-run-skill-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+.board-form .board-run-skill-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--panel-muted);
+}
+.board-run-skill-option input[type="radio"] {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: auto;
+  margin-top: 0.2rem;
+}
+.board-run-skill-label {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.board-run-skill-label code,
+.board-run-skill-selected code {
+  overflow-wrap: anywhere;
+}
+.board-run-skill-origin {
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+.board-run-skill-empty,
+.board-run-skill-status,
+.board-run-skill-selected p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.board-run-skill-status,
+.board-run-skill-empty {
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+.board-run-skill-error,
+.board-run-skill-invalid {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.board-run-skill-invalid p {
+  margin: 0 0 var(--space-1);
+}
+.board-run-skill-selected {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+  overflow-wrap: anywhere;
+}
+.board-run-skill-record,
+.board-result-skill {
+  margin-block-start: var(--space-1);
+  font-size: var(--text-secondary);
+}
+.board-requested-skill {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.board-requested-skill summary {
+  cursor: pointer;
+}
+.board-requested-skill code {
+  display: block;
+  margin-block-start: var(--space-1);
+  overflow-wrap: anywhere;
 }
 .project-board-card-actions button[aria-disabled="true"] {
   opacity: 0.65;

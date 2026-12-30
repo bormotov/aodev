@@ -476,3 +476,19 @@ the service and restore the verified `<database>.bak-52` with version 52
 code. An upgrade crossing multiple versions uses the original-version backup
 and corresponding code. Restoration discards later writes to the session
 database. The memory database and external filesystem effects remain in place.
+
+## Session database version 54
+
+Version 54 stores the optional requested Skill reference and launch-time
+display name on each board run. Both fields start empty on existing runs.
+Older launch receipts replay with the same request fingerprints. The upgrade
+does not infer selections from transcripts. Card result history matches records
+to their original run using the project, card, launch, session and worker
+identities. A Skill rename or removal does not change those records.
+
+The migration verifies a WAL-consistent backup of the starting schema before
+writing. To roll back a 53 → 54 upgrade, stop the server and restore the
+verified `<database>.bak-53` with matching version 53 code. For an upgrade
+crossing multiple versions, restore the original-version backup and matching
+code. Restoration discards subsequent session database writes. The separate
+memory database is unaffected.

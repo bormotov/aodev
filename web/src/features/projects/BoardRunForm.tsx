@@ -1,6 +1,6 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Minus, Plus, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import {
@@ -9,13 +9,15 @@ import {
   InlineActions,
 } from "../../components/actions";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
-import { Button } from "../../components/ui";
+import { Button, IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 
-import { useBoardResults } from "./useProjectBoard";
+import { useBoardResults, useBoardRunSkills } from "./useProjectBoard";
 
 type Api = ReturnType<typeof createApi>;
-type RunInput = components["schemas"]["ProjectBoardCardRunCreate"];
+type RunInput = components["schemas"]["ProjectBoardCardRunCreateV2"];
+type SkillChoice =
+  components["schemas"]["ProjectBoardRunSkills"]["items"][number];
 export type InitialBoardRunMember = components["schemas"]["SessionParticipant"];
 type Member = {
   key: string;
@@ -48,7 +50,9 @@ export function BoardRunForm({
   initialMembers = [],
   baseUrl,
   workspaceId,
+  projectId,
   sessionRoles,
+  taskRunSkill,
   blocked,
   description,
   taskType,
@@ -61,7 +65,9 @@ export function BoardRunForm({
   initialMembers?: readonly InitialBoardRunMember[];
   baseUrl: string;
   workspaceId: string;
+  projectId: string;
   sessionRoles: boolean;
+  taskRunSkill: boolean;
   blocked: boolean;
   description: string | null;
   taskType: components["schemas"]["ProjectBoardTaskType"];
@@ -162,6 +168,62 @@ export function BoardRunForm({
     resultScope?.projectId ?? "",
     !!resultScope,
   );
+  const [selectedSkill, setSelectedSkill] = useState<SkillChoice | null>(null);
+  const [skillSearch, setSkillSearch] = useState("");
+  const skillGroupName = useId();
+  const singleOrdinary = members.length === 1 && !ideas && !review && !debate;
+  const skillPickerEnabled = taskRunSkill && singleOrdinary;
+  const singleAgentId = singleOrdinary ? (members[0]?.agent_id ?? "") : "";
+  const singleRoleIds = singleOrdinary
+    ? (members[0]?.session_role_ids ?? [])
+    : [];
+  const skills = useBoardRunSkills(
+    api,
+    baseUrl,
+    workspaceId,
+    projectId,
+    singleAgentId,
+    singleRoleIds,
+    skillPickerEnabled,
+  );
+  const lastAgentId = useRef<string | null>(
+    members.length === 1 ? members[0].agent_id : null,
+  );
+  useEffect(() => {
+    const next = members.length === 1 ? members[0].agent_id : null;
+    if (lastAgentId.current !== next) {
+      lastAgentId.current = next;
+      setSelectedSkill(null);
+    }
+  }, [members]);
+  useEffect(() => {
+    if (skillPickerEnabled) return;
+    setSelectedSkill(null);
+    setSkillSearch("");
+  }, [skillPickerEnabled]);
+  const choices = skills.data?.items ?? [];
+  const selectedChoice = selectedSkill
+    ? choices.find((item) => item.skill_ref === selectedSkill.skill_ref)
+    : undefined;
+  const skillUnverified =
+    selectedSkill !== null && (skills.isPending || skills.isFetching);
+  const skillInvalid =
+    selectedSkill !== null && !skillUnverified && !selectedChoice;
+  const skillReady =
+    selectedSkill === null || (!skillUnverified && !!selectedChoice);
+  const selectedDescription =
+    selectedChoice?.description ?? selectedSkill?.description;
+  const normalizedSearch = skillSearch.trim().toLocaleLowerCase();
+  const filteredChoices = normalizedSearch
+    ? choices.filter((choice) =>
+        [
+          choice.name,
+          choice.description,
+          choice.skill_ref,
+          ui.boardRunSkillOrigins[choice.origin],
+        ].some((value) => value.toLocaleLowerCase().includes(normalizedSearch)),
+      )
+    : choices;
   const limitNumber = Number(limit);
   const roundsNumber = Number(rounds);
   const holderIndex = members.findIndex((member) => member.key === holderKey);
@@ -176,6 +238,7 @@ export function BoardRunForm({
   const valid =
     !agents.isError &&
     !agents.hasNextPage &&
+    (!skillPickerEnabled || skillReady) &&
     members.length >= (ideas || review || debate ? 2 : 1) &&
     (!ideas ||
       (Number.isInteger(limitNumber) &&
@@ -222,6 +285,9 @@ export function BoardRunForm({
             agent_id: members[0].agent_id,
             ...(members[0].session_role_ids?.length
               ? { session_role_ids: members[0].session_role_ids }
+              : {}),
+            ...(skillPickerEnabled && selectedChoice
+              ? { skill_ref: selectedChoice.skill_ref }
               : {}),
           }
         : {
@@ -319,6 +385,24 @@ export function BoardRunForm({
                   }
                 />
               </label>
+              <InlineActions>
+                <IconButton
+                  label={ui.removeBoardRunAgent}
+                  variant="secondary"
+                  disabled={
+                    pending ||
+                    (initialMembers.length > 0 && members.length <= 1)
+                  }
+                  onClick={() => {
+                    setMembers((current) =>
+                      current.filter((_, position) => position !== index),
+                    );
+                    if (member.key === holderKey) setHolderKey(null);
+                  }}
+                >
+                  <Minus size={16} />
+                </IconButton>
+              </InlineActions>
               {sessionRoles && (
                 <details className="board-run-member-roles">
                   <summary>{ui.roles}</summary>
@@ -380,28 +464,12 @@ export function BoardRunForm({
                     ))}
                 </details>
               )}
-              <InlineActions>
-                <Button
-                  size="sm"
-                  disabled={
-                    pending ||
-                    (initialMembers.length > 0 && members.length <= 1)
-                  }
-                  onClick={() => {
-                    setMembers((current) =>
-                      current.filter((_, position) => position !== index),
-                    );
-                    if (member.key === holderKey) setHolderKey(null);
-                  }}
-                >
-                  {ui.removeBoardRunAgent}
-                </Button>
-              </InlineActions>
             </div>
           ))}
           <InlineActions>
-            <Button
-              size="sm"
+            <IconButton
+              label={ui.addBoardRunAgent}
+              variant="secondary"
               disabled={pending || members.length >= 4 || active.length === 0}
               onClick={() => {
                 const agent = active[0];
@@ -416,9 +484,127 @@ export function BoardRunForm({
                   ]);
               }}
             >
-              {ui.addBoardRunAgent}
-            </Button>
+              <Plus size={16} />
+            </IconButton>
           </InlineActions>
+          {skillPickerEnabled && (
+            <fieldset className="board-run-skill-picker">
+              <legend>{ui.boardRequestedSkill}</legend>
+              <label>
+                {ui.boardRunSkillSearch}
+                <input
+                  type="search"
+                  value={skillSearch}
+                  placeholder={ui.boardRunSkillSearchPlaceholder}
+                  disabled={pending}
+                  onChange={(event) => setSkillSearch(event.target.value)}
+                />
+              </label>
+              <div className="board-run-skill-options">
+                <label className="board-run-skill-option">
+                  <input
+                    type="radio"
+                    name={skillGroupName}
+                    value=""
+                    checked={selectedSkill === null}
+                    disabled={pending}
+                    onChange={() => {
+                      setSelectedSkill(null);
+                      setSkillSearch("");
+                    }}
+                  />
+                  <span>{ui.boardRunSkillNone}</span>
+                </label>
+                {skills.isPending ? (
+                  <output>{ui.boardRunSkillsLoading}</output>
+                ) : skills.isError ? (
+                  selectedSkill ? null : (
+                    <div role="alert" className="board-run-skill-error">
+                      <span>{ui.boardRunSkillsLoadError}</span>{" "}
+                      <Button
+                        size="sm"
+                        disabled={pending}
+                        onClick={() => void skills.refetch()}
+                      >
+                        {ui.retry}
+                      </Button>
+                    </div>
+                  )
+                ) : choices.length === 0 ? (
+                  <p className="board-run-skill-empty">
+                    {ui.boardRunSkillsEmpty}
+                  </p>
+                ) : filteredChoices.length === 0 ? (
+                  <p className="board-run-skill-empty">
+                    {ui.boardRunSkillsNoMatches}
+                  </p>
+                ) : (
+                  filteredChoices.map((choice) => (
+                    <label
+                      key={choice.skill_ref}
+                      className="board-run-skill-option"
+                    >
+                      <input
+                        type="radio"
+                        name={skillGroupName}
+                        value={choice.skill_ref}
+                        checked={selectedSkill?.skill_ref === choice.skill_ref}
+                        disabled={pending}
+                        onChange={() => setSelectedSkill(choice)}
+                      />
+                      <span className="board-run-skill-label">
+                        <strong>{choice.name}</strong>
+                        <span className="board-run-skill-origin">
+                          {ui.boardRunSkillOrigins[choice.origin]}
+                        </span>
+                        <code>{choice.skill_ref}</code>
+                      </span>
+                    </label>
+                  ))
+                )}
+              </div>
+              {selectedSkill && skillUnverified && (
+                <output className="board-run-skill-status">
+                  {ui.boardRunSkillChecking}
+                </output>
+              )}
+              {selectedSkill && skillInvalid && (
+                <div className="board-run-skill-invalid" role="alert">
+                  <p>
+                    {skills.isError
+                      ? ui.boardRunSkillRefreshError(selectedSkill.name)
+                      : ui.boardRunSkillUnavailable(selectedSkill.name)}
+                  </p>
+                  <InlineActions>
+                    <Button
+                      size="sm"
+                      disabled={pending || skills.isFetching}
+                      onClick={() => void skills.refetch()}
+                    >
+                      {ui.retry}
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={pending}
+                      onClick={() => {
+                        setSelectedSkill(null);
+                        setSkillSearch("");
+                      }}
+                    >
+                      {ui.boardRunSkillNone}
+                    </Button>
+                  </InlineActions>
+                </div>
+              )}
+              {selectedSkill && selectedChoice && (
+                <div className="board-run-skill-selected">
+                  <strong>{selectedChoice.name}</strong>
+                  <code>{selectedChoice.skill_ref}</code>
+                  <p>{selectedDescription}</p>
+                </div>
+              )}
+            </fieldset>
+          )}
           {review && (
             <label>
               {ui.reviewHolder}

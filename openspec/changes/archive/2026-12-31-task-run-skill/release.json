@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "change": "task-run-skill",
+  "from": "5.2.0",
+  "to": "5.3.0",
+  "level": "minor",
+  "rationale": "Adds optional requested Skill selection to board runs, effective choice lookup, persisted launch provenance, history display, and shared Run dialog improvements.",
+  "archived_at": "2026-12-30T23:33:20.518949Z"
+}

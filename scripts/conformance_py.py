@@ -704,7 +704,7 @@ def _serve_authenticated() -> None:
     import uvicorn
     from aodev_core.board_results import BoardWorkFinishReceipt
     from aodev_core.domain import Author, BackendConfig, MemoryInput, MemorySource
-    from aodev_core.kanban import BoardRunAdmission, BoardRunLaunch
+    from aodev_core.kanban import BoardRunAdmission, BoardRunLaunch, BoardRunSkillResolver
     from aodev_core.protocols import InferenceBackend
     from aodev_core.runtime import SystemClock, Uuid4IdGenerator
     from aodev_server.api.app import create_app
@@ -758,11 +758,19 @@ def _serve_authenticated() -> None:
 
     class FixtureStore(SqliteSessionStore):
         async def create_board_run(
-            self, workspace_id: str, project_id: str, card_id: str, launch: BoardRunLaunch
+            self,
+            workspace_id: str,
+            project_id: str,
+            card_id: str,
+            launch: BoardRunLaunch,
+            *,
+            resolve_skill: BoardRunSkillResolver | None = None,
         ) -> BoardRunAdmission:
             token = tied_board_write.set(launch.launch_id.startswith("board-summary-tie-"))
             try:
-                return await super().create_board_run(workspace_id, project_id, card_id, launch)
+                return await super().create_board_run(
+                    workspace_id, project_id, card_id, launch, resolve_skill=resolve_skill
+                )
             finally:
                 tied_board_write.reset(token)
 

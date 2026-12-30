@@ -183,6 +183,10 @@ async def session_skill_context(
     if not isinstance(store, ProjectStore):
         raise StorageError("the session store cannot resolve its project")
     project = await store.get_project(session.project_id)
+    return project_skill_context(project, workspace_roots)
+
+
+def project_skill_context(project: Project, workspace_roots: Mapping[str, Path]) -> SkillContext:
     workspace_root = workspace_roots.get(project.workspace_id)
     if workspace_root is None or not _available_workspace(workspace_root):
         return SkillContext()

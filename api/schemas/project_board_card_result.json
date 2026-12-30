@@ -47,6 +47,16 @@
     },
     "document": {
       "$ref": "https://aodev.dev/schemas/project_board_result_document_ref.json"
+    },
+    "skill_ref": {
+      "type": "string",
+      "minLength": 2,
+      "pattern": "^/"
+    },
+    "skill_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Requested Skill name captured at admission."
     }
   },
   "if": {
@@ -67,6 +77,13 @@
     ],
     "session_available": [
       "session_id"
+    ],
+    "skill_ref": [
+      "skill_name",
+      "launch_id"
+    ],
+    "skill_name": [
+      "skill_ref"
     ]
   }
 }

@@ -56,6 +56,7 @@ from aodev_core.domain import (
     GenerationInfo,
     Message,
     Session,
+    Skill,
     SkillContext,
     SystemMessage,
     TextPart,
@@ -103,6 +104,7 @@ from aodev_core.protocols import (
     InferenceBackend,
     InterruptionStore,
     MemoryList,
+    ProjectStore,
     RegisteredWorkspaceStore,
     SessionStore,
     SkillStore,
@@ -114,7 +116,7 @@ from aodev_core.protocols import (
 )
 from aodev_core.repetition import DEFAULT_MIN_FRAGMENT_LENGTH, DEFAULT_REPEAT_COUNT
 from aodev_core.scenario_runs import ScenarioStatus
-from aodev_core.skill_refs import SkillRef
+from aodev_core.skill_refs import SkillRef, managed_skill_paths
 from aodev_core.task_session_links import (
     TaskChatProjectMismatch,
     TaskChatReceipt,
@@ -126,6 +128,7 @@ from aodev_core.tool_approvals import (
     ToolApprovalRequestStatus,
     ToolApprovalResolution,
 )
+from aodev_core.tools import LoadSkillTool
 from aodev_core.tools import ToolRegistry as EmptyToolRegistry
 from aodev_core.user_input import (
     UserInputAnswer,
@@ -169,6 +172,7 @@ from aodev_server.integrations import IntegrationProvider
 from aodev_server.kanban_tools import board_tools_for_turn
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.projects import (
+    project_skill_context,
     project_workspace_roots,
     resolve_project_workspace_roots,
     session_skill_context,
@@ -1563,6 +1567,69 @@ class TurnRunner:
             self._store, self._skill_workspace_roots, self._change_plan_settings.workspace_parent
         )
 
+    async def board_run_skill_choices(
+        self, project_id: str, agent: AgentConfig, role_ids: tuple[str, ...]
+    ) -> dict[str, tuple[Skill, str, str | None]]:
+        """Find the attached, loadable Skills for a prospective board membership."""
+        assert isinstance(self._store, ProjectStore) and isinstance(self._store, SkillStore)
+        backend = self._backends.get(agent.backend_id)
+        if backend is None or backend.capabilities.tool_mode is ToolMode.none:
+            return {}
+        roots = await self._plan_workspace_roots()
+        project = await self._store.get_project(project_id)
+        context = project_skill_context(project, roots)
+        agent, _ = await self._capture_membership_roles(agent, role_ids, roots)
+        allowed = AgentLoop._allowed_tools(agent)
+        if allowed is not None and not allowed(LoadSkillTool.spec.name):
+            return {}
+        effective = resolve_effective_agent(agent, context, self._built_in_skill_roots)
+        managed_paths = managed_skill_paths(await self._store.list_skills())
+        choices = {}
+        for skill, origin in zip(effective.skills, effective.skill_origins, strict=True):
+            name = skill.name.strip()
+            if origin == "global":
+                reference = managed_paths.get(skill.id)
+                if reference is None:
+                    continue
+            else:
+                reference = str(
+                    SkillRef(
+                        name,
+                        workspace_id=context.workspace_id if origin != "built-in" else None,
+                        project_id=context.project_id if origin == "project" else None,
+                        built_in=origin == "built-in",
+                    )
+                )
+            ambiguous = any(
+                other.id != skill.id and (other.name == skill.name or other.id == skill.name)
+                for other in effective.skills
+            )
+            choices.setdefault(reference, (skill, origin, skill.id if ambiguous else None))
+        return choices
+
+    async def _capture_membership_roles(
+        self,
+        agent: AgentConfig,
+        role_ids: tuple[str, ...],
+        workspace_roots: Mapping[str, Path],
+        *,
+        captured: AgentSettingValues | None = None,
+    ) -> tuple[AgentConfig, tuple[str, ...]]:
+        if self._role_catalog is None:
+            return agent, active_turn_role_ids(agent)
+        session_roles = (
+            await resolve_session_roles(self._store, role_ids)
+            if captured is None and isinstance(self._store, AgentRoleStore)
+            else ()
+        )
+        effective = await capture_turn_role_settings(
+            agent,
+            replace(self._role_catalog, workspace_roots=workspace_roots),
+            captured=captured,
+            session_roles=session_roles,
+        )
+        return effective, active_turn_role_ids(agent, session_roles)
+
     async def configuration_plan_preview(self, stored: PendingChangePlan) -> list[dict]:
         payload = json.loads(stored.payload_json)
         try:
@@ -1770,19 +1837,11 @@ class TurnRunner:
             if captured is None:
                 captured = resume_role_values
             if self._role_catalog is not None:
-                session_roles = (
-                    await resolve_session_roles(self._store, actor.role_ids)
-                    if captured is None and isinstance(self._store, AgentRoleStore)
-                    else ()
+                agent, current_role_ids = await self._capture_membership_roles(
+                    agent, actor.role_ids, workspace_roots, captured=captured
                 )
                 if captured is None:
-                    role_ids = active_turn_role_ids(agent, session_roles)
-                agent = await capture_turn_role_settings(
-                    agent,
-                    replace(self._role_catalog, workspace_roots=workspace_roots),
-                    captured=captured,
-                    session_roles=session_roles,
-                )
+                    role_ids = current_role_ids
             if actor.kind == "agent":
                 running = await self._capture_execution(
                     state,

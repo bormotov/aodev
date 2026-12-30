@@ -1,5 +1,7 @@
 """Wire projections for task work and immutable card results."""
 
+from dataclasses import asdict
+
 from aodev_core.board_results import BoardResult
 from aodev_core.kanban import BoardSessionState
 
@@ -34,6 +36,8 @@ def worker_payload(
 
 def history_result_payload(result: BoardResult) -> dict:
     payload = task_result_reference(result)
+    if result.requested_skill is not None:
+        payload.update(asdict(result.requested_skill))
     if "worker" in payload:
         payload["worker"] = worker_payload(payload["worker"])
     return payload

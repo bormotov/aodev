@@ -260,3 +260,7 @@ class ProjectBoardCardRunV2(BaseModel):
     turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     scenario: ScenarioProgress | None = None
     worker_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    skill_ref: str | None = Field(None, min_length=2, pattern="^/")
+    skill_name: str | None = Field(
+        None, description=("Requested Skill name captured at admission."), min_length=1
+    )

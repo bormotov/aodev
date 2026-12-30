@@ -5,6 +5,7 @@ from aodev_core.board_results import BoardResult, BoardResultSource
 from aodev_core.domain import Author, SessionParticipant
 from aodev_core.kanban import (
     BoardCard,
+    BoardRequestedSkill,
     BoardTaskType,
     BoardWork,
     BoardWorker,
@@ -74,6 +75,11 @@ def read_result(data: dict) -> BoardResult:
             "outcome": BoardWorkOutcome(data["outcome"]),
             "author": Author(**data["author"]) if data.get("author") else None,
             "source": BoardResultSource(**data["source"]) if data.get("source") else None,
+            "requested_skill": (
+                BoardRequestedSkill(**data["requested_skill"])
+                if data.get("requested_skill")
+                else None
+            ),
             "worker": read_worker(data["worker"]) if data.get("worker") else None,
         }
     )

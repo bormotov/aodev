@@ -66,6 +66,7 @@ class Capability(Enum):
     agent_roles = "agent-roles"
     session_roles = "session-roles"
     task_result_history = "task-result-history"
+    task_run_skill = "task-run-skill"
     task_relations = "task-relations"
 
 

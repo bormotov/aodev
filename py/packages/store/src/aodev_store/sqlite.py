@@ -17,7 +17,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
@@ -186,6 +186,7 @@ from aodev_core.kanban import (
     BoardDebateContinuation,
     BoardDebateNotFound,
     BoardDebateTurn,
+    BoardRequestedSkill,
     BoardResultNotFound,
     BoardReviewCommentConflict,
     BoardReviewCommentNotFound,
@@ -194,6 +195,8 @@ from aodev_core.kanban import (
     BoardRunConflict,
     BoardRunHistoryRef,
     BoardRunLaunch,
+    BoardRunSkillResolver,
+    BoardRunSkillUnavailable,
     BoardSessionLaunch,
     BoardSessionState,
     BoardTaker,
@@ -212,6 +215,7 @@ from aodev_core.kanban import (
     ColumnRole,
     ProjectBoard,
     board_destination,
+    board_run_opening_message,
 )
 from aodev_core.mentions import mention_eligible
 from aodev_core.openspec import OpenSpecSessionEvent
@@ -330,7 +334,8 @@ TASK_SESSION_LINK_SCHEMA_VERSION = 50
 BOARD_RESULT_SCHEMA_VERSION = 51
 BOARD_WORK_SCHEMA_VERSION = 52
 BOARD_RELATIONS_SCHEMA_VERSION = 53
-SCHEMA_VERSION = BOARD_RELATIONS_SCHEMA_VERSION
+BOARD_RUN_SKILL_SCHEMA_VERSION = 54
+SCHEMA_VERSION = BOARD_RUN_SKILL_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT *
@@ -2204,6 +2209,18 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON project_board_relation_reviews(session_id);
         """,
     ),
+    (
+        BOARD_RUN_SKILL_SCHEMA_VERSION,
+        """
+        ALTER TABLE project_board_runs ADD COLUMN skill_ref TEXT;
+        ALTER TABLE project_board_runs ADD COLUMN skill_name TEXT
+            CHECK (
+                (skill_ref IS NULL AND skill_name IS NULL)
+                OR (skill_ref IS NOT NULL AND skill_name IS NOT NULL
+                    AND length(skill_ref) > 1 AND length(skill_name) > 0)
+            );
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -2581,6 +2598,25 @@ def _row_to_user_input(row) -> UserInputCheckpoint:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def _requested_board_skill(row: aiosqlite.Row) -> BoardRequestedSkill | None:
+    if "skill_ref" in row.keys() and row["skill_ref"] is not None:
+        return BoardRequestedSkill(row["skill_ref"], row["skill_name"])
+    return None
+
+
+def _board_result_select() -> str:
+    if SCHEMA_VERSION < BOARD_RUN_SKILL_SCHEMA_VERSION:
+        return "SELECT result.* FROM project_board_results AS result"
+    return """
+        SELECT result.*, run.skill_ref, run.skill_name
+        FROM project_board_results AS result
+        LEFT JOIN project_board_runs AS run
+          ON (run.project_id, run.card_id, run.launch_id) =
+             (result.project_id, result.card_id, result.launch_id)
+         AND run.worker_id = result.worker_id AND run.session_id = result.session_id
+    """
 
 
 def _board_result_document_join() -> str:
@@ -5273,6 +5309,7 @@ class SqliteSessionStore:
             BoardWorkOutcome(row["outcome"]),
             read_worker(json.loads(row["worker_json"])) if row["worker_json"] else None,
             row["sequence"],
+            _requested_board_skill(row),
         )
 
     async def _project_board_work(
@@ -5511,6 +5548,12 @@ class SqliteSessionStore:
                 sequence=sequence,
             )
         await self._insert_board_history_result(conn, result)
+        if source is not None and SCHEMA_VERSION >= BOARD_RUN_SKILL_SCHEMA_VERSION:
+            row = await (
+                await conn.execute(_board_result_select() + " WHERE result.id = ?", (result.id,))
+            ).fetchone()
+            assert row is not None
+            result = replace(result, requested_skill=_requested_board_skill(row))
         if SCHEMA_VERSION >= BOARD_RELATIONS_SCHEMA_VERSION:
             await conn.execute(
                 """UPDATE project_board_relations SET source_result_id = ?
@@ -5617,8 +5660,9 @@ class SqliteSessionStore:
             order = "DESC" if newest else "ASC"
             rows = await (
                 await conn.execute(
-                    f"""SELECT * FROM project_board_results
-                    WHERE (project_id, card_id) = (?, ?) AND sequence > ? AND sequence <= ?
+                    f"""{_board_result_select()}
+                    WHERE (result.project_id, result.card_id) = (?, ?)
+                    AND sequence > ? AND sequence <= ?
                     ORDER BY sequence {order} LIMIT ?""",
                     (
                         worker["project_id"],
@@ -5717,8 +5761,8 @@ class SqliteSessionStore:
             bound = () if before is None else (before,)
             rows = await (
                 await conn.execute(
-                    f"""SELECT * FROM project_board_results
-                    WHERE (project_id, card_id) = (?, ?) {condition}
+                    f"""{_board_result_select()}
+                    WHERE (result.project_id, result.card_id) = (?, ?) {condition}
                     ORDER BY sequence DESC LIMIT ?""",
                     (project_id, card.id, *bound, limit + 1),
                 )
@@ -5837,12 +5881,17 @@ class SqliteSessionStore:
                 if SCHEMA_VERSION >= SCENARIO_RUNS_SCHEMA_VERSION
                 else "NULL AS scenario_status, NULL AS result_id"
             )
+            skill_columns = (
+                ", skill_ref, skill_name"
+                if SCHEMA_VERSION >= BOARD_RUN_SKILL_SCHEMA_VERSION
+                else ""
+            )
             async with conn.execute(
                 f"""
                 SELECT launch_id, session_id, turn_id, task_type, created_at,
                     EXISTS(SELECT 1 FROM sessions WHERE sessions.id = project_board_runs.session_id)
                         AS available,
-                    {scenario_columns}
+                    {scenario_columns}{skill_columns}
                 FROM project_board_runs
                 WHERE project_id = ? AND card_id = ?
                 ORDER BY created_at DESC, launch_id DESC
@@ -5859,6 +5908,7 @@ class SqliteSessionStore:
                         bool(row["available"]),
                         row["scenario_status"],
                         row["result_id"],
+                        _requested_board_skill(row),
                     )
                     for row in await rows.fetchall()
                 )
@@ -7134,14 +7184,48 @@ class SqliteSessionStore:
             await self._record_board_event(conn, run["project_id"])
             return True
 
+    async def _require_board_run_member(
+        self,
+        conn: aiosqlite.Connection,
+        workspace_id: str,
+        agent_id: str,
+        role_ids: tuple[str, ...],
+    ) -> tuple[Agent, tuple[str, ...]]:
+        agent = await self._require_agent(conn, agent_id)
+        if not agent.is_eligible_in_workspace(workspace_id):
+            raise AgentNotFound(agent_id)
+        if agent.archived:
+            raise AgentArchived(agent_id)
+        return agent, await self._validate_session_roles(conn, role_ids)
+
+    async def get_board_run_member(
+        self, workspace_id: str, project_id: str, agent_id: str, role_ids: tuple[str, ...]
+    ) -> tuple[AgentConfig, tuple[str, ...]]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            _, role_ids = await self._require_board_run_member(
+                conn, workspace_id, agent_id, role_ids
+            )
+            agent = await self._resolve_agent(conn, agent_id)
+            if agent is None:
+                raise AgentNotFound(agent_id)
+            return agent, role_ids
+
     async def create_board_run(
         self,
         workspace_id: str,
         project_id: str,
         card_id: str,
         launch: BoardRunLaunch,
+        *,
+        resolve_skill: BoardRunSkillResolver | None = None,
     ) -> BoardRunAdmission:
-        async with self._agent_transaction() as conn:
+        # The Skill resolver reads live configuration through the same connection.
+        async with (
+            self.configuration_transaction() if resolve_skill is not None else nullcontext(),
+            self._agent_transaction() as conn,
+        ):
             await self._require_enabled_board(conn, workspace_id, project_id)
             card = await self._require_board_card(conn, project_id, card_id)
             card_id = card.id
@@ -7170,6 +7254,8 @@ class SqliteSessionStore:
                 digest_input["actor"] = asdict(launch.work_actor)
                 if len(launch.participants) == 1:
                     del digest_input["participants"][0]["display_name"]
+            if launch.skill_ref is not None:
+                digest_input["skill_ref"] = launch.skill_ref
             request_digest = hashlib.sha256(
                 json.dumps(
                     digest_input,
@@ -7199,6 +7285,7 @@ class SqliteSessionStore:
                     existing["input_result_id"],
                     existing["input_snapshot_json"],
                     existing["worker_id"] if "worker_id" in existing.keys() else None,
+                    _requested_board_skill(existing),
                 )
             if card.task_type != launch.task_type:
                 raise BoardTaskTypeConflict("card task type changed after launch review")
@@ -7218,12 +7305,9 @@ class SqliteSessionStore:
             if len(members) > 1:
                 member_list: list[SessionAgentMemberConfig] = []
                 for member in members:
-                    agent = await self._require_agent(conn, member.agent_id)
-                    if not agent.is_eligible_in_workspace(workspace_id):
-                        raise AgentNotFound(member.agent_id)
-                    if agent.archived:
-                        raise AgentArchived(member.agent_id)
-                    role_ids = await self._validate_session_roles(conn, member.role_ids)
+                    _, role_ids = await self._require_board_run_member(
+                        conn, workspace_id, member.agent_id, member.role_ids
+                    )
                     member_list.append(replace(member, role_ids=role_ids))
                 members = tuple(member_list)
                 agent = await self._require_agent(conn, members[0].agent_id)
@@ -7241,16 +7325,30 @@ class SqliteSessionStore:
                     raise ValueError("group launch requires eligible participant names")
             else:
                 member = members[0]
-                agent = await self._require_agent(conn, member.agent_id)
-                if not agent.is_eligible_in_workspace(workspace_id):
-                    raise AgentNotFound(member.agent_id)
-                if agent.archived:
-                    raise AgentArchived(member.agent_id)
-                role_ids = await self._validate_session_roles(conn, member.role_ids)
+                agent, role_ids = await self._require_board_run_member(
+                    conn, workspace_id, member.agent_id, member.role_ids
+                )
                 members = (replace(member, role_ids=role_ids),)
 
             if launch.work_actor is not None:
                 await self._require_satisfied_dependencies(conn, project_id, card.id)
+            requested_skill = None
+            ambiguous_skill_id = None
+            if launch.skill_ref is not None:
+                snapshot = await self._resolve_agent(conn, agent.id)
+                resolved = (
+                    await resolve_skill(snapshot, members[0].role_ids)
+                    if resolve_skill is not None and snapshot is not None
+                    else None
+                )
+                if resolved is None or resolved[0].skill_ref != launch.skill_ref:
+                    raise BoardRunSkillUnavailable(
+                        "requested Skill is unavailable to this membership"
+                    )
+                requested_skill, ambiguous_skill_id = resolved
+            opening = board_run_opening_message(
+                card.description, requested_skill, ambiguous_skill_id=ambiguous_skill_id
+            )
             session = await self._insert_session(
                 conn,
                 agent.id,
@@ -7294,7 +7392,7 @@ class SqliteSessionStore:
             turn_id = self._ids.new_id()
             message = UserMessage(
                 id=self._ids.new_id(),
-                content=(TextPart(card.description),),
+                content=(TextPart(opening),),
                 author=local_human_author(),
                 participant_id=session.user_participant.id if session.user_participant else None,
                 turn_id=turn_id,
@@ -7362,6 +7460,18 @@ class SqliteSessionStore:
                     0,
                 ),
             )
+            if requested_skill is not None:
+                await conn.execute(
+                    """UPDATE project_board_runs SET skill_ref = ?, skill_name = ?
+                       WHERE (project_id, card_id, launch_id) = (?, ?, ?)""",
+                    (
+                        requested_skill.skill_ref,
+                        requested_skill.skill_name,
+                        project_id,
+                        card_id,
+                        launch.launch_id,
+                    ),
+                )
             if review is not None:
                 await conn.execute(
                     """INSERT INTO project_board_review
@@ -7459,6 +7569,7 @@ class SqliteSessionStore:
                 launch.input_result_id,
                 input_result_document,
                 worker.id if worker else None,
+                requested_skill,
             )
 
     @staticmethod

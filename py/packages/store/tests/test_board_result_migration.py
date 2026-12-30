@@ -161,7 +161,7 @@ async def test_v50_to_current_preserves_results_snapshots_and_original_backup(
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert conn.execute(LEGACY_RESULTS).fetchall() == saved
-        assert conn.execute(RUNS).fetchall() == [(*row, None) for row in before_runs]
+        assert conn.execute(RUNS).fetchall() == [(*row, None, None, None) for row in before_runs]
         assert conn.execute(
             "SELECT kind, author_json, summary FROM project_board_results ORDER BY id"
         ).fetchall() == [("debate", None, None), ("ideas", None, None), ("review", None, None)]

@@ -305,6 +305,66 @@ export async function takeProjectBoardCardIntoChat(
   return result.data as TaskChatTurn;
 }
 
+export function boardRunSkillsKey(
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  agentId: string,
+  roleIds: readonly string[],
+) {
+  return [
+    "board-run-skills",
+    baseUrl,
+    workspaceId,
+    projectId,
+    agentId,
+    ...roleIds,
+  ] as const;
+}
+
+export function useBoardRunSkills(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  agentId: string,
+  roleIds: readonly string[],
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: boardRunSkillsKey(
+      baseUrl,
+      workspaceId,
+      projectId,
+      agentId,
+      roleIds,
+    ),
+    enabled: enabled && !!agentId,
+    queryFn: async ({ signal }) => {
+      const result = await api.GET(
+        "/workspaces/{workspace_id}/projects/{project_id}/board/run-skills",
+        {
+          params: {
+            path: {
+              workspace_id: workspaceId,
+              project_id: projectId,
+            },
+            query: {
+              agent_id: agentId,
+              ...(roleIds.length ? { session_role_ids: [...roleIds] } : {}),
+            },
+          },
+          signal,
+        },
+      );
+      if (!result.data)
+        throw new ApiError(result.response.status, result.error);
+      return result.data;
+    },
+    refetchOnMount: "always",
+  });
+}
+
 export function useBoardRuns(
   api: Api,
   baseUrl: string,
@@ -448,7 +508,7 @@ export async function startBoardRun(
   workspaceId: string,
   projectId: string,
   cardId: string,
-  body: components["schemas"]["ProjectBoardCardRunCreate"],
+  body: components["schemas"]["ProjectBoardCardRunCreateV2"],
 ) {
   const result = taskResultHistory
     ? await workflowApi.POST(

@@ -21,7 +21,7 @@ import {
   startBoardRun,
 } from "./useProjectBoard";
 
-type RunInput = components["schemas"]["ProjectBoardCardRunCreate"];
+type RunInput = components["schemas"]["ProjectBoardCardRunCreateV2"];
 
 interface BoardRunContext {
   api: ReturnType<typeof createApi>;
@@ -121,6 +121,19 @@ function BoardRunDialog({
         await refreshCard();
       } else {
         setError(error);
+        if (
+          error instanceof ApiError &&
+          error.problem?.code === "board_run_skill_unavailable"
+        ) {
+          void cache.invalidateQueries({
+            queryKey: [
+              "board-run-skills",
+              connection.baseUrl,
+              workspaceId,
+              projectId,
+            ],
+          });
+        }
         void cache.invalidateQueries({
           queryKey: boardKey(connection.baseUrl, workspaceId, projectId),
         });
@@ -192,8 +205,10 @@ function BoardRunDialog({
           api={api}
           baseUrl={connection.baseUrl}
           workspaceId={workspaceId}
+          projectId={projectId}
           initialMembers={initialMembers}
           sessionRoles={connection.capabilities.includes("session-roles")}
+          taskRunSkill={options.taskResultHistory && options.taskRunSkill}
           description={card.description}
           taskType={type}
           pending={pending}

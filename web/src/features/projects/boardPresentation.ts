@@ -143,6 +143,7 @@ export function boardCapabilities(capabilities: readonly string[]) {
     summaries: runs && capabilities.includes("project-board-session-summaries"),
     taskSessionLinks: capabilities.includes("task-session-links"),
     taskResultHistory: capabilities.includes("task-result-history"),
+    taskRunSkill: capabilities.includes("task-run-skill"),
     relations: capabilities.includes("task-relations"),
   };
 }

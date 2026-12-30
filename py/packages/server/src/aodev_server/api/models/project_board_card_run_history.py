@@ -39,6 +39,10 @@ class ProjectBoardCardRunHistoryItem(BaseModel):
     title: str | None = None
     active_turn_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
     waiting_for_user: bool | None = None
+    skill_ref: str | None = Field(None, min_length=2, pattern="^/")
+    skill_name: str | None = Field(
+        None, description=("Requested Skill name captured at admission."), min_length=1
+    )
 
 
 class ProjectBoardCardRunHistory(BaseModel):

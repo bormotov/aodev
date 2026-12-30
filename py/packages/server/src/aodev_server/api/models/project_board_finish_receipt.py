@@ -156,6 +156,10 @@ class ProjectBoardCardResult(BaseModel):
     launch_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
     summary: str | None = Field(None, pattern="\\S")
     document: ProjectBoardResultDocumentRef | None = None
+    skill_ref: str | None = Field(None, min_length=2, pattern="^/")
+    skill_name: str | None = Field(
+        None, description=("Requested Skill name captured at admission."), min_length=1
+    )
 
 
 class ProjectBoardCard(BaseModel):

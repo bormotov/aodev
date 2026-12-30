@@ -7,6 +7,7 @@ import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { BoardCard, BoardTaskType } from "./boardPresentation";
+import { RequestedSkill } from "./RequestedSkill";
 import { ScenarioResultDisclosure } from "./ScenarioResult";
 import { linkedOriginLabels } from "./TaskLinks";
 import {
@@ -192,6 +193,14 @@ export function BoardRunHistoryList({
             )}
             {run.scenario_status && (
               <> · {ui.boardTaskType(run.scenario_status)}</>
+            )}
+            {(run.skill_name || run.skill_ref) && (
+              <div className="board-run-skill-record">
+                <RequestedSkill
+                  skillName={run.skill_name}
+                  skillRef={run.skill_ref}
+                />
+              </div>
             )}
             {run.result_id && renderResult?.(run.result_id, run.task_type)}
           </li>

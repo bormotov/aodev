@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from aodev_core.domain import Author, Page, Turn
 from aodev_core.kanban import (
     BoardCard,
+    BoardRequestedSkill,
     BoardTaskType,
     BoardWork,
     BoardWorker,
@@ -51,6 +52,7 @@ class BoardResult:
     outcome: BoardWorkOutcome = BoardWorkOutcome.COMPLETED
     worker: BoardWorker | None = None
     sequence: int | None = None
+    requested_skill: BoardRequestedSkill | None = None
 
     def __post_init__(self) -> None:
         if any(

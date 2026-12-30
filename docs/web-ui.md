@@ -12,6 +12,21 @@ start a fresh session using the card description as the first user message. Canc
 returns to the board. Retrying the same launch input reuses its launch ID. If the card type changed,
 the dialog reloads it and asks you to review it before running again.
 
+With `task-run-skill`, the shared Run dialog offers an optional searchable **Requested Skill**
+picker for exactly one agent on Task, Bug, Feature and Improvement cards. It defaults to **None**
+for every launch and queries the project board's effective choices for the selected agent and
+ordered session roles. Each choice shows its name, origin and qualified reference; filtering
+matches name, description and reference, and the selected description is shown below the list.
+Older servers, group forms and Ideas, Review and Debate make no choices request and omit the
+picker. Changing the agent, adding a second agent or switching to a scenario clears the selection;
+changing roles keeps it only after the new choices confirm it is still effective. A selection
+whose choices are still loading cannot be submitted, while a plain launch with no selection does
+not depend on a successful choices read. Lost or failed choices explain the problem and offer
+Retry or an explicit **None**; a failed launch keeps the request and launch ID for an unchanged
+retry, and edited input gets a new launch ID. Attached Skill history in both boards shows the
+captured **Requested Skill** name for each run and result, with the qualified reference available
+in a disclosure; plain launches and records without that metadata show nothing.
+
 With `project-board-session-summaries`, document icons link to up to three related launch chats.
 Each link includes the chat title and launch time in its accessible name and tooltip. Activity markers show running
 and waiting sessions. Unavailable chats have muted icons. Select **+N** or **Previous runs** to
@@ -282,6 +297,9 @@ ordinary card edit review keeps its separate rendering.
 - `task-relations` gates blocker locks, grouped Links sections, produced-task lists, relation-aware
   start disabling and inline relation reviews. Without it cards keep their previous shape, no
   relation fields are required, and ordinary board edits and approvals are unchanged.
+- `task-run-skill` gates the Requested Skill picker in the shared Run dialog and its choices read.
+  Without it the dialog makes no choices request, offers no picker and sends no `skill_ref`;
+  run and result history still show requested Skill metadata when a server supplies it.
 
 ## Settings relationship map
 

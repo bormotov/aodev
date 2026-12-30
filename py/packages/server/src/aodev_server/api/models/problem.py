@@ -105,6 +105,7 @@ class Code(Enum):
     integration_credential_unavailable = "integration_credential_unavailable"
     integration_not_found = "integration_not_found"
     board_dependency_blocked = "board_dependency_blocked"
+    board_run_skill_unavailable = "board_run_skill_unavailable"
     board_dependency_cycle = "board_dependency_cycle"
 
 

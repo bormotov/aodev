@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from aodev_core.debate import DebateAssignment, DebateContinuation
-from aodev_core.domain import Author, Session, SessionAgentMemberConfig, Turn
+from aodev_core.domain import AgentConfig, Author, Session, SessionAgentMemberConfig, Turn
 from aodev_core.review import ReviewThread
 from aodev_core.scenario_runs import ScenarioPhase, ScenarioProgress, ScenarioStatus
+from aodev_core.skill_refs import SkillRef
 
 if TYPE_CHECKING:
     from aodev_core.board_relations import BoardWorkRelation, RelationInput
@@ -248,6 +251,46 @@ class BoardWorkStartReceipt:
     work: BoardWork
 
 
+class BoardRunSkillUnavailable(RuntimeError):
+    """The requested Skill is unavailable to the admitted membership."""
+
+
+@dataclass(frozen=True, slots=True)
+class BoardRequestedSkill:
+    skill_ref: str
+    skill_name: str
+
+
+type BoardRunSkillResolver = Callable[
+    [AgentConfig, tuple[str, ...]], Awaitable[tuple[BoardRequestedSkill, str | None] | None]
+]
+
+
+def _quote_skill_value(value: str) -> str:
+    encoded = json.dumps(value, ensure_ascii=False)
+    return "".join(
+        char if char.isprintable() else json.dumps(char, ensure_ascii=True)[1:-1]
+        for char in encoded
+    )
+
+
+def board_run_opening_message(
+    description: str,
+    skill: BoardRequestedSkill | None = None,
+    *,
+    ambiguous_skill_id: str | None = None,
+) -> str:
+    if not description.strip():
+        raise ValueError("card description must be nonblank to start a run")
+    if skill is None:
+        return description
+    name = _quote_skill_value(skill.skill_name)
+    if ambiguous_skill_id is not None:
+        skill_id = _quote_skill_value(ambiguous_skill_id)
+        name += f" (skill_id {skill_id})"
+    return f"Use the Skill {name} for this task.\n\n{description}"
+
+
 @dataclass(frozen=True, slots=True)
 class BoardRunLaunch:
     """Validated, one-launch input captured from a project board card."""
@@ -261,6 +304,7 @@ class BoardRunLaunch:
     holder_index: int | None = None
     max_rounds: int | None = None
     work_actor: Author | None = None
+    skill_ref: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.launch_id, str) or not self.launch_id.strip():
@@ -285,6 +329,11 @@ class BoardRunLaunch:
                 )
         if not 1 <= len(self.participants) <= 4:
             raise ValueError("launch must contain between one and four agent memberships")
+        if self.skill_ref is not None:
+            if self.work_actor is None or len(self.participants) != 1:
+                raise ValueError("skill_ref requires an ordinary single-agent v2 run")
+            if not isinstance(self.skill_ref, str) or SkillRef.parse(self.skill_ref).legacy:
+                raise ValueError("skill_ref must be a canonical qualified Skill reference")
         names = tuple(member.display_name.casefold() for member in self.participants)
         if len(names) != len(set(names)):
             raise ValueError("launch participant names must be distinct")
@@ -331,6 +380,7 @@ class BoardRunHistoryRef:
     available: bool
     scenario_status: str | None = None
     result_id: str | None = None
+    requested_skill: BoardRequestedSkill | None = None
 
     def __post_init__(self) -> None:
         if not self.launch_id or not self.session_id or not self.turn_id:
@@ -408,6 +458,7 @@ class BoardRunAdmission:
     input_result_id: str | None = None
     input_result_document: str | None = None
     worker_id: str | None = None
+    requested_skill: BoardRequestedSkill | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -517,6 +568,8 @@ class ProjectBoardRunStore(ProjectBoardStore, Protocol):
         project_id: str,
         card_id: str,
         launch: BoardRunLaunch,
+        *,
+        resolve_skill: BoardRunSkillResolver | None = None,
     ) -> BoardRunAdmission: ...
 
     async def update_board_run_progress(

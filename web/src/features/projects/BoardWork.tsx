@@ -14,6 +14,7 @@ import {
   boardWorkerIdentity,
   boardWorkerOriginLabel,
 } from "./boardPresentation";
+import { RequestedSkill } from "./RequestedSkill";
 import { ScenarioResultDisclosure } from "./ScenarioResult";
 import { boardAccessError, useBoardCardResults } from "./useProjectBoard";
 
@@ -167,6 +168,14 @@ function BoardResultItem({
           </span>
         )}
       </div>
+      {(result.skill_name || result.skill_ref) && (
+        <div className="board-result-skill">
+          <RequestedSkill
+            skillName={result.skill_name}
+            skillRef={result.skill_ref}
+          />
+        </div>
+      )}
       {result.summary && (
         <p className="board-result-summary">{result.summary}</p>
       )}

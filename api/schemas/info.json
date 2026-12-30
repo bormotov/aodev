@@ -85,6 +85,7 @@
           "agent-roles",
           "session-roles",
           "task-result-history",
+          "task-run-skill",
           "task-relations"
         ]
       },
@@ -224,6 +225,40 @@
               {
                 "contains": {
                   "const": "project-board-edit-approval"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "contains": {
+              "const": "task-run-skill"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "allOf": [
+              {
+                "contains": {
+                  "const": "task-result-history"
+                }
+              },
+              {
+                "contains": {
+                  "const": "project-board-runs"
+                }
+              },
+              {
+                "contains": {
+                  "const": "skill-references"
                 }
               }
             ]

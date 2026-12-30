@@ -665,6 +665,77 @@ const configSources = {
   ],
 };
 
+const runSkillChoices = {
+  items: [
+    {
+      skill_ref:
+        "/workspace-main/release-plan/Release%20notes%20with%20a%20long%20label",
+      name: "Release notes with a long label that must wrap cleanly in the Run dialog",
+      description:
+        "Write concise release notes that name every shipped outcome and keep upgrade notes easy to scan.",
+      origin: "project",
+    },
+    {
+      skill_ref: "/!/openspec-explore",
+      name: "openspec-explore",
+      description: "Explore implementation options before proposing a change.",
+      origin: "built-in",
+    },
+    {
+      skill_ref: "/workspace-main/Review",
+      name: "Review",
+      description: "Check a change against the project specification.",
+      origin: "workspace",
+    },
+  ],
+};
+const boardRunHistory = {
+  items: [
+    {
+      launch_id: "launch-skill-1",
+      session_id: "sess-conv",
+      task_type: "task",
+      created_at: T("2026-01-15T10:20:00Z"),
+      available: true,
+      title: "Draft launch notes with the release Skill",
+      skill_ref: "/workspace-main/release-plan/Release%20notes",
+      skill_name: "Release notes",
+    },
+    {
+      launch_id: "launch-plain-1",
+      session_id: "sess-review",
+      task_type: "task",
+      created_at: T("2026-01-15T09:10:00Z"),
+      available: true,
+      title: "Plain launch without a Skill",
+    },
+  ],
+};
+const boardRunResults = {
+  items: [
+    {
+      id: "run-result-1",
+      launch_id: "launch-skill-1",
+      created_at: T("2026-01-15T10:40:00Z"),
+      outcome: "completed",
+      summary: "Release notes written with the requested Skill.",
+      session_id: "sess-conv",
+      session_available: true,
+      skill_ref: "/workspace-main/release-plan/Release%20notes",
+      skill_name: "Release notes",
+    },
+    {
+      id: "run-result-2",
+      launch_id: "launch-plain-1",
+      created_at: T("2026-01-15T09:30:00Z"),
+      outcome: "cancelled",
+      summary: "Plain launch stopped without a Skill request.",
+      session_id: "sess-review",
+      session_available: true,
+    },
+  ],
+  next_cursor: null,
+};
 const project = {
   id: "release-plan",
   workspace_id: "workspace-main",
@@ -881,7 +952,7 @@ const boardWithHistory = {
     {
       ...board.cards[0],
       active_workers: [],
-      result_count: 0,
+      result_count: 2,
       relations: [
         {
           id: "relation-dependency",
@@ -967,6 +1038,8 @@ const cardHistoryResults = {
       session_id: "sess-conv",
       session_available: true,
       launch_id: "launch-history",
+      skill_ref: "/!/openspec-explore",
+      skill_name: "openspec-explore",
     },
     {
       id: "history-2",
@@ -975,6 +1048,9 @@ const cardHistoryResults = {
       summary: "The drafting run failed before producing a complete checklist.",
       session_id: "sess-deleted",
       session_available: false,
+      launch_id: "launch-history-explore",
+      skill_ref: "/workspace-main/Review",
+      skill_name: "Review",
     },
     {
       id: "history-1",
@@ -1169,8 +1245,12 @@ function fixtures(url) {
   if (path === `${projectApiPath}/${project.id}/board`) return activeBoard;
   if (path === `${projectApiPath}/${project.id}/board/cards/launch-notes`)
     return activeBoard.cards[0];
+  if (path === `${projectApiPath}/${project.id}/board/run-skills`)
+    return runSkillChoices;
   if (path === `${projectApiPath}/${project.id}/board/cards/launch-notes/runs`)
-    return { items: [] };
+    return currentShot.startsWith("board-skill-history")
+      ? boardRunHistory
+      : { items: [] };
   if (
     path === `${projectApiPath}/${project.id}/board/cards/review-dates/results`
   )
@@ -1178,7 +1258,9 @@ function fixtures(url) {
   if (
     path === `${projectApiPath}/${project.id}/board/cards/launch-notes/results`
   )
-    return { items: [], next_cursor: null };
+    return currentShot.startsWith("board-skill-history")
+      ? boardRunResults
+      : { items: [], next_cursor: null };
   if (
     path === `${projectApiPath}/${project.id}/board/cards/launch-notes/sessions`
   )
@@ -1316,6 +1398,7 @@ const SUBJECTS = [
     hash: "#/sessions/sess-conv/panel/board/cards/launch-notes",
     projectBoard: true,
     action: "open-board-run",
+    runSkill: true,
     viewport: { width: 1280, height: 800 },
   },
   {
@@ -1323,7 +1406,26 @@ const SUBJECTS = [
     hash: "#/sessions/sess-conv/panel/board/cards/launch-notes",
     projectBoard: true,
     action: "open-board-run",
+    runSkill: true,
     viewport: { width: 390, height: 844 },
+  },
+  {
+    name: "board-skill-history",
+    hash: "#/sessions/sess-conv/panel/board/cards/launch-notes",
+    projectBoard: true,
+    action: "open-board-skill-history",
+    runSkill: true,
+    waitSelector: ".board-result-list",
+    viewport: { width: 1280, height: 1400 },
+  },
+  {
+    name: "board-skill-history-narrow",
+    hash: "#/sessions/sess-conv/panel/board/cards/launch-notes",
+    projectBoard: true,
+    action: "open-board-skill-history",
+    runSkill: true,
+    waitSelector: ".board-result-list",
+    viewport: { width: 390, height: 1600 },
   },
   {
     name: "session-panel-openspec",
@@ -1751,6 +1853,7 @@ async function main() {
             "project-board-runs",
             "project-board-session-summaries",
             "task-result-history",
+            "task-run-skill",
             "task-session-links",
             "session-panel",
             "openspec",
@@ -1760,7 +1863,12 @@ async function main() {
       if (subject.taskLinks) info.capabilities.push("task-session-links");
       if (subject.history) info.capabilities.push("task-result-history");
       if (subject.relations) info.capabilities.push("task-relations");
-      if (subject.action === "open-board-run")
+      if (subject.runSkill)
+        info.capabilities.push("task-result-history", "task-run-skill");
+      if (
+        subject.action === "open-board-run" ||
+        subject.action === "open-board-skill-history"
+      )
         info.capabilities.push("project-board-runs");
       if (subject.action === "branch-draft")
         info.capabilities.push("session-branching");
@@ -1834,7 +1942,13 @@ async function main() {
               .click();
             const run = page.getByRole("region", { name: "Run" });
             await run.getByRole("button", { name: "Add agent" }).waitFor();
+            if (subject.runSkill)
+              await run.locator(".board-run-skill-options").waitFor();
             await run.locator(".final-actions").scrollIntoViewIfNeeded();
+          } else if (subject.action === "open-board-skill-history") {
+            await page.locator(".board-run-history").waitFor();
+            await page.getByRole("button", { name: /^Results \(/ }).click();
+            await page.locator(".board-result-list").waitFor();
           } else if (subject.action === "select-openspec-tasks") {
             await page.getByRole("tab", { name: /Tasks/ }).click();
           } else if (subject.action === "confirm-project-delete") {

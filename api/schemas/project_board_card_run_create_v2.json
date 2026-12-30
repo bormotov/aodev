@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_card_run_create_v2.json",
+  "title": "ProjectBoardCardRunCreateV2",
+  "type": "object",
+  "properties": {
+    "launch_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "task_type": {
+      "$ref": "https://aodev.dev/schemas/project_board_task_type.json"
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "session_role_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      }
+    },
+    "agent_participants": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "items": {
+        "$ref": "https://aodev.dev/schemas/session_create.json#/$defs/AgentParticipantCreate"
+      }
+    },
+    "max_proposals": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "holder_index": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3,
+      "description": "Review only. Zero-based position in the confirmed roster."
+    },
+    "max_rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "description": "Review and Debate only. Defaults to 3 when omitted."
+    },
+    "input_result_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "skill_ref": {
+      "type": "string",
+      "minLength": 2,
+      "pattern": "^/"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "task_type": {
+            "const": "review"
+          }
+        },
+        "required": [
+          "task_type"
+        ]
+      },
+      "then": {
+        "required": [
+          "holder_index",
+          "agent_participants"
+        ],
+        "not": {
+          "required": [
+            "max_proposals"
+          ]
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "holder_index"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "task_type": {
+            "const": "debate"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "agent_participants"
+        ],
+        "not": {
+          "required": [
+            "max_proposals"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "task_type": {
+            "enum": [
+              "review",
+              "debate"
+            ]
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "max_rounds"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "skill_ref"
+        ]
+      },
+      "then": {
+        "required": [
+          "agent_id"
+        ],
+        "properties": {
+          "task_type": {
+            "enum": [
+              "task",
+              "bug",
+              "feature",
+              "improvement"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "agent_id"
+      ],
+      "not": {
+        "required": [
+          "agent_participants"
+        ]
+      }
+    },
+    {
+      "required": [
+        "agent_participants"
+      ],
+      "not": {
+        "required": [
+          "agent_id"
+        ]
+      }
+    }
+  ],
+  "required": [
+    "launch_id",
+    "task_type"
+  ],
+  "additionalProperties": false
+}
