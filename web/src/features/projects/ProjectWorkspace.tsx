@@ -10,7 +10,7 @@ import {
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
-import { OpenSpecTab } from "../openspec/OpenSpecTab";
+import { ProjectOpenSpecView } from "../openspec/ProjectOpenSpecView";
 import { ProjectBoardView } from "./ProjectBoardView";
 import { ProjectSessions } from "./ProjectSessions";
 import { ProjectSettingsMenu } from "./ProjectSettingsMenu";
@@ -171,8 +171,7 @@ export function ProjectWorkspace({
       ) : route.tab === "sessions" ? (
         <ProjectSessions api={api} connection={connection} project={project} />
       ) : route.tab === "openspec" ? (
-        <OpenSpecTab
-          key={route.changeName ?? "changes"}
+        <ProjectOpenSpecView
           connection={connection}
           workspaceId={workspaceId}
           projectId={projectId}

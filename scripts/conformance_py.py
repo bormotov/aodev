@@ -686,8 +686,12 @@ def _seed_openspec_fixtures(workspace_root: Path) -> None:
                 project / ".opencode" / "commands" / f"{command}.md",
                 "---\ndescription: OpenSpec action fixture\n---\nRun the OpenSpec action.\n",
             )
-        archived = project / "openspec" / "changes" / "archive" / "2026-01-01-old-change"
-        write(archived / ".openspec.yaml", 'schema: "spec-driven"\ncreated: "2026-01-01"\n')
+        changes = change.parent
+        write(changes / "native-date" / ".openspec.yaml", "created: 2026-12-09\n")
+        write(changes / "invalid-date" / ".openspec.yaml", "created: 2026-02-30\n")
+        write(changes / "missing-date" / "proposal.md", "# Undated proposal\n")
+        archived = changes / "archive" / "2026-12-20-old-change"
+        write(archived / ".openspec.yaml", 'schema: "spec-driven"\ncreated: 2026-12-09\n')
         write(archived / "proposal.md", "# Old proposal\n")
         write(archived / "tasks.md", "- [x] Done\n")
 

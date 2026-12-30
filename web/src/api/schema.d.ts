@@ -4903,6 +4903,11 @@ export interface components {
             /** Format: date-time */
             modified_at?: string | null;
             schema?: string | null;
+            /**
+             * Format: date
+             * @description Declared creation date (YYYY-MM-DD), or null when unknown.
+             */
+            created?: string | null;
             artifacts: components["schemas"]["OpenSpecArtifact"][];
             completed_tasks: number;
             total_tasks: number;
@@ -4912,6 +4917,10 @@ export interface components {
             /** Format: date-time */
             modified_at?: string | null;
             schema?: string | null;
+            /**
+             * Format: date
+             * @description Declared creation date (YYYY-MM-DD), or null when unknown.
+             */
             created?: string | null;
             goal?: string | null;
             skip_specs: boolean;
@@ -11199,6 +11208,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "compatibility": {
+                     *         "supported": true,
+                     *         "supported_range": ">=2.5.0 <2.6.0"
+                     *       },
+                     *       "changes": [
+                     *         {
+                     *           "name": "add-greeting",
+                     *           "created": "2026-12-09",
+                     *           "artifacts": [],
+                     *           "completed_tasks": 0,
+                     *           "total_tasks": 0
+                     *         }
+                     *       ],
+                     *       "actions": []
+                     *     }
+                     */
                     "application/json": components["schemas"]["OpenSpecState"];
                 };
             };
@@ -11254,6 +11281,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "name": "add-greeting",
+                     *       "created": "2026-12-09",
+                     *       "artifacts": [],
+                     *       "tasks": [],
+                     *       "delta_capabilities": [],
+                     *       "skip_specs": false,
+                     *       "completed_tasks": 0,
+                     *       "total_tasks": 0
+                     *     }
+                     */
                     "application/json": components["schemas"]["OpenSpecChangeDetail"];
                 };
             };
@@ -11421,6 +11460,19 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "changes": [
+                     *         {
+                     *           "name": "2026-12-20-add-greeting",
+                     *           "created": "2026-12-09",
+                     *           "artifacts": [],
+                     *           "completed_tasks": 0,
+                     *           "total_tasks": 0
+                     *         }
+                     *       ]
+                     *     }
+                     */
                     "application/json": components["schemas"]["OpenSpecArchive"];
                 };
             };

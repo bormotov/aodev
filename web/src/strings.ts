@@ -634,6 +634,22 @@ export const text = {
   openspecArchiveLoadError: "Could not load the archive.",
   noOpenSpecChanges: "No changes in flight.",
   noOpenSpecArchive: "No archived changes.",
+  openspecChanges: "Changes",
+  openspecCurrent: "Current",
+  openspecArchived: "Archived",
+  filterOpenSpecChanges: "Filter changes",
+  noOpenSpecMatches: "No changes match the filter.",
+  openspecSelectChange: "Select a change to read its artifacts and tasks.",
+  openspecEmpty: "No OpenSpec changes",
+  openspecEmptyDescription: "No current or archived changes were found.",
+  openspecNoDeltaSpecs: "No delta specs.",
+  resizeOpenSpecList: "Resize OpenSpec changes",
+  expandOpenSpecGroup: (name: string) => `Expand ${name}`,
+  collapseOpenSpecGroup: (name: string) => `Collapse ${name}`,
+  openspecTaskCount: (completed: number, total: number) =>
+    `${completed}/${total}`,
+  openspecChangeHint: (name: string, created: string | null) =>
+    created ? `${name} — created ${created}` : name,
   openspecRefresh: "Refresh",
   openspecBackToChanges: "All changes",
   openspecTasks: "Tasks",
@@ -660,7 +676,10 @@ export const text = {
     }
   },
   openspecArtifactStatus: (status: string) => status,
+  openspecUnknownVersion: "unknown",
   openspecActionUnavailable: (reason: string) => `Unavailable: ${reason}`,
+  openspecActionTitle: (label: string, command: string) =>
+    `${label}: ${command}`,
   copyOpenSpecLink: "Copy change link",
   openspecLinkCopied: "Change link copied.",
   openspecCreated: (created: string) => `Created ${created}`,

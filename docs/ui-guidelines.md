@@ -61,8 +61,31 @@ or removing a relationship. Record where it is set or assigned and where the rev
 - Use the system light or dark preference. Reserve the accent for primary actions, selection and visible focus. Use muted text for secondary information and check WCAG AA contrast in both themes.
 - Let users resize the expanded desktop session sidebar with its separator. Keep a 260px default, bounded minimum and maximum, a visible focus and drag state, and a remembered width. Do not show the resize control while the sidebar is collapsed or when it is the narrow-screen drawer.
 - Put project-scoped tools in the session panel beside the conversation. Its open state and selected tab belong to the session; an item inside a tab belongs to the address. Resize the panel with the same separator semantics as the sidebar (arrow keys; Home or a double-click restores the default) and remember the width on the device. At narrow widths open it as an overlay drawer that closes on Escape or overlay activation and returns focus to its opener; dismissal must not add a history entry. When a stored tab is unavailable, treat the panel as closed without rewriting the stored tab, and offer no panel control when no tab is available.
-- Use the same OpenSpec list-and-detail flow in the project and conversation panel. Let the change list and archive use the available width. Selecting a change adds `/changes/<name>` to the tab address, and Back walks the changes that were opened. Show artifact status, tasks and compatibility notices. Render artifact text through the shared safe Markdown surface, offer a copyable change link and provide an explicit refresh control. In a conversation, start available actions through the ordinary composer turn path, explain disabled actions and refresh reads on `openspec.updated`. Project tabs have no conversation destination for actions.
 - Let message rows and rich blocks use the available content width. Apply the 120ch reading measure to running prose.
+
+## Project view and Session view
+
+Choose the view where the feature enters the workspace or conversation. Keep that context
+as the available width changes.
+
+| | Project view | Session view |
+| --- | --- | --- |
+| Purpose | Browse and organize project resources independently of a conversation. | Work with agents in the open conversation. |
+| Space and navigation | Use workspace width to keep related items visible beside the selected detail. Stack the list above the detail on narrow screens. | Keep space for the conversation and reveal detail progressively. Use the panel drawer on narrow screens. |
+| Actions | Place project actions beside their resources. Browsing requires no selected chat. | Add eligible actions for the current conversation through its normal submission flow. |
+| Board | Arrange columns side by side and open cards from their project links. | Stack columns inside the panel and offer Take into chat where available. Share card content and the Run and Finish dialogs across both views. |
+| OpenSpec | Keep Current and Archived navigation beside the document on wide screens. | Use compact list-to-detail navigation with commands for the current chat and refresh on `openspec.updated`. |
+
+Share data reads, status meanings, terminology, symbols, content rendering and operation logic.
+Keep resource identity across context-specific links and make active item links restorable on
+reload. Browser Back should walk route selections. For OpenSpec, share compatibility notices,
+artifact statuses, safe Markdown, explicit refresh and copying active change links.
+
+Keep controls reachable in document order when panes stack. Provide visible focus, accessible
+names for icon controls and explanations for disabled commands. Test shared behavior in both
+hosts and review wide and narrow layouts in both themes. Exercise keyboard navigation, focus
+after opening and returning, and long content. Verify project browsing independently of chat
+and session actions in the current conversation.
 
 ## Labels, counts and activity
 

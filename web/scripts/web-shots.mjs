@@ -976,6 +976,7 @@ const openspecState = {
   changes: [
     {
       name: "add-openspec-panel",
+      created: "2026-12-09",
       modified_at: "2026-12-09T09:00:00Z",
       schema: "spec-driven",
       artifacts: [
@@ -984,11 +985,12 @@ const openspecState = {
         { id: "design", present: true, status: "done" },
         { id: "tasks", present: true, status: "done" },
       ],
-      completed_tasks: 3,
-      total_tasks: 7,
+      completed_tasks: 1,
+      total_tasks: 4,
     },
     {
       name: "refresh-readme",
+      created: "2026-12-02",
       modified_at: "2026-12-08T16:30:00Z",
       schema: "spec-driven",
       artifacts: [
@@ -1033,6 +1035,7 @@ const openspecArchive = {
   changes: [
     {
       name: "2026-12-01-readable-archive",
+      created: "2026-11-28",
       modified_at: "2026-12-01T12:00:00Z",
       schema: "spec-driven",
       artifacts: [
@@ -1044,6 +1047,7 @@ const openspecArchive = {
     },
     {
       name: "2026-11-20-initial-panel",
+      created: "2026-11-20",
       modified_at: "2026-11-20T12:00:00Z",
       schema: "spec-driven",
       artifacts: [
@@ -1055,6 +1059,32 @@ const openspecArchive = {
     },
   ],
 };
+const openspecTasksText = [
+  "# Tasks",
+  "",
+  "## Build",
+  "",
+  "- [x] Define the project opt-in",
+  "- [~] Read changes and the archive",
+  "  - [ ] Offer the panel tab",
+  "  - [ ] Start actions as turns",
+].join("\n");
+const openspecProposalText = [
+  "# Add the OpenSpec panel",
+  "",
+  "The session panel reads the project's changes and starts actions as turns.",
+  "",
+  "Reference: https://example.test/openspec/changes/add-openspec-panel-and-documentation-for-the-project-view-navigator-and-artifact-reader",
+  "",
+  "| Surface | Behavior |",
+  "| --- | --- |",
+  "| Project view | Current and Archived navigator beside the reader with resizable panes |",
+  "| Session view | Compact sequential changes with icon commands for the current chat |",
+  "",
+  "~~~text",
+  "openspec status --change add-openspec-panel --json # a deliberately long command line to verify local horizontal scrolling in the reader",
+  "~~~",
+].join("\n");
 const openspecChange = {
   name: "add-openspec-panel",
   modified_at: "2026-12-09T09:00:00Z",
@@ -1064,12 +1094,12 @@ const openspecChange = {
   skip_specs: false,
   artifacts: openspecState.changes[0].artifacts,
   tasks: [
-    { text: "Define the project opt-in", completed: true, line: 1 },
-    { text: "Read changes and the archive", completed: true, line: 2 },
-    { text: "Offer the panel tab", completed: true, line: 3 },
-    { text: "Start actions as turns", completed: false, line: 4 },
+    { text: "Define the project opt-in", completed: true, line: 5 },
+    { text: "Read changes and the archive", completed: false, line: 6 },
+    { text: "Offer the panel tab", completed: false, line: 7 },
+    { text: "Start actions as turns", completed: false, line: 8 },
   ],
-  completed_tasks: 3,
+  completed_tasks: 1,
   total_tasks: 4,
   delta_capabilities: ["openspec"],
 };
@@ -1108,10 +1138,14 @@ function fixtures(url) {
   if (path === `${openspecPath}/archive`) return openspecArchive;
   if (path === `${openspecPath}/changes/add-openspec-panel`)
     return openspecChange;
-  if (path.startsWith(`${openspecPath}/changes/add-openspec-panel/artifacts/`))
+  if (path === `${openspecPath}/changes/add-openspec-panel/artifacts/proposal`)
+    return { path: "proposal.md", text: openspecProposalText };
+  if (path === `${openspecPath}/changes/add-openspec-panel/artifacts/tasks`)
+    return { path: "tasks.md", text: openspecTasksText };
+  if (path === `${openspecPath}/changes/add-openspec-panel/artifacts/design`)
     return {
-      path: "proposal.md",
-      text: "# Add the OpenSpec panel\n\nThe session panel reads the project's changes and starts actions as turns.\n",
+      path: "design.md",
+      text: "# Design\n\nKeep the project navigator beside the selected document.\n",
     };
   if (path === `${openspecPath}/changes/add-openspec-panel/specs/openspec`)
     return {
@@ -1253,8 +1287,9 @@ const SUBJECTS = [
     name: "session-panel-openspec-change",
     hash: "#/sessions/sess-conv/panel/openspec/changes/add-openspec-panel",
     projectBoard: true,
+    action: "select-openspec-tasks",
     viewport: { width: 1280, height: 1100 },
-    waitSelector: ".openspec-tasks",
+    waitSelector: ".openspec-artifact-body input[type='checkbox']",
   },
   {
     name: "session-panel-openspec-narrow",
@@ -1262,6 +1297,28 @@ const SUBJECTS = [
     projectBoard: true,
     viewport: { width: 390, height: 844 },
     waitSelector: ".openspec-changes",
+  },
+  {
+    name: "project-openspec",
+    hash: "#/projects/release-plan/openspec/changes/add-openspec-panel",
+    projectOpenSpec: true,
+    viewport: { width: 1280, height: 900 },
+    waitSelector: ".openspec-change",
+  },
+  {
+    name: "project-openspec-narrow",
+    hash: "#/projects/release-plan/openspec/changes/add-openspec-panel",
+    projectOpenSpec: true,
+    viewport: { width: 390, height: 900 },
+    fullPage: true,
+    waitSelector: ".openspec-change",
+  },
+  {
+    name: "project-openspec-list",
+    hash: "#/projects/release-plan/openspec",
+    projectOpenSpec: true,
+    viewport: { width: 1280, height: 800 },
+    waitSelector: ".openspec-nav-list",
   },
   {
     name: "conversation",
@@ -1650,6 +1707,8 @@ async function main() {
           "session-panel",
           "openspec",
         );
+      else if (subject.projectOpenSpec)
+        info.capabilities.push("projects", "openspec");
       else if (subject.projectSettings) info.capabilities.push("projects");
       if (subject.projectNavigation)
         info.capabilities.push(
@@ -1706,6 +1765,8 @@ async function main() {
             const run = page.getByRole("region", { name: "Run" });
             await run.getByRole("button", { name: "Add agent" }).waitFor();
             await run.locator(".final-actions").scrollIntoViewIfNeeded();
+          } else if (subject.action === "select-openspec-tasks") {
+            await page.getByRole("tab", { name: /Tasks/ }).click();
           } else if (subject.action === "confirm-project-delete") {
             await page.getByRole("button", { name: /Delete project/ }).click();
             await page

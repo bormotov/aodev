@@ -91,35 +91,70 @@ test("opens an empty project with all three tabs and restores its last visit", a
   await expect(
     main.getByRole("heading", { name: "Old proposal" }),
   ).toBeVisible();
-  await main.getByRole("button", { name: "Archive", exact: true }).click();
+  await expect(main.getByRole("heading", { name: "Actions" })).toHaveCount(0);
+  await main.getByRole("link", { name: /add-greeting/ }).click();
   await expect(
     main.getByRole("heading", { name: "add-greeting" }),
   ).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(new RegExp(`${base}/openspec$`));
-  await expect(main.getByRole("link", { name: "add-greeting" })).toBeVisible();
+  await expect(main.getByRole("link", { name: /add-greeting/ })).toBeVisible();
   await page.goForward();
   await expect(
     main.getByRole("heading", { name: "add-greeting" }),
   ).toBeVisible();
   await sidebar.getByRole("link", { name: project.name, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`${base}/openspec$`));
+  const longWord = "wide-cell-".repeat(80);
   await page.route("**/changes/add-greeting/artifacts/proposal", (route) =>
     route.fulfill({
       json: {
         path: "proposal.md",
-        text: `# Long artifact\n\n~~~text\n${"long-line-".repeat(80)}\n~~~`,
+        text: [
+          "# Long artifact",
+          "",
+          `Long URL: https://example.test/${"segment-".repeat(60)}`,
+          "",
+          "| Left | Right |",
+          "| --- | --- |",
+          `| ${longWord} | done |`,
+          "",
+          "~~~text",
+          `${"long-code-line-".repeat(80)}`,
+          "~~~",
+        ].join("\n"),
       },
     }),
   );
   await page.setViewportSize({ width: 390, height: 840 });
-  await main.getByRole("link", { name: "add-greeting" }).click();
-  await expect(
-    main.getByRole("heading", { name: "Long artifact" }),
-  ).toBeVisible();
+  await main.getByRole("link", { name: /add-greeting/ }).click();
+  const heading = main.getByRole("heading", { name: "Long artifact" });
+  await expect(heading).toBeVisible();
+  const reader = heading.locator(
+    "xpath=ancestor::div[contains(@class,'openspec-reader')]",
+  );
+  const table = reader.locator(".markdown-table");
+  const code = reader.locator(".code-block pre");
+  await expect(table).toBeVisible();
+  await expect(code).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
   expect(
     await main.evaluate((element) => element.scrollWidth),
   ).toBeLessThanOrEqual(390);
+  expect(
+    await table.evaluate((element) => ({
+      overflowX: getComputedStyle(element).overflowX,
+      overflows: element.scrollWidth > element.clientWidth,
+    })),
+  ).toEqual({ overflowX: "auto", overflows: true });
+  expect(
+    await code.evaluate((element) => ({
+      overflowX: getComputedStyle(element).overflowX,
+      overflows: element.scrollWidth > element.clientWidth,
+    })),
+  ).toEqual({ overflowX: "auto", overflows: true });
   expect(sessionWrites).toEqual([]);
 });
 

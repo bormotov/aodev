@@ -251,6 +251,9 @@ from aodev_server.api.models.memory_entry_page import MemoryEntryPage
 from aodev_server.api.models.memory_entry_patch_v2 import MemoryEntryPatchV2
 from aodev_server.api.models.memory_search_results import MemorySearchResults
 from aodev_server.api.models.memory_stats import MemoryStats
+from aodev_server.api.models.openspec_archive import OpenSpecArchive
+from aodev_server.api.models.openspec_change_detail import OpenSpecChangeDetail
+from aodev_server.api.models.openspec_state import OpenSpecState
 from aodev_server.api.models.project_board_card_create import ProjectBoardCardCreate
 from aodev_server.api.models.project_board_card_patch import ProjectBoardCardPatch
 from aodev_server.api.models.project_board_card_run_create import (
@@ -3611,7 +3614,10 @@ def create_app(
                 "install_scope": probe.install_scope,
                 "supported_range": probe.supported_range,
             }
-            return _json_response(request, state)
+            dto = OpenSpecState.model_validate(state)
+            return _json_response(
+                request, dto.model_dump(mode="json", by_alias=True, exclude_unset=True)
+            )
         except ProjectNotFound:
             return _project_problem(request, 404, "project_not_found", "Project not found")
         except OpenSpecError as exc:
@@ -3633,7 +3639,10 @@ def create_app(
                 request.path_params["change_name"],
                 archived=archived,
             )
-            return _json_response(request, detail)
+            dto = OpenSpecChangeDetail.model_validate(detail)
+            return _json_response(
+                request, dto.model_dump(mode="json", by_alias=True, exclude_unset=True)
+            )
         except ProjectNotFound:
             return _project_problem(request, 404, "project_not_found", "Project not found")
         except OpenSpecError as exc:
@@ -3691,7 +3700,10 @@ def create_app(
         try:
             _, root, _ = await _openspec_scope(request)
             changes = await run_in_threadpool(OpenSpecReader(root).list_archive)
-            return _json_response(request, {"changes": changes})
+            dto = OpenSpecArchive.model_validate({"changes": changes})
+            return _json_response(
+                request, dto.model_dump(mode="json", by_alias=True, exclude_unset=True)
+            )
         except ProjectNotFound:
             return _project_problem(request, 404, "project_not_found", "Project not found")
         except OpenSpecError as exc:

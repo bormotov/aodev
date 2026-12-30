@@ -31,6 +31,14 @@
       ],
       "description": "The change's declared schema, when present."
     },
+    "created": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date",
+      "description": "Declared creation date (YYYY-MM-DD), or null when unknown."
+    },
     "artifacts": {
       "type": "array",
       "items": {

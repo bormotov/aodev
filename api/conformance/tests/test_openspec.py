@@ -25,7 +25,13 @@ DEFAULT_SSE_TIMEOUT = httpx.Timeout(10, read=10)
 def assert_json(response: httpx.Response, status: int, schema: str) -> dict:
     assert response.status_code == status, response.text
     body = response.json()
-    jsonschema.validate(body, json.loads((SCHEMAS / f"{schema}.json").read_text()))
+    validator = jsonschema.Draft202012Validator
+    jsonschema.validate(
+        body,
+        json.loads((SCHEMAS / f"{schema}.json").read_text()),
+        cls=validator,
+        format_checker=validator.FORMAT_CHECKER,
+    )
     return body
 
 
@@ -163,15 +169,15 @@ def test_openspec_reads_and_refusals(openspec_api: tuple[httpx.Client, str, str]
         assert delta["path"] == "specs/greeting/spec.md"
 
         archive = assert_json(client.get(f"{path}/openspec/archive"), 200, "openspec_archive")
-        assert [item["name"] for item in archive["changes"]] == ["2026-01-01-old-change"]
+        assert [item["name"] for item in archive["changes"]] == ["2026-12-20-old-change"]
         archived = assert_json(
-            client.get(f"{path}/openspec/archive/2026-01-01-old-change"),
+            client.get(f"{path}/openspec/archive/2026-12-20-old-change"),
             200,
             "openspec_change_detail",
         )
-        assert archived["name"] == "2026-01-01-old-change"
+        assert archived["name"] == "2026-12-20-old-change"
         assert_problem(
-            client.get(f"{path}/openspec/archive/2026-01-01-old-change/artifacts/design"),
+            client.get(f"{path}/openspec/archive/2026-12-20-old-change/artifacts/design"),
             404,
             "openspec_file_not_found",
         )
@@ -187,6 +193,32 @@ def test_openspec_reads_and_refusals(openspec_api: tuple[httpx.Client, str, str]
             is False
         )
         assert_problem(client.get(f"{path}/openspec"), 404, "openspec_unavailable")
+    finally:
+        client.delete(path)
+
+
+def test_openspec_creation_dates(openspec_api: tuple[httpx.Client, str, str]) -> None:
+    client, _, collection = openspec_api
+    project = create_project(client, collection, FIXTURE)
+    path = f"{collection}/{project['id']}"
+    openspec = f"{path}/openspec"
+    try:
+        assert_json(set_enabled(client, path, True), 200, "project")
+        state = assert_json(client.get(openspec), 200, "openspec_state")
+        archive = assert_json(client.get(f"{openspec}/archive"), 200, "openspec_archive")
+        for summary, detail_path, expected in (
+            (state, "changes/add-greeting", "2026-12-09"),
+            (state, "changes/native-date", "2026-12-09"),
+            (state, "changes/invalid-date", None),
+            (state, "changes/missing-date", None),
+            (archive, "archive/2026-12-20-old-change", "2026-12-09"),
+        ):
+            name = detail_path.rsplit("/", 1)[-1]
+            item = next(item for item in summary["changes"] if item["name"] == name)
+            detail = assert_json(
+                client.get(f"{openspec}/{detail_path}"), 200, "openspec_change_detail"
+            )
+            assert item.get("created") == detail.get("created") == expected
     finally:
         client.delete(path)
 

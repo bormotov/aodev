@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import Enum
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -48,6 +49,9 @@ class OpenSpecChangeSummary(BaseModel):
     )
     schema_: str | None = Field(
         None, alias="schema", description=("The change's declared schema, when present.")
+    )
+    created: date | None = Field(
+        None, description=("Declared creation date (YYYY-MM-DD), or null when unknown.")
     )
     artifacts: list[OpenspecArtifact]
     completed_tasks: int = Field(..., ge=0)

@@ -109,7 +109,8 @@ styling in `web/src/style.css`.
   its configuration snapshot, the Backends list, a selected backend, the Integrations catalog grouped into
   Native and MCP with selected native and MCP details, narrow viewport, Projects list and detail, project
   boards, linked task and session views, the Sessions Tasks column, Board Run actions, project deletion
-  confirmation, Skills management, Agent selection,
+  confirmation, the project OpenSpec navigator, detail and narrow layout, the OpenSpec session list,
+  tasks and narrow panel with icon commands, Skills management, Agent selection,
   inline board edit review with a long diff at desktop and narrow widths, task workers and expanded
   results with long summaries at desktop and narrow widths, the shared Finish dialog, and
   current attached Skill bodies across blue, brown and sand
@@ -161,8 +162,34 @@ Use Project settings in the project header or the sidebar menu to open the proje
 
 Tab addresses restore the selected project and destination on reload. Sessions includes agent
 memberships, message counts, activity and the same row menu as the sidebar. Sidebar filtering
-and pagination are independent. The project OpenSpec tab offers Refresh and change links.
-Chat actions are available from OpenSpec in the conversation panel.
+and pagination are independent.
+
+The project OpenSpec tab keeps a resizable Current and Archived navigator beside the selected
+change on wide screens and stacks them on narrow screens. Both groups start expanded, collapse
+independently and sort by declared creation date newest first with unknown dates last and full
+names as ties. Rows show a readable name and compact completed/total task count; archive date
+prefixes are hidden from the label while the title hint keeps the full archive identity and
+creation date. Filtering matches change names without reordering or regrouping, and the
+navigator scrolls independently of the reader. The separator supports pointer dragging, arrow
+keys, and Home or double-click reset, remembering its width under `aodev.openspecNavWidth`.
+Each group keeps its own loading, error and retry state so one failing list does not block the
+other. With no selection the detail pane prompts for a change, or shows an empty state when both
+groups are empty. Current change links are restorable project URLs and browser Back walks them;
+archive selection stays local. The detail pane shows compatibility, schema, goal, creation date
+and progress, artifact tabs with statuses, delta capability selection, manual refresh and a copy
+action for active changes. Tasks render once on the Tasks tab from the tasks artifact, preserving
+headings, nesting and API-matched read-only completion state including nonstandard markers. The
+reader wraps prose and long tokens while wide tables and code blocks scroll locally without
+widening the page. Project OpenSpec browsing creates no session and never offers chat actions.
+
+The OpenSpec conversation panel keeps sequential list and detail navigation with the archive on
+the list. Navigation and action controls are buttons, keeping change names, artifact tabs and
+content readable. All commands are icon-only buttons from the central Material Symbols map with
+localized titles, accessible names and keyboard focus hints; disabled commands stay unavailable
+with their reason visible and described. Commands use the ordinary turn path once with the
+current change name when applicable, keeping the agent-turn indicator and chat draft intact.
+Return, refresh and active change link copy are icon buttons that retain the session route
+history without submitting turns. Reads refresh on `openspec.updated` and on manual refresh.
 
 ## Inline board edit review
 

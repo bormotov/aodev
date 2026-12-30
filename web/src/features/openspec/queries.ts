@@ -1,14 +1,15 @@
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { ApiError, type createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import { type CalendarDate, parseCalendarDate } from "./calendarDate";
 
 type Api = ReturnType<typeof createApi>;
-export type OpenSpecState = components["schemas"]["OpenSpecState"];
-export type OpenSpecChangeDetail =
-  components["schemas"]["OpenSpecChangeDetail"];
-export type OpenSpecArtifactText =
-  components["schemas"]["OpenSpecArtifactText"];
-export type OpenSpecArchive = components["schemas"]["OpenSpecArchive"];
+function withCalendarDate<T extends { created?: string | null }>(
+  item: T,
+): Omit<T, "created"> & { created: CalendarDate | null } {
+  return { ...item, created: parseCalendarDate(item.created) };
+}
+
 type Artifact = components["parameters"]["openspecArtifactId"];
 
 const openspecPath =
@@ -90,7 +91,10 @@ export function useOpenSpecState(
           });
           if (!result.data)
             throw new ApiError(result.response.status, result.error);
-          return result.data;
+          return {
+            ...result.data,
+            changes: result.data.changes.map(withCalendarDate),
+          };
         }
       : skipToken,
     refetchOnMount: "always",
@@ -138,7 +142,7 @@ export function useOpenSpecChange(
                 });
             if (!result.data)
               throw new ApiError(result.response.status, result.error);
-            return result.data;
+            return withCalendarDate(result.data);
           }
         : skipToken,
     refetchOnMount: "always",
@@ -162,7 +166,10 @@ export function useOpenSpecArchive(
           });
           if (!result.data)
             throw new ApiError(result.response.status, result.error);
-          return result.data;
+          return {
+            ...result.data,
+            changes: result.data.changes.map(withCalendarDate),
+          };
         }
       : skipToken,
     refetchOnMount: "always",

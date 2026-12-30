@@ -3082,19 +3082,32 @@ details[open] > .transcript-disclosure .transcript-chevron {
 .openspec-changes,
 .openspec-tasks,
 .openspec-actions ul,
-.openspec-archive ul {
+.openspec-archive-list {
   list-style: none;
   margin: var(--space-3) 0 0;
   padding: 0;
   display: grid;
   gap: var(--space-2);
 }
-.openspec-changes li {
+.openspec-changes {
+  gap: 0;
+}
+.openspec-change-button {
   display: grid;
   gap: 0.25rem;
-  padding-block-end: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) 0;
+  border: 0;
   border-block-end: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
   overflow-wrap: anywhere;
+}
+.openspec-change-button:hover,
+.openspec-change-button:focus-visible {
+  background: var(--panel-muted);
 }
 .openspec-artifact-badges,
 .openspec-artifact-tabs,
@@ -3105,22 +3118,42 @@ details[open] > .transcript-disclosure .transcript-chevron {
   gap: 0.35rem;
   margin-block: var(--space-2);
 }
+.openspec-artifact-tabs .session-panel-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.openspec-artifact-status-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+.openspec-delta-tabs {
+  min-width: 0;
+  margin-inline: 0;
+  padding: 0;
+  border: 0;
+}
 .openspec-compatibility {
+  margin: 0 0 var(--space-2);
   color: var(--muted);
   font-size: var(--text-secondary);
 }
-.openspec-actions li,
-.openspec-archive li {
+.openspec-actions ul {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-2);
 }
 .openspec-actions li {
+  display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: var(--space-1);
+  margin: 0;
 }
 .openspec-action-reason {
+  max-width: 14rem;
   color: var(--muted);
   font-size: var(--text-secondary);
 }
@@ -3129,28 +3162,19 @@ details[open] > .transcript-disclosure .transcript-chevron {
   padding-top: var(--space-3);
   border-top: 1px solid var(--border);
 }
-.openspec-archive-groups {
-  display: grid;
-  gap: var(--space-3);
-}
-.openspec-archive-group h4 {
-  margin: 0 0 var(--space-1);
-  color: var(--muted);
-  font-size: var(--text-secondary);
-  font-weight: var(--weight-title);
-}
-.openspec-archive-group ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.openspec-archive-list {
+  margin-top: var(--space-2);
+  gap: 0;
 }
 .openspec-archive-row {
   border-radius: var(--radius-sm);
 }
 .openspec-archive-open {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
   width: 100%;
-  gap: 0.15rem;
   padding: var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
@@ -3164,18 +3188,268 @@ details[open] > .transcript-disclosure .transcript-chevron {
   background: var(--panel-muted);
 }
 .openspec-archive-name {
+  min-width: 0;
   font-weight: var(--weight-title);
+  overflow-wrap: anywhere;
 }
 .openspec-change {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+.openspec-change:focus-visible,
+.openspec-list:focus-visible,
+.openspec-detail-pane:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.openspec-change-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.openspec-change-header h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-ui);
+  font-weight: var(--weight-title);
+  overflow-wrap: anywhere;
+}
+.openspec-change-header .icon-btn {
+  flex: none;
+}
+.openspec-change-header .openspec-detail-actions {
+  margin: 0;
+  justify-content: flex-end;
+}
+.openspec-meta {
+  display: grid;
+  gap: 0.15rem;
+}
+.openspec-meta p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.openspec-meta .openspec-compatibility {
+  margin: 0;
 }
 .openspec-tasks li {
   display: flex;
   gap: 0.35rem;
   align-items: baseline;
+}
+.project-workspace > .page-content:has(.openspec-layout) {
+  overflow: hidden;
+}
+.openspec-layout {
+  display: grid;
+  grid-template-columns:
+    var(--openspec-nav-width, fit-content(18rem))
+    auto
+    minmax(0, 1fr);
+  gap: var(--space-4) var(--space-3);
+  align-items: stretch;
+  height: 100%;
+  min-height: 0;
+}
+.openspec-nav-pane,
+.openspec-detail-pane {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.openspec-nav-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-inline-end: var(--space-2);
+}
+.openspec-nav-heading h2 {
+  margin: 0;
+  font-size: var(--text-title);
+}
+.openspec-nav-filter {
+  margin: 0;
+}
+.openspec-nav-groups {
+  display: grid;
+  gap: var(--space-4);
+  align-content: start;
+}
+.openspec-nav-group-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.openspec-nav-group-heading h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.openspec-nav-disclosure {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.5rem;
+  height: 1.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.openspec-nav-disclosure:hover {
+  background: var(--panel-muted);
+  color: var(--ink);
+}
+.openspec-nav-disclosure:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.openspec-nav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+}
+.openspec-nav-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 0.2rem 0.35rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  text-decoration: none;
+  font-size: var(--text-secondary);
+  cursor: pointer;
+}
+.openspec-nav-open:hover {
+  background: var(--panel-muted);
+}
+.openspec-nav-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--panel-muted);
+}
+.openspec-nav-open[aria-current] {
+  background: var(--selected-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.openspec-nav-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.openspec-nav-count {
+  color: var(--muted);
+  font-size: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.openspec-nav-empty {
+  margin: var(--space-1) 0 0 1.75rem;
+}
+.openspec-nav-resizer {
+  position: relative;
+  justify-self: center;
+  align-self: stretch;
+  width: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+}
+.openspec-nav-resizer::before {
+  content: "";
+  position: absolute;
+  inset: 0 -6px;
+}
+.openspec-nav-resizer:hover,
+.openspec-nav-resizer:focus-visible {
+  background: var(--accent);
+}
+.openspec-nav-resizer:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.openspec-detail-pane {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.openspec-detail-heading {
+  align-items: center;
+}
+.openspec-detail-heading .openspec-detail-actions {
+  margin: 0;
+  justify-content: flex-end;
+}
+.openspec-reader {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.openspec-reader :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
+  max-width: var(--measure);
+}
+.openspec-reader :is(p, li) {
+  overflow-wrap: anywhere;
+}
+.openspec-reader .markdown-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.openspec-reader .markdown-table table {
+  min-width: max-content;
+}
+.openspec-reader .markdown-table :is(th, td) {
+  overflow-wrap: normal;
+}
+.openspec-reader pre,
+.openspec-reader .code-block {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.openspec-reader pre {
+  white-space: pre;
+}
+.openspec-reader :not(pre) > code {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 700px) {
+  .project-workspace > .page-content:has(.openspec-layout) {
+    overflow-y: auto;
+  }
+  .openspec-layout {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .openspec-nav-resizer {
+    display: none;
+  }
+  .openspec-nav-pane {
+    overflow: visible;
+    padding-inline-end: 0;
+    padding-block-end: var(--space-3);
+    border-block-end: 1px solid var(--border);
+  }
+  .openspec-detail-pane {
+    overflow: visible;
+  }
 }
 .board-column {
   min-width: 0;

@@ -314,7 +314,10 @@ change or file returns `404 openspec_change_not_found` or
 `404 openspec_file_not_found`. Reads resolve only inside the project's own
 `openspec` directory: store declarations, global defaults and symbolic links
 are not followed. A change's `.openspec.yaml` supplies `schema`, `created`,
-`goal` and `skip_specs`; unknown files and keys are ignored. A task is a
+`goal` and `skip_specs`; unknown files and keys are ignored. Active and archived
+summaries and details expose the declared `created` as an optional nullable
+calendar date (YYYY-MM-DD). Missing or invalid dates are unknown. The separate
+`modified_at` field is a timestamp. A task is a
 Markdown list item carrying a checkbox, and only `x` or `X` marks it complete.
 Artifact workflow status is derived only for `spec-driven`; other schemas
 report `unknown` status and still list the files. Reads are bounded in size.
@@ -702,8 +705,10 @@ stays HTTP-only:
 
 - `openspec-fixture` contains `openspec/changes/add-greeting/{proposal.md,design.md,tasks.md,specs/greeting/spec.md}`
   and `.openspec.yaml`. `tasks.md` has two complete and one open checkbox item
-  and one plain list item. `openspec/changes/archive/2026-01-01-old-change`
-  contains a proposal and a tasks file. The probe reports `2.5.0` here.
+  and one plain list item. The active changes cover quoted, unquoted, invalid
+  and absent creation dates. `openspec/changes/archive/2026-12-20-old-change`
+  contains a proposal and a tasks file and declares a creation date of
+  `2026-12-09`. The probe reports `2.5.0` here.
 - `openspec-fixture-unsupported` has the same layout, and its probe reports
   `1.16.1`.
 - `openspec-fixture-no-cli` has the same layout, and its probe is unavailable.

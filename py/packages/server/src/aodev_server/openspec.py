@@ -16,7 +16,7 @@ import stat
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,7 @@ _SAFE_ENVIRONMENT = frozenset(
     {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "USER", "SHELL"}
 )
 _TASK = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([^\]]*)\]\s*(.*?)\s*$")
+_CALENDAR_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _KNOWN_SCHEMA = "spec-driven"
 
 # The OpenSpec action catalog exposed by the state read. The command names match
@@ -388,12 +389,41 @@ def _modified_at(path: Path) -> str | None:
     return datetime.fromtimestamp(latest, tz=UTC).isoformat().replace("+00:00", "Z")
 
 
+class _MetadataLoader(yaml.SafeLoader):
+    """Keep other metadata readable when a YAML timestamp is invalid."""
+
+    def construct_timestamp(self, node: yaml.Node) -> date | None:
+        value = self.construct_scalar(node)
+        if not self.timestamp_regexp.fullmatch(value):
+            return None
+        try:
+            return self.construct_yaml_timestamp(node)
+        except ValueError:
+            return None
+
+
+_MetadataLoader.add_constructor("tag:yaml.org,2002:timestamp", _MetadataLoader.construct_timestamp)
+
+
+def _creation_date(value: object) -> date | None:
+    if isinstance(value, datetime):
+        return None
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str) and _CALENDAR_DATE.fullmatch(value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    return None
+
+
 def _metadata(change_dir: Path) -> dict[str, Any]:
     path = _safe_file(change_dir, ".openspec.yaml")
     if path is None:
         return {}
     try:
-        data = yaml.safe_load(_read_text(path))
+        data = yaml.load(_read_text(path), Loader=_MetadataLoader)
     except (OSError, yaml.YAMLError, OpenSpecFileNotFound):
         return {}
     return data if isinstance(data, dict) else {}
@@ -516,11 +546,12 @@ class OpenSpecReader:
         schema = schema if isinstance(schema, str) else None
         skip_specs = metadata.get("skip_specs") is True
         capabilities = _delta_capabilities(change_dir)
-        tasks, completed, total = _task_items(change_dir)
+        _, completed, total = _task_items(change_dir)
         return {
             "name": change_dir.name,
             "modified_at": _modified_at(change_dir),
             "schema": schema,
+            "created": _creation_date(metadata.get("created")),
             "artifacts": _artifact_payloads(
                 change_dir, schema=schema, skip_specs=skip_specs, capabilities=capabilities
             ),
@@ -553,7 +584,6 @@ class OpenSpecReader:
         metadata = _metadata(change_dir)
         schema = metadata.get("schema")
         schema = schema if isinstance(schema, str) else None
-        created = metadata.get("created")
         goal = metadata.get("goal")
         capabilities = _delta_capabilities(change_dir)
         tasks, completed, total = _task_items(change_dir)
@@ -561,7 +591,7 @@ class OpenSpecReader:
             "name": change_dir.name,
             "modified_at": _modified_at(change_dir),
             "schema": schema,
-            "created": created if isinstance(created, str) else None,
+            "created": _creation_date(metadata.get("created")),
             "goal": goal if isinstance(goal, str) else None,
             "skip_specs": metadata.get("skip_specs") is True,
             "artifacts": _artifact_payloads(

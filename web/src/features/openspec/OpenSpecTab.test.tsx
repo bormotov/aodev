@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import { resolveRoute, routeHref } from "../../app/routes";
 import { OpenSpecTab } from "./OpenSpecTab";
+import { ProjectOpenSpecView } from "./ProjectOpenSpecView";
+import { openspecArchiveKey, openspecStateKey } from "./queries";
 
 type State = components["schemas"]["OpenSpecState"];
 type Detail = components["schemas"]["OpenSpecChangeDetail"];
@@ -116,8 +124,15 @@ function standard(url: URL): Response {
       return json(archivedDetail);
     case `${changePath}/artifacts/proposal`:
       return json({ path: "proposal.md", text: "# Proposal\n\nAdd it." });
+    case `${changePath}/artifacts/tasks`:
+      return json({
+        path: "tasks.md",
+        text: "- [ ] First step\n- [ ] Second step\n",
+      });
     case `${archivedPath}/artifacts/proposal`:
       return json({ path: "proposal.md", text: "# Archived proposal" });
+    case `${archivedPath}/artifacts/tasks`:
+      return json({ path: "tasks.md", text: "- [ ] Done\n" });
     default:
       return json({ code: "not_found", title: "Not found" }, 404);
   }
@@ -136,39 +151,39 @@ function setup(
     defaultOptions: { queries: { retry: false } },
   });
   const submitText = vi.fn();
+  const props = {
+    connection,
+    workspaceId,
+    projectId,
+    changeName,
+    changeHref: (name: string) =>
+      inProject
+        ? routeHref({
+            name: "project-workspace",
+            projectId,
+            tab: "openspec",
+            changeName: name,
+          })
+        : `#/sessions/s1/panel/openspec/changes/${encodeURIComponent(name)}`,
+    openspecHref: inProject
+      ? routeHref({ name: "project-workspace", projectId, tab: "openspec" })
+      : "#/sessions/s1/panel/openspec",
+    onUnauthorized: vi.fn(),
+  };
   render(
     <QueryClientProvider client={cache}>
-      <OpenSpecTab
-        connection={connection}
-        workspaceId={workspaceId}
-        projectId={projectId}
-        projectName="Research"
-        changeName={changeName}
-        changeHref={(name) =>
-          inProject
-            ? routeHref({
-                name: "project-workspace",
-                projectId,
-                tab: "openspec",
-                changeName: name,
-              })
-            : `#/sessions/s1/panel/openspec/changes/${encodeURIComponent(name)}`
-        }
-        openspecHref={
-          inProject
-            ? routeHref({
-                name: "project-workspace",
-                projectId,
-                tab: "openspec",
-              })
-            : "#/sessions/s1/panel/openspec"
-        }
-        submitText={inProject ? undefined : submitText}
-        onUnauthorized={vi.fn()}
-      />
+      {inProject ? (
+        <ProjectOpenSpecView {...props} />
+      ) : (
+        <OpenSpecTab
+          {...props}
+          projectName="Research"
+          submitText={submitText}
+        />
+      )}
     </QueryClientProvider>,
   );
-  return { submitText, fetch };
+  return { submitText, fetch, cache };
 }
 
 afterEach(() => {
@@ -214,39 +229,44 @@ it("renders a selected change with tasks, skipped specs and unknown schema", asy
   expect(
     await screen.findByRole("heading", { name: "add greeting" }),
   ).toBeInTheDocument();
-  expect(screen.getByText("First step")).toBeInTheDocument();
+  expect(screen.queryByText("First step")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: /Tasks/ }));
+  expect(await screen.findByText("First step")).toBeInTheDocument();
   expect(screen.getByText("Second step")).toBeInTheDocument();
-  const taskBoxes = screen
-    .getByRole("heading", { name: "Tasks" })
-    .nextElementSibling?.querySelectorAll<HTMLInputElement>(
-      "input[type='checkbox']",
-    );
-  expect(Array.from(taskBoxes ?? []).map((box) => box.checked)).toEqual([
-    true,
-    false,
-  ]);
-  expect(Array.from(taskBoxes ?? []).every((box) => box.disabled)).toBe(true);
+  const taskBoxes = Array.from(
+    document.querySelectorAll<HTMLInputElement>(
+      ".openspec-artifact input[type='checkbox']",
+    ),
+  );
+  expect(taskBoxes.map((box) => box.checked)).toEqual([true, false]);
+  expect(taskBoxes.every((box) => box.disabled)).toBe(true);
   expect(screen.getAllByText("Specs").length).toBeGreaterThan(0);
   expect(screen.getAllByText("unknown").length).toBeGreaterThan(0);
 });
 
-it("reports an unsupported CLI as a load problem", async () => {
-  setup((url) =>
-    url.pathname === base
-      ? Response.json(
-          {
-            status: 409,
-            code: "openspec_version_unsupported",
-            title: "OpenSpec version unsupported",
-            detail:
-              "OpenSpec CLI version 1.16.1 is outside the supported range >=2.5.0 <2.6.0.",
-          },
-          {
-            status: 409,
-            headers: { "Content-Type": "application/problem+json" },
-          },
-        )
-      : standard(url),
+it.each([
+  false,
+  true,
+])("reports compatibility errors (project=%s)", async (inProject) => {
+  setup(
+    (url) =>
+      url.pathname === base
+        ? Response.json(
+            {
+              status: 409,
+              code: "openspec_version_unsupported",
+              title: "OpenSpec version unsupported",
+              detail:
+                "OpenSpec CLI version 1.16.1 is outside the supported range >=2.5.0 <2.6.0.",
+            },
+            {
+              status: 409,
+              headers: { "Content-Type": "application/problem+json" },
+            },
+          )
+        : standard(url),
+    undefined,
+    inProject,
   );
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent(/1\.16\.1/);
@@ -290,8 +310,11 @@ it("submits available actions and explains unavailable ones", async () => {
 it("appends the selected change to change actions", async () => {
   const { submitText } = setup(standard, "add greeting");
   const apply = await screen.findByRole("button", { name: "Apply" });
+  expect(apply).toHaveAttribute("title", "Apply: /opsx-apply add greeting");
   fireEvent.click(apply);
-  expect(submitText).toHaveBeenCalledWith("/opsx-apply add greeting");
+  expect(submitText).toHaveBeenCalledExactlyOnceWith(
+    "/opsx-apply add greeting",
+  );
 });
 
 it("copies a link that resolves back to the change", async () => {
@@ -318,7 +341,8 @@ it("loads an archived change", async () => {
   expect(
     await screen.findByRole("heading", { name: "old change" }),
   ).toBeInTheDocument();
-  expect(screen.getByText("Done")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: /Tasks/ }));
+  expect(await screen.findByText("Done")).toBeInTheDocument();
 });
 
 it("refreshes the open artifact and reads archives without chat actions", async () => {
@@ -341,12 +365,8 @@ it("refreshes the open artifact and reads archives without chat actions", async 
   expect(
     screen.queryByRole("button", { name: "Apply" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "All changes" })).toHaveAttribute(
-    "href",
-    "#/projects/project-a/openspec",
-  );
   revised = true;
-  fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   expect(
     await screen.findByRole("heading", { name: "Revised proposal" }),
   ).toBeInTheDocument();
@@ -354,9 +374,126 @@ it("refreshes the open artifact and reads archives without chat actions", async 
   expect(
     await screen.findByRole("heading", { name: "Archived proposal" }),
   ).toBeInTheDocument();
-  expect(screen.getByText("Done")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.click(screen.getByRole("link", { name: /add greeting/ }));
   expect(
     await screen.findByRole("heading", { name: "Revised proposal" }),
   ).toBeInTheDocument();
+});
+
+it.each([
+  false,
+  true,
+])("displays the declared day (project=%s)", async (inProject) => {
+  setup(standard, "add greeting", inProject);
+  expect(await screen.findByText("Created 2026-12-09")).toBeInTheDocument();
+});
+
+it("normalizes dates at the shared response boundary", async () => {
+  const { cache } = setup(
+    (url) => {
+      if (url.pathname === changePath)
+        return json({ ...detail, created: "2026-02-30" });
+      if (url.pathname === `${base}/archive`)
+        return json({
+          changes: [{ ...archive.changes[0], created: "2026-12-09T00:00:00Z" }],
+        });
+      return standard(url);
+    },
+    "add greeting",
+    true,
+  );
+  await screen.findByRole("heading", { name: "add greeting" });
+  await screen.findByRole("button", { name: /old change/ });
+  expect(screen.queryByText(/^Created /)).not.toBeInTheDocument();
+  const keys = [connection.baseUrl, workspaceId, projectId] as const;
+  expect(cache.getQueryData(openspecStateKey(...keys))).toMatchObject({
+    changes: [{ created: null }],
+  });
+  expect(cache.getQueryData(openspecArchiveKey(...keys))).toMatchObject({
+    changes: [{ created: null }],
+  });
+});
+
+it("renders icon-only commands and navigation buttons with accessible names", async () => {
+  const { submitText } = setup();
+  const apply = await screen.findByRole("button", { name: "Apply" });
+  expect(apply).toHaveAttribute("title", "Apply: /opsx-apply");
+  expect(apply).toHaveTextContent("");
+  expect(apply.querySelector(".material-symbol")).toBeInTheDocument();
+  expect(apply).toHaveClass("icon-btn");
+
+  const archiveButton = screen.getByRole("button", { name: "Archive" });
+  expect(archiveButton).toBeDisabled();
+  expect(archiveButton).toHaveTextContent("");
+  expect(archiveButton).toHaveAttribute(
+    "title",
+    "Unavailable: No command template named opsx-archive.",
+  );
+  const reason = screen.getByText(/No command template named opsx-archive/);
+  expect(archiveButton).toHaveAttribute("aria-describedby", reason.id);
+  expect(archiveButton.querySelector(".material-symbol")).toBeInTheDocument();
+  fireEvent.click(archiveButton);
+  expect(submitText).not.toHaveBeenCalled();
+
+  const row = screen.getByRole("button", { name: /add greeting/ });
+  expect(row).toHaveTextContent("add greeting");
+  expect(
+    screen.queryByRole("link", { name: /add greeting/ }),
+  ).not.toBeInTheDocument();
+  const archiveRow = screen.getByRole("button", { name: /old change/ });
+  expect(archiveRow).toHaveAttribute("title", "old change");
+});
+
+it("navigates detail, archive, copy and refresh with icon buttons without turns", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "#/sessions/s1/panel/openspec/changes/add%20greeting",
+  );
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  const { submitText, fetch } = setup(standard, "add greeting");
+  const back = await screen.findByRole("button", { name: "All changes" });
+  const refresh = screen.getByRole("button", { name: "Refresh" });
+  const copy = screen.getByRole("button", { name: "Copy change link" });
+  for (const button of [back, refresh, copy]) {
+    expect(button).toHaveTextContent("");
+    expect(button).toHaveClass("icon-btn");
+    expect(button.querySelector(".material-symbol")).toBeInTheDocument();
+  }
+  fireEvent.click(copy);
+  await waitFor(() => expect(writeText).toHaveBeenCalled());
+  const proposalCalls = fetch.mock.calls.filter(
+    ([request]) =>
+      new URL(request.url).pathname === `${changePath}/artifacts/proposal`,
+  ).length;
+  fireEvent.click(refresh);
+  await waitFor(() =>
+    expect(
+      fetch.mock.calls.filter(
+        ([request]) =>
+          new URL(request.url).pathname === `${changePath}/artifacts/proposal`,
+      ).length,
+    ).toBeGreaterThan(proposalCalls),
+  );
+  expect(submitText).not.toHaveBeenCalled();
+  fireEvent.click(back);
+  expect(window.location.hash).toBe("#/sessions/s1/panel/openspec");
+  expect(submitText).not.toHaveBeenCalled();
+  cleanup();
+
+  setup();
+  fireEvent.click(await screen.findByRole("button", { name: /old change/ }));
+  expect(
+    await screen.findByRole("heading", { name: "old change" }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: /Tasks/ })).toHaveTextContent("Tasks");
+  fireEvent.click(screen.getByRole("button", { name: "All changes" }));
+  expect(
+    await screen.findByRole("button", { name: /add greeting/ }),
+  ).toBeInTheDocument();
+  expect(submitText).not.toHaveBeenCalled();
 });

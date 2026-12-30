@@ -35,6 +35,9 @@ function setup(
     workspace?: string;
     boardEnabled?: boolean;
     unavailable?: boolean;
+    openspecEnabled?: boolean;
+    directory?: string | null;
+    capabilities?: string[];
   } = {},
 ) {
   window.history.replaceState(null, "", hash);
@@ -49,8 +52,46 @@ function setup(
         ...project,
         workspace_id: workspace,
         board_enabled: options.boardEnabled ?? true,
+        openspec_enabled: options.openspecEnabled ?? true,
+        directory:
+          options.directory === undefined
+            ? project.directory
+            : options.directory,
       });
     }
+    if (path === `${detailPath}/openspec`)
+      return Response.json({
+        compatibility: { supported: true, supported_range: ">=2.5.0 <2.6.0" },
+        changes: [],
+        actions: [
+          {
+            id: "apply",
+            label: "Apply",
+            command: "/opsx-apply",
+            available: true,
+          },
+        ],
+      });
+    if (path === `${detailPath}/openspec/archive`)
+      return Response.json({ changes: [] });
+    if (path === `${detailPath}/openspec/changes/add-greeting`)
+      return Response.json({
+        name: "add-greeting",
+        created: "2026-12-09",
+        artifacts: [{ id: "proposal", status: "done", present: true }],
+        tasks: [],
+        delta_capabilities: [],
+        completed_tasks: 0,
+        total_tasks: 0,
+        skip_specs: false,
+      });
+    if (
+      path === `${detailPath}/openspec/changes/add-greeting/artifacts/proposal`
+    )
+      return Response.json({
+        path: "proposal.md",
+        text: "# Greeting proposal",
+      });
     if (path.endsWith("/board"))
       return Response.json({
         project_id: project.id,
@@ -84,7 +125,11 @@ function setup(
     >
       <ProjectWorkspace
         route={resolveRoute(hash) as ProjectWorkspaceRoute}
-        connection={{ ...connection, active_workspace_id: workspace }}
+        connection={{
+          ...connection,
+          active_workspace_id: workspace,
+          capabilities: options.capabilities ?? connection.capabilities,
+        }}
         onUnauthorized={() => {}}
       />
     </QueryClientProvider>,
@@ -98,6 +143,45 @@ beforeEach(() => {
     getItem: (key: string) => data.get(key) ?? null,
     setItem: (key: string, value: string) => data.set(key, value),
   });
+});
+
+it.each([
+  { openspecEnabled: false },
+  { directory: null },
+  { capabilities: ["projects", "project-kanban-board"] },
+])("gates direct OpenSpec links without sending reads (%j)", async (options) => {
+  const fetch = setup("#/projects/p/openspec/changes/add-greeting", options);
+  await screen.findByText(/OpenSpec support is unavailable/);
+  expect(
+    screen.queryByRole("link", { name: "OpenSpec" }),
+  ).not.toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("opens a project change directly and only reads project resources", async () => {
+  const fetch = setup("#/projects/p/openspec/changes/add-greeting");
+  expect(
+    await screen.findByRole("heading", { name: "Greeting proposal" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Created 2026-12-09")).toBeInTheDocument();
+  expect(
+    screen.getByRole("searchbox", { name: "Filter changes" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("complementary", { name: "Changes" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Apply" }),
+  ).not.toBeInTheDocument();
+  expect(
+    fetch.mock.calls.every(
+      ([request]) =>
+        request.method === "GET" &&
+        new URL(request.url).pathname.startsWith(
+          "/v1/workspaces/workspace-a/projects/p",
+        ),
+    ),
+  ).toBe(true);
 });
 
 afterEach(() => {

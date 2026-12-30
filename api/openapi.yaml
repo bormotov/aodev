@@ -4191,6 +4191,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OpenSpecState'
+              example:
+                compatibility: {supported: true, supported_range: ">=2.5.0 <2.6.0"}
+                changes:
+                  - name: add-greeting
+                    created: '2026-12-09'
+                    artifacts: []
+                    completed_tasks: 0
+                    total_tasks: 0
+                actions: []
         '400':
           description: Invalid request (validation_error)
           content:
@@ -4234,6 +4243,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OpenSpecChangeDetail'
+              example:
+                name: add-greeting
+                created: '2026-12-09'
+                artifacts: []
+                tasks: []
+                delta_capabilities: []
+                skip_specs: false
+                completed_tasks: 0
+                total_tasks: 0
         '400':
           description: Invalid request (validation_error)
           content:
@@ -4361,6 +4379,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OpenSpecArchive'
+              example:
+                changes:
+                  - name: 2026-12-20-add-greeting
+                    created: '2026-12-09'
+                    artifacts: []
+                    completed_tasks: 0
+                    total_tasks: 0
         '400':
           description: Invalid request (validation_error)
           content:
@@ -12493,6 +12518,10 @@ components:
           format: date-time
         schema:
           type: [string, 'null']
+        created:
+          type: [string, 'null']
+          format: date
+          description: Declared creation date (YYYY-MM-DD), or null when unknown.
         artifacts:
           type: array
           items:
@@ -12518,6 +12547,8 @@ components:
           type: [string, 'null']
         created:
           type: [string, 'null']
+          format: date
+          description: Declared creation date (YYYY-MM-DD), or null when unknown.
         goal:
           type: [string, 'null']
         skip_specs:

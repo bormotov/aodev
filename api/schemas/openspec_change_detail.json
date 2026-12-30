@@ -35,7 +35,9 @@
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "format": "date",
+      "description": "Declared creation date (YYYY-MM-DD), or null when unknown."
     },
     "goal": {
       "type": [
