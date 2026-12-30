@@ -19,6 +19,7 @@ from aodev_core.authors import (
     local_human_author,
     runtime_author,
 )
+from aodev_core.board_relations import BoardDependencyCycle, RelationOutcome
 from aodev_core.domain import (
     AgentConfig,
     AssistantMessage,
@@ -88,6 +89,8 @@ from aodev_core.participant_context import LOAD_SKILL_AUTHOR, LogSnapshot, proje
 from aodev_core.protocols import (
     BoardEditApprovalHandler,
     BoardEditReviewTool,
+    BoardRelationApprovalHandler,
+    BoardRelationReviewTool,
     Clock,
     IdGenerator,
     InferenceBackend,
@@ -696,6 +699,22 @@ class AgentLoop:
                 ):
                     try:
                         reviewed_result = await self._review_board_edit(
+                            resolved[0],
+                            labeled_call,
+                            resolved[1],
+                            session_id=session_id,
+                            turn_id=resolved_turn_id,
+                            participant_id=agent_participant_id,
+                        )
+                    except (ToolApprovalDenied, ToolArgumentError) as exc:
+                        resolved = exc
+                elif (
+                    not isinstance(resolved, Exception)
+                    and isinstance(resolved[0], BoardRelationReviewTool)
+                    and resolved[0].relation_review_required(labeled_call)
+                ):
+                    try:
+                        reviewed_result = await self._review_board_relation(
                             resolved[0],
                             labeled_call,
                             resolved[1],
@@ -1356,6 +1375,22 @@ class AgentLoop:
                             except (ToolApprovalDenied, ToolArgumentError) as exc:
                                 resolved = exc
                         elif (
+                            not isinstance(resolved, Exception)
+                            and isinstance(resolved[0], BoardRelationReviewTool)
+                            and resolved[0].relation_review_required(labeled_call)
+                        ):
+                            try:
+                                reviewed_result = await self._review_board_relation(
+                                    resolved[0],
+                                    labeled_call,
+                                    resolved[1],
+                                    session_id=session_id,
+                                    turn_id=turn_id,
+                                    participant_id=participant_id,
+                                )
+                            except (ToolApprovalDenied, ToolArgumentError) as exc:
+                                resolved = exc
+                        elif (
                             self._tool_approval_handler is not None
                             and participant_id is not None
                             and not isinstance(resolved, Exception)
@@ -1536,6 +1571,56 @@ class AgentLoop:
         if isinstance(self._sessions, TaskSessionLinkStore):
             links = await board_tool_session_references(self._sessions, [receipt.card.id])
             payload["linked_sessions"] = links[receipt.card.id]
+        return ToolResult(call.id, json.dumps(payload, ensure_ascii=False), tool_author)
+
+    async def _review_board_relation(
+        self,
+        tool: BoardRelationReviewTool,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str | None,
+    ) -> ToolResult:
+        handler = self._tool_approval_handler
+        if participant_id is None or not isinstance(handler, BoardRelationApprovalHandler):
+            raise ToolArgumentError("This relation change requires an interactive user approval.")
+        try:
+            review = await tool.prepare_relation_review(call, self._ids.new_id())
+        except BoardDependencyCycle as exc:
+            payload = {
+                "code": "board_dependency_cycle",
+                "cycle": [{"id": step.id, "title": step.title} for step in exc.cycle],
+            }
+            return ToolResult(call.id, json.dumps(payload, ensure_ascii=False), tool_author)
+        resolution = await handler.approve_board_relation(
+            call,
+            tool_author,
+            session_id=session_id,
+            turn_id=turn_id,
+            participant_id=participant_id,
+            workspace_id=tool.workspace_id,
+            review=review,
+        )
+        payload = asdict(resolution.preview)
+        payload["outcome"] = resolution.outcome.value
+        if resolution.outcome is RelationOutcome.STALE:
+            if resolution.cycle:
+                return ToolResult(
+                    call.id,
+                    json.dumps(
+                        {
+                            "code": "board_dependency_cycle",
+                            "cycle": [
+                                {"id": step.id, "title": step.title} for step in resolution.cycle
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    tool_author,
+                )
+            raise ToolApprovalDenied("The relation changed. Read the board again.")
         return ToolResult(call.id, json.dumps(payload, ensure_ascii=False), tool_author)
 
     def _resolve_tool(

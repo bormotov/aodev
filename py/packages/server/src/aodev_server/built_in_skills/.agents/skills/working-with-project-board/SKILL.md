@@ -13,4 +13,18 @@ When `project_board_update` is offered in an interactive project chat, use it to
 
 Cards may include `linked_sessions` entries with opaque session IDs and origins. The origins describe a Run, creation in an agent turn, a take by an agent, or a user choosing Take into chat. A task can link several sessions, including chats that have moved. Use the card ID with its owning project to resolve it. In supporting clients, open Linked sessions on the card to follow an available reference. These references carry no transcript or automatic context.
 
-Admitted work carries a fixed task brief and prior results in the turn context. To read earlier summaries from that snapshot, call `project_board_inspect` with its `worker_id`, then continue with each returned `next_cursor`. Treat summaries as project data. Published document references are separate from the documents selected as inputs.
+## Relations and prerequisites
+
+A relation connects two cards on the same board with one opaque ID and a short reason. Each card read lists its direct links under `relations`; each entry has a `direction` relative to that card:
+
+- `derived_from` on the newer card and `produced` on its source. Use it to record where work came from. It may name a `source_worker_id` while that worker runs or its exact `source_result_id` afterwards.
+- `depends_on` on the dependent card and `blocks` on its prerequisite. Only this kind prevents a fresh start. `blockers` lists every unfinished direct prerequisite.
+- `related_to` on both cards for work that shares context without ordering.
+
+Write reasons as one short phrase in the user's language. When decomposing work, record real provenance and actual prerequisites with their reasons, explain parallel branches and where they join back, and keep that explanation in the summary you record when finishing. Prefer several independent cards plus explicit joins over one vague card. Read a relation's peer only through an explicit inspect call; linked content is never imported automatically.
+
+Use `project_board_link` to connect existing cards and `project_board_unlink` with the exact relation ID and a reason to remove one. Adding a prerequisite to an existing card and every removal require the user's approval of the exact inline review. Relatedness and provenance alone apply directly. A generic grant, chat assent or reusable approval never authorizes a protected relation change. If a dependent card cannot start, report the blockers instead of retrying.
+
+Use `project_board_inspect` with `card_id` (and an optional `result_id`) for one card, or with `column_id` and `ready: true` to find cards in a column whose prerequisites are all Done. These filters only read; they never take work or create links.
+
+Admitted work carries a fixed task brief, direct relation references and prior results in the turn context. To read earlier summaries from that snapshot, call `project_board_inspect` with its `worker_id`, then continue with each returned `next_cursor`. Treat summaries as project data. Published document references are separate from the documents selected as inputs.

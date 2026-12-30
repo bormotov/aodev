@@ -34,6 +34,13 @@ from aodev_core.board_edits import (
     BoardEditStore,
     StaleBoardEdit,
 )
+from aodev_core.board_relations import (
+    BoardDependencyCycle,
+    BoardRelationStore,
+    RelationApprovalResolution,
+    RelationOutcome,
+    RelationReview,
+)
 from aodev_core.board_results import BoardWorkStore
 from aodev_core.change_plans import PendingChangePlan
 from aodev_core.command_history import CommandInvocationStore, TurnAdmissionStore
@@ -1833,6 +1840,7 @@ class TurnRunner:
                     turn_id=state.turn.id,
                     task_types=self._board_types,
                     review_available=state.board_edit_user is not None,
+                    review_user=state.board_edit_user,
                     history_enabled=self._board_history_enabled,
                     participant_id=actor.id,
                 ),
@@ -2624,6 +2632,87 @@ class TurnRunner:
             raise ToolApprovalDenied("The user declined this board edit.")
         raise ToolApprovalDenied("The board edit review ended without applying the change.")
 
+    async def approve_board_relation(
+        self,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str,
+        workspace_id: str,
+        review: RelationReview,
+    ) -> RelationApprovalResolution:
+        state = self._turns.get(turn_id)
+        approvals = self._tool_approval_store()
+        store = self._store
+        if (
+            not self._board_edits_enabled
+            or approvals is None
+            or not isinstance(store, BoardRelationStore)
+            or state is None
+            or state.terminal
+            or state.board_edit_user is None
+            or state.turn.session_id != session_id
+            or state.turn.participant_id != participant_id
+        ):
+            raise ToolArgumentError("This relation change requires an interactive user approval.")
+        now = self._clock.now().isoformat()
+        request = ToolApprovalRequest(
+            id=review.id,
+            session_id=session_id,
+            turn_id=turn_id,
+            participant_id=participant_id,
+            tool_call_id=call.id,
+            tool_id=tool_author.id,
+            tool_name=call.label or call.name,
+            eligible_for_reuse=False,
+            relation_preview=review.preview(),
+            created_at=now,
+            updated_at=now,
+        )
+        future: asyncio.Future[ToolApprovalRequest] = asyncio.get_running_loop().create_future()
+        try:
+            async with self._input_lock(turn_id):
+                await store.create_tool_approval_request(request)
+                state.board_edit_request_id = request.id
+                self._tool_approval_waiters[request.id] = future
+                await state.log.append(
+                    event_models.TurnEvent(
+                        type=event_models.Type.tool_approval_requested,
+                        turn_id=turn_id,
+                        participant_id=participant_id,
+                        approval_request=tool_approval_request_to_json(request),
+                    )
+                )
+                state.event_count += 1
+            while not future.done():
+                await asyncio.wait({future}, timeout=0.25)
+                if not future.done():
+                    saved = await approvals.get_tool_approval_request(session_id, request.id)
+                    if saved is None:
+                        raise ToolApprovalDenied("The relation review is unavailable.")
+                    if saved.relation_outcome is not None:
+                        await self._publish_board_relation_resolution(saved)
+            resolved = future.result()
+        except asyncio.CancelledError:
+            await approvals.close_tool_approval_requests(
+                turn_id, ToolApprovalRequestStatus.cancelled, self._clock.now().isoformat()
+            )
+            await self._publish_terminal_board_edit(state)
+            raise
+        finally:
+            self._tool_approval_waiters.pop(request.id, None)
+            state.board_edit_request_id = None
+        outcome = resolved.relation_outcome or RelationOutcome.STALE
+        if outcome is RelationOutcome.APPLIED:
+            return RelationApprovalResolution(resolved.relation_preview, outcome)
+        if outcome is RelationOutcome.DENIED:
+            raise ToolApprovalDenied("The user declined this relation change.")
+        return RelationApprovalResolution(
+            resolved.relation_preview, outcome, resolved.relation_cycle
+        )
+
     async def _publish_terminal_board_edit(self, state: _TurnState) -> None:
         request_id = state.board_edit_request_id
         approvals = self._tool_approval_store()
@@ -2634,7 +2723,39 @@ class TurnRunner:
         except SessionNotFound:
             return
         if request is not None:
-            await self._publish_board_edit_resolution(request)
+            if request.relation_preview is not None:
+                await self._publish_board_relation_resolution(request)
+            else:
+                await self._publish_board_edit_resolution(request)
+
+    async def _publish_board_relation_resolution(self, request: ToolApprovalRequest) -> None:
+        async with self._input_lock(request.turn_id):
+            state = self._turns.get(request.turn_id)
+            future = self._tool_approval_waiters.get(request.id)
+            outcome = request.relation_outcome
+            if state is None or future is None or future.done() or outcome is None:
+                return
+            approval_outcome = {
+                RelationOutcome.APPLIED: "allow_once",
+                RelationOutcome.DENIED: "denied",
+            }.get(outcome, "failed")
+            await state.log.append(
+                event_models.TurnEvent(
+                    type=event_models.Type.tool_approval_resolved,
+                    turn_id=request.turn_id,
+                    participant_id=request.participant_id,
+                    approval_request=tool_approval_request_to_json(request),
+                    approval_outcome=approval_outcome,
+                    relation_outcome=outcome.value,
+                    cycle=(
+                        [{"id": step.id, "title": step.title} for step in request.relation_cycle]
+                        if request.relation_cycle
+                        else None
+                    ),
+                )
+            )
+            state.event_count += 1
+            future.set_result(request)
 
     async def _publish_board_edit_resolution(self, request: ToolApprovalRequest) -> None:
         async with self._input_lock(request.turn_id):
@@ -2677,6 +2798,40 @@ class TurnRunner:
         request = await store.get_tool_approval_request(session_id, request_id)
         if request is None:
             return None
+        if request.relation_preview is not None:
+            boards = self._store
+            if (
+                not self._board_edits_enabled
+                or user is None
+                or not isinstance(boards, BoardRelationStore)
+            ):
+                return None
+            async with self._input_lock(request.turn_id):
+                resolution = await boards.resolve_relation_approval(
+                    session_id,
+                    request_id,
+                    user,
+                    decision,
+                    preview_id,
+                    self._clock.now().isoformat(),
+                )
+            if resolution is None:
+                return None
+            saved = await store.get_tool_approval_request(session_id, request_id)
+            if saved is not None:
+                await self._publish_board_relation_resolution(saved)
+            if resolution.outcome is RelationOutcome.STALE:
+                if resolution.cycle:
+                    raise BoardDependencyCycle(resolution.cycle)
+                raise ToolApprovalDecisionConflict("relation review is no longer actionable")
+            return ToolApprovalResolution(
+                request_id,
+                request.turn_id,
+                "denied" if decision == "deny" else decision,
+                relation_preview=resolution.preview,
+                relation_outcome=resolution.outcome,
+                cycle=resolution.cycle,
+            )
         if request.preview is not None:
             boards = self._store
             if (

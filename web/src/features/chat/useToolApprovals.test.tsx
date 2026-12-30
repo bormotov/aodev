@@ -448,3 +448,118 @@ it("surfaces a history read error and clears it on retry", async () => {
   expect(result.current.historyError).toBe("");
   expect(result.current.reviews).toEqual([review()]);
 });
+
+const relationPreview = {
+  kind: "board_relation" as const,
+  preview_id: "relation-preview-1",
+  project_id: "project-1",
+  project_name: "Release plan",
+  agent_id: "agent-1",
+  agent_name: "Writer",
+  operation: "add" as const,
+  subject: { id: "card-a", title: "Dependent", column_id: "backlog" },
+  object: { id: "card-b", title: "Prerequisite", column_id: "doing" },
+  subject_revision: 2,
+  object_revision: 1,
+  relation_kind: "depends_on" as const,
+  direction: "depends_on" as const,
+  reason: "Needed for the plan.",
+  blocking_effect: "adds_prerequisite" as const,
+};
+
+function relationRequest(): ToolApprovalRequest {
+  const item = request({
+    id: "relation-1",
+    tool_id: "project_board_link",
+    tool_name: "project_board_link",
+    eligible_for_reuse: false,
+  });
+  delete item.preview;
+  item.relation_preview = relationPreview;
+  return item;
+}
+
+it("submits the exact relation preview for denial and records the outcome", async () => {
+  const get = vi.fn(async (path: string) =>
+    path.endsWith("/tool-approval-requests")
+      ? { data: { items: [relationRequest()] } }
+      : { data: { items: [], next_cursor: null } },
+  );
+  const post = vi.fn(async () => ({
+    data: {
+      request_id: "relation-1",
+      turn_id: "turn-1",
+      outcome: "denied",
+      relation_preview: relationPreview,
+      relation_outcome: "denied",
+    },
+    response: { ok: true, status: 202 },
+  }));
+  const { result } = setup({ get, post });
+  await waitFor(() => expect(result.current.pending).toHaveLength(1));
+
+  await act(async () => {
+    await result.current.answer("relation-1", "deny");
+  });
+
+  expect(post).toHaveBeenCalledWith(
+    "/sessions/{session_id}/tool-approvals/{request_id}/answer",
+    {
+      params: { path: { session_id: "s1", request_id: "relation-1" } },
+      body: { decision: "deny", preview_id: "relation-preview-1" },
+    },
+  );
+  expect(result.current.relationReviews[0]?.outcome).toBe("denied");
+  expect(result.current.pending).toHaveLength(0);
+});
+
+it("refuses reusable or malformed relation decisions without posting", async () => {
+  const malformed = relationRequest();
+  malformed.id = "relation-2";
+  malformed.relation_preview = undefined;
+  const get = vi.fn(async (path: string) =>
+    path.endsWith("/tool-approval-requests")
+      ? { data: { items: [relationRequest(), malformed] } }
+      : { data: { items: [], next_cursor: null } },
+  );
+  const post = vi.fn();
+  const { result } = setup({ get, post });
+  await waitFor(() => expect(result.current.pending).toHaveLength(2));
+
+  await act(async () => {
+    await result.current.answer("relation-1", "allow_in_session");
+    await result.current.answer("relation-2", "allow_once");
+  });
+
+  expect(post).not.toHaveBeenCalled();
+  expect(result.current.errors["relation-1"]).toBe(
+    ui.boardEditReusableUnavailable,
+  );
+  expect(result.current.errors["relation-2"]).toBe(
+    ui.boardRelationPreviewUnavailable,
+  );
+});
+
+it("surfaces a cycle conflict and closes the pending relation", async () => {
+  const get = vi.fn(async (path: string) =>
+    path.endsWith("/tool-approval-requests")
+      ? { data: { items: [relationRequest()] } }
+      : { data: { items: [], next_cursor: null } },
+  );
+  const post = vi.fn(async () => ({
+    response: { ok: false, status: 409 },
+    error: {
+      code: "board_dependency_cycle",
+      detail: "The reviewed dependency now closes a directed cycle.",
+    },
+  }));
+  const { result } = setup({ get, post });
+  await waitFor(() => expect(result.current.pending).toHaveLength(1));
+
+  await act(async () => {
+    await result.current.answer("relation-1", "allow_once");
+  });
+
+  expect(result.current.pending).toHaveLength(0);
+  expect(result.current.errors["relation-1"]).toContain("cycle");
+});

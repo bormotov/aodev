@@ -341,7 +341,9 @@ describe("board edit transcript planning", () => {
     expect(plan.byMessage.get("message-1")?.get("call-1")).toHaveLength(1);
     expect(
       plan.unplaced.map((entry) =>
-        entry.kind === "terminal" ? entry.review.request_id : entry.request.id,
+        entry.kind === "terminal" || entry.kind === "relation-terminal"
+          ? entry.review.request_id
+          : entry.request.id,
       ),
     ).toEqual(["review-a", "review-b", "pending-a", "pending-b"]);
   });

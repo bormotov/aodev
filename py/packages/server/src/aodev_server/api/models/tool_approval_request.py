@@ -17,6 +17,38 @@ class Status(Enum):
     expired = "expired"
 
 
+class Operation(Enum):
+    add = "add"
+    remove = "remove"
+
+
+class RelationKind(Enum):
+    derived_from = "derived_from"
+    depends_on = "depends_on"
+    related_to = "related_to"
+
+
+class Direction(Enum):
+    derived_from = "derived_from"
+    depends_on = "depends_on"
+    related_to = "related_to"
+
+
+class BlockingEffect(Enum):
+    none = "none"
+    adds_prerequisite = "adds_prerequisite"
+    removes_prerequisite = "removes_prerequisite"
+
+
+class BoardCardReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    title: str = Field(..., pattern="\\S")
+    column_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class FieldModel(Enum):
     title = "title"
     task_type = "task_type"
@@ -31,6 +63,30 @@ class BoardEditChange(BaseModel):
     before: str | None
     after: str | None
     diff: str = Field(..., description="Literal unified diff for this field.")
+
+
+class BoardRelationPreview(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["board_relation"]
+    preview_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_name: str = Field(..., min_length=1)
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_name: str = Field(..., min_length=1)
+    operation: Operation
+    subject: BoardCardReference
+    object: BoardCardReference
+    subject_revision: int = Field(..., ge=1)
+    object_revision: int = Field(..., ge=1)
+    relation_kind: RelationKind
+    direction: Direction
+    reason: str = Field(..., pattern="\\S")
+    blocking_effect: BlockingEffect
+    relation_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    source_result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    source_worker_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class BoardEditPreview(BaseModel):
@@ -57,6 +113,7 @@ class ToolApprovalRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    relation_preview: BoardRelationPreview | None = None
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     participant_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")

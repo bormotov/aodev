@@ -5,6 +5,7 @@ import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Badge, Button } from "../../components/ui";
 import { text as ui } from "../../strings";
+import { ProducedTasks } from "./BoardRelations";
 import {
   type BoardCard,
   type BoardCardResult,
@@ -131,12 +132,16 @@ function BoardResultItem({
   workspaceId,
   projectId,
   result,
+  relations,
+  cardHref,
   sessionHref,
 }: {
   api: ReturnType<typeof createApi>;
   workspaceId: string;
   projectId: string;
   result: BoardCardResult;
+  relations: BoardCard["relations"];
+  cardHref: (id: string) => string;
   sessionHref: (id: string) => string;
 }) {
   return (
@@ -165,6 +170,11 @@ function BoardResultItem({
       {result.summary && (
         <p className="board-result-summary">{result.summary}</p>
       )}
+      <ProducedTasks
+        card={{ relations }}
+        resultId={result.id}
+        cardHref={cardHref}
+      />
       {result.document && (
         <div className="board-result-document">
           <ScenarioResultDisclosure
@@ -200,6 +210,8 @@ function BoardResultsList({
   workspaceId,
   projectId,
   cardId,
+  relations,
+  cardHref,
   sessionHref,
 }: {
   api: ReturnType<typeof createApi>;
@@ -207,6 +219,8 @@ function BoardResultsList({
   workspaceId: string;
   projectId: string;
   cardId: string;
+  relations: BoardCard["relations"];
+  cardHref: (id: string) => string;
   sessionHref: (id: string) => string;
 }) {
   const query = useBoardCardResults(
@@ -241,6 +255,8 @@ function BoardResultsList({
             workspaceId={workspaceId}
             projectId={projectId}
             result={result}
+            relations={relations}
+            cardHref={cardHref}
             sessionHref={sessionHref}
           />
         ))}
@@ -265,13 +281,15 @@ export function BoardResultsSection({
   workspaceId,
   projectId,
   card,
+  cardHref = () => "",
   sessionHref = defaultSessionHref,
 }: {
   api: ReturnType<typeof createApi>;
   baseUrl: string;
   workspaceId: string;
   projectId: string;
-  card: Pick<BoardCard, "id" | "result_count">;
+  card: Pick<BoardCard, "id" | "result_count" | "relations">;
+  cardHref?: (id: string) => string;
   sessionHref?: (id: string) => string;
 }) {
   const [open, setOpen] = useState(false);
@@ -297,6 +315,8 @@ export function BoardResultsSection({
             workspaceId={workspaceId}
             projectId={projectId}
             cardId={card.id}
+            relations={card.relations}
+            cardHref={cardHref}
             sessionHref={sessionHref}
           />
         )}

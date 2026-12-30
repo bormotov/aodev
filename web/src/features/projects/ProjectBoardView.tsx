@@ -16,6 +16,8 @@ import {
 } from "./BoardSessionLinks";
 import {
   boardCapabilities,
+  boardIsBlocked,
+  boardPartition,
   boardWorkflowRetiredMessage,
 } from "./boardPresentation";
 import { ProjectBoardCard } from "./ProjectBoardCard";
@@ -83,6 +85,13 @@ export function ProjectBoardView({
     projectId,
   });
   const board = query.isFetchedAfterMount ? query.data : undefined;
+  const cardHref = (id: string) =>
+    routeHref({
+      name: "project-workspace",
+      projectId,
+      tab: "board",
+      cardId: id,
+    });
   const selected =
     !!cardId && !!board?.cards.some((card) => card.id === cardId);
   useEffect(() => {
@@ -193,8 +202,8 @@ export function ProjectBoardView({
       >
         <div className="project-board-columns">
           {board.columns.map((column) => {
-            const cards = board.cards.filter(
-              (card) => card.column_id === column.id,
+            const cards = boardPartition(
+              board.cards.filter((card) => card.column_id === column.id),
             );
             return (
               <section
@@ -258,10 +267,12 @@ export function ProjectBoardView({
                         <ProjectBoardCard
                           card={card}
                           columnRole={column.role}
+                          columns={board.columns}
                           workspaceId={workspaceId}
                           projectId={projectId}
                           api={api}
                           connection={connection}
+                          cardHref={cardHref}
                           onFinish={(target, opener) =>
                             openFinish(target, opener)
                           }
@@ -279,7 +290,8 @@ export function ProjectBoardView({
                                   !options.types.includes(
                                     card.task_type ?? "task",
                                   ) ||
-                                  !card.description?.trim()
+                                  !card.description?.trim() ||
+                                  (options.relations && boardIsBlocked(card))
                                 }
                                 aria-describedby={
                                   !card.description?.trim()
@@ -328,12 +340,7 @@ export function ProjectBoardView({
                                 )
                               : undefined
                           }
-                          href={routeHref({
-                            name: "project-workspace",
-                            projectId,
-                            tab: "board",
-                            cardId: card.id,
-                          })}
+                          href={cardHref(card.id)}
                           cardRef={card.id === cardId ? target : undefined}
                           transitions={board.transitions}
                           types={options.types}

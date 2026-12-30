@@ -4370,6 +4370,85 @@ a.board-session-preview:hover {
 .board-take-into-chat[aria-busy="true"] {
   opacity: 0.65;
 }
+/* Direct relations: blockers stay visible, link groups and produced tasks expand. */
+.board-blockers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+  color: var(--warning);
+  font-size: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.board-blockers a {
+  color: inherit;
+  font-weight: var(--weight-title);
+}
+.board-blockers-label {
+  font-weight: var(--weight-title);
+}
+.board-links {
+  display: grid;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.board-links-toggle {
+  width: max-content;
+  max-width: 100%;
+  cursor: pointer;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+}
+.board-links-toggle[aria-expanded="true"] {
+  color: var(--ink);
+}
+.board-link-group h4,
+.board-produced-tasks h4 {
+  margin: var(--space-1) 0 0;
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+  font-weight: var(--weight-title);
+}
+.board-link-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.board-link-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.board-link-peer {
+  font-weight: var(--weight-title);
+}
+.board-link-column,
+.board-link-reason {
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+.board-link-reason {
+  overflow-wrap: anywhere;
+}
+.board-produced-tasks ul {
+  margin: 0;
+  padding-inline-start: 1.15rem;
+}
+.board-produced-tasks li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
 
 @media (max-width: 700px) {
   .chat-page .page-heading {

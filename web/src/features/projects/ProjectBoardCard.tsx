@@ -13,6 +13,7 @@ import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
 import { type CardAction, useBoardCardLink } from "./BoardCardContent";
+import { BoardBlockerStrip, BoardLinksSection } from "./BoardRelations";
 import { BoardSessionPreview, boardSessionPreview } from "./BoardSessionLinks";
 import { BoardTaker } from "./BoardTaker";
 import { BoardResultsSection, BoardWorkStatus } from "./BoardWork";
@@ -24,6 +25,7 @@ import {
   boardCapabilities,
   boardCardStalled,
   boardEligibleWorkers,
+  boardIsBlocked,
   boardTypeSymbols,
 } from "./boardPresentation";
 
@@ -35,6 +37,7 @@ export function ProjectBoardCard({
   workspaceId,
   projectId,
   transitions,
+  columns = [],
   types,
   pending,
   move,
@@ -42,6 +45,7 @@ export function ProjectBoardCard({
   changeType,
   cardRef,
   href,
+  cardHref,
   selected,
   extraActions,
   summaries,
@@ -56,6 +60,7 @@ export function ProjectBoardCard({
   workspaceId: string;
   projectId: string;
   transitions: BoardSnapshot["transitions"];
+  columns?: BoardSnapshot["columns"];
   types: readonly BoardTaskType[];
   pending: boolean;
   move: (id: string, action: CardAction) => void;
@@ -63,6 +68,7 @@ export function ProjectBoardCard({
   changeType?: (id: string, type: BoardTaskType) => void;
   cardRef?: Ref<HTMLElement>;
   href: string;
+  cardHref: (id: string) => string;
   selected: boolean;
   extraActions?: ReactNode;
   summaries: boolean;
@@ -75,6 +81,7 @@ export function ProjectBoardCard({
     ? boardTypeSymbols[type]
     : undefined;
   const options = boardCapabilities(connection.capabilities);
+  const blocked = options.relations && boardIsBlocked(card);
   const actions: CardAction[] = options.taskResultHistory
     ? [
         "take",
@@ -145,6 +152,7 @@ export function ProjectBoardCard({
               variant={action === "finish" ? "primary" : "ghost"}
               disabled={
                 pending ||
+                (action === "take" && blocked) ||
                 (action === "finish" && options.taskResultHistory && !onFinish)
               }
               onClick={(event) => {
@@ -211,6 +219,9 @@ export function ProjectBoardCard({
           </Menu.Root>
         </div>
       </div>
+      {options.relations && (
+        <BoardBlockerStrip card={card} cardHref={cardHref} />
+      )}
       {card.description && (
         <p
           id={descriptionId}
@@ -248,7 +259,11 @@ export function ProjectBoardCard({
           workspaceId={workspaceId}
           projectId={projectId}
           card={card}
+          cardHref={cardHref}
         />
+      )}
+      {options.relations && (
+        <BoardLinksSection card={card} columns={columns} cardHref={cardHref} />
       )}
       {hasLinkedSessions && (
         <section

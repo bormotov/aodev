@@ -6,6 +6,7 @@
   "type": "object",
   "required": ["id", "turn_id", "participant_id", "tool_call_id", "tool_id", "tool_name", "eligible_for_reuse", "status"],
   "properties": {
+    "relation_preview": {"$ref": "https://aodev.dev/schemas/board_relation_preview.json"},
     "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
     "turn_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
     "participant_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
@@ -16,5 +17,18 @@
     "preview": {"$ref": "https://aodev.dev/schemas/board_edit_preview.json"},
     "status": {"type": "string", "enum": ["pending", "answered", "cancelled", "failed", "expired"]}
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "if": {
+    "required": [
+      "relation_preview"
+    ]
+  },
+  "then": {
+    "properties": {
+      "eligible_for_reuse": {
+        "const": false
+      },
+      "preview": false
+    }
+  }
 }

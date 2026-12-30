@@ -882,11 +882,60 @@ const boardWithHistory = {
       ...board.cards[0],
       active_workers: [],
       result_count: 0,
+      relations: [
+        {
+          id: "relation-dependency",
+          kind: "depends_on",
+          direction: "depends_on",
+          peer: {
+            id: "review-dates",
+            title: "Confirm release dates",
+            column_id: "building",
+          },
+          reason: "Dates must be confirmed first.",
+          created_at: T("2026-01-15T11:00:00Z"),
+        },
+      ],
+      blockers: [
+        {
+          id: "review-dates",
+          title: "Confirm release dates",
+          column_id: "building",
+        },
+      ],
     },
     {
       ...board.cards[1],
       active_workers: [historyWorkerTake, historyWorkerGroup],
       result_count: 3,
+      relations: [
+        {
+          id: "relation-dependency",
+          kind: "depends_on",
+          direction: "blocks",
+          peer: {
+            id: "launch-notes",
+            title: "Draft launch notes",
+            column_id: "backlog",
+          },
+          reason: "Dates must be confirmed first.",
+          created_at: T("2026-01-15T11:00:00Z"),
+        },
+        {
+          id: "relation-produced",
+          kind: "derived_from",
+          direction: "produced",
+          peer: {
+            id: "handoff",
+            title: "Send the handoff",
+            column_id: "done",
+          },
+          reason: "The handoff follows the confirmed dates.",
+          created_at: T("2026-01-15T11:45:00Z"),
+          source_result_id: "history-3",
+        },
+      ],
+      blockers: [],
     },
     {
       id: "stalled-rotation",
@@ -1387,6 +1436,26 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 1600 },
   },
   {
+    name: "board-relations",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    history: true,
+    relations: true,
+    action: "open-board-links",
+    waitSelector: ".board-link-list",
+    viewport: { width: 1280, height: 1000 },
+  },
+  {
+    name: "board-relations-narrow",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    history: true,
+    relations: true,
+    action: "open-board-links",
+    waitSelector: ".board-link-list",
+    viewport: { width: 390, height: 1200 },
+  },
+  {
     name: "board-history-narrow",
     hash: "#/projects/release-plan/board",
     projectBoard: true,
@@ -1690,6 +1759,7 @@ async function main() {
       );
       if (subject.taskLinks) info.capabilities.push("task-session-links");
       if (subject.history) info.capabilities.push("task-result-history");
+      if (subject.relations) info.capabilities.push("task-relations");
       if (subject.action === "open-board-run")
         info.capabilities.push("project-board-runs");
       if (subject.action === "branch-draft")
@@ -1855,6 +1925,12 @@ async function main() {
             await card.getByRole("button", { name: "Results (3)" }).click();
             await card.locator(".board-worker-list").waitFor();
             await card.locator(".board-result-list").waitFor();
+          } else if (subject.action === "open-board-links") {
+            const card = page.getByRole("article", {
+              name: "Draft launch notes",
+            });
+            await card.getByRole("button", { name: /Links \(/ }).click();
+            await card.locator(".board-link-list").waitFor();
           } else if (subject.action === "open-board-finish") {
             const card = page.getByRole("article", {
               name: "Confirm release dates",

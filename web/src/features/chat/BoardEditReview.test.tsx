@@ -4,10 +4,17 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { text as ui } from "../../strings";
-import { BoardEditHistoryCard, BoardEditPendingCard } from "./BoardEditReview";
+import {
+  BoardEditHistoryCard,
+  BoardEditPendingCard,
+  BoardRelationHistoryCard,
+  BoardRelationPendingCard,
+} from "./BoardEditReview";
 import type {
   BoardEditPreview,
   BoardEditReview,
+  BoardRelationPreview,
+  RelationReview,
   ToolApprovalRequest,
 } from "./boardEdits";
 
@@ -300,5 +307,156 @@ describe("board edit history review", () => {
     );
     expect(screen.getByText(ui.boardEditOutcomeDenied)).toBeTruthy();
     expect(screen.getByText(ui.boardEditPreviewUnavailable)).toBeTruthy();
+  });
+});
+
+const relationPreview: BoardRelationPreview = {
+  kind: "board_relation",
+  preview_id: "relation-preview-1",
+  project_id: "project-1",
+  project_name: "Release plan",
+  agent_id: "agent-1",
+  agent_name: "Writer",
+  operation: "add",
+  subject: { id: "card-a", title: "Dependent", column_id: "backlog" },
+  object: { id: "card-b", title: "Prerequisite", column_id: "doing" },
+  subject_revision: 2,
+  object_revision: 1,
+  relation_kind: "depends_on",
+  direction: "depends_on",
+  reason: "Needed for the plan.",
+  blocking_effect: "adds_prerequisite",
+};
+
+const relationRequest = (
+  overrides: Partial<ToolApprovalRequest> = {},
+): ToolApprovalRequest => ({
+  id: "relation-1",
+  turn_id: "turn-1",
+  participant_id: "participant-1",
+  tool_call_id: "call-1",
+  tool_id: "project_board_link",
+  tool_name: "project_board_link",
+  eligible_for_reuse: false,
+  relation_preview: relationPreview,
+  status: "pending",
+  ...overrides,
+});
+
+const relationReview = (
+  overrides: Partial<RelationReview> = {},
+): RelationReview => ({
+  request_id: "relation-1",
+  turn_id: "turn-1",
+  participant_id: "participant-1",
+  tool_call_id: "call-1",
+  preview: relationPreview,
+  outcome: "applied",
+  resolved_at: "2026-12-30T12:00:00Z",
+  ...overrides,
+});
+
+describe("relation review", () => {
+  it("shows named endpoints and keeps approval first and cancellation last", async () => {
+    const user = userEvent.setup();
+    const onDecide = vi.fn();
+    render(
+      <BoardRelationPendingCard
+        request={relationRequest()}
+        participantLabel="Writer"
+        onDecide={onDecide}
+      />,
+    );
+
+    expect(
+      screen.getByText("Relation change requested by Writer"),
+    ).toBeTruthy();
+    expect(screen.getByText("Release plan")).toBeTruthy();
+    expect(screen.getByText("Dependent")).toBeTruthy();
+    expect(screen.getByText("Prerequisite")).toBeTruthy();
+    expect(screen.getByText("Needed for the plan.")).toBeTruthy();
+    expect(
+      screen.getByText(ui.boardRelationEffect.adds_prerequisite),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual([ui.boardRelationApprove, ui.boardRelationCancel]);
+
+    await user.click(
+      screen.getByRole("button", { name: ui.boardRelationCancel }),
+    );
+    expect(onDecide).toHaveBeenCalledWith("deny");
+    await user.click(
+      screen.getByRole("button", { name: ui.boardRelationApprove }),
+    );
+    expect(onDecide).toHaveBeenCalledWith("allow_once");
+  });
+
+  it("disables duplicate decisions and refuses approval of a malformed preview", () => {
+    render(
+      <BoardRelationPendingCard
+        request={relationRequest()}
+        participantLabel="Writer"
+        busy
+        onDecide={() => {}}
+      />,
+    );
+    for (const button of screen.getAllByRole("button"))
+      expect(button).toBeDisabled();
+    cleanup();
+
+    const malformed = relationRequest();
+    malformed.relation_preview = {
+      ...relationPreview,
+      object: { id: "card-b" },
+    } as BoardRelationPreview;
+    render(
+      <BoardRelationPendingCard
+        request={malformed}
+        participantLabel="Writer"
+        onDecide={() => {}}
+      />,
+    );
+    expect(screen.getByText(ui.boardRelationPreviewUnavailable)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: ui.boardRelationApprove }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: ui.boardRelationCancel }),
+    ).toBeEnabled();
+  });
+
+  it("records applied and denied outcomes after reconnect", () => {
+    const { rerender } = render(
+      <BoardRelationHistoryCard
+        review={relationReview()}
+        participantLabel="Writer"
+      />,
+    );
+    expect(screen.getByText(ui.boardRelationOutcomeApplied)).toBeTruthy();
+    expect(screen.getByText("Dependent")).toBeTruthy();
+    rerender(
+      <BoardRelationHistoryCard
+        review={relationReview({ outcome: "denied" })}
+        participantLabel="Writer"
+      />,
+    );
+    expect(screen.getByText(ui.boardRelationOutcomeDenied)).toBeTruthy();
+  });
+
+  it("keeps ordinary edit review rendering unchanged", () => {
+    render(
+      <BoardEditPendingCard
+        request={request()}
+        participantLabel="Writer"
+        onDecide={() => {}}
+      />,
+    );
+    expect(
+      screen.getByRole("form", { name: ui.boardEditReviewLabel }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("form", { name: ui.boardRelationPreviewLabel }),
+    ).toBeNull();
   });
 });

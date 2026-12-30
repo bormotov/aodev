@@ -6,6 +6,7 @@ import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { Button, IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { BoardBlockerStrip, BoardLinksSection } from "./BoardRelations";
 import {
   BoardRunHistoryList,
   BoardSessionPreview,
@@ -19,6 +20,7 @@ import {
   boardCapabilities,
   boardCardStalled,
   boardEligibleWorkers,
+  boardIsBlocked,
 } from "./boardPresentation";
 
 type Card = components["schemas"]["ProjectBoardCard"];
@@ -37,6 +39,7 @@ export function BoardCardContent({
   workspaceId,
   pending,
   move,
+  cardHref,
   runEnabled = false,
   ideasEnabled = false,
   reviewEnabled = false,
@@ -56,6 +59,7 @@ export function BoardCardContent({
   board: Board;
   workspaceId: string;
   pending: boolean;
+  cardHref: (id: string) => string;
   ideasEnabled?: boolean;
   reviewEnabled?: boolean;
   debateEnabled?: boolean;
@@ -81,6 +85,7 @@ export function BoardCardContent({
     (reviewEnabled && taskType === "review") ||
     (debateEnabled && taskType === "debate");
   const options = boardCapabilities(connection.capabilities);
+  const blocked = options.relations && boardIsBlocked(card);
   const actions = options.taskResultHistory
     ? ([
         "take",
@@ -108,6 +113,9 @@ export function BoardCardContent({
     <>
       {card.description && (
         <p className="board-card-description">{card.description}</p>
+      )}
+      {options.relations && (
+        <BoardBlockerStrip card={card} cardHref={cardHref} />
       )}
       {runEnabled && (
         <label>
@@ -145,8 +153,9 @@ export function BoardCardContent({
             className="board-take-into-chat"
             label={ui.takeIntoChat}
             variant="secondary"
-            disabled={pending || takeIntoChat.pending}
+            disabled={pending || takeIntoChat.pending || blocked}
             aria-busy={takeIntoChat.pending || undefined}
+            title={blocked ? ui.boardTakeBlocked : undefined}
             onClick={takeIntoChat.onTake}
           >
             <MaterialSymbol name="pan_tool_alt_left" />
@@ -162,7 +171,11 @@ export function BoardCardContent({
             variant={action === "finish" ? "primary" : "secondary"}
             disabled={
               pending ||
+              (action === "take" && blocked) ||
               (action === "finish" && options.taskResultHistory && !onFinish)
+            }
+            title={
+              action === "take" && blocked ? ui.boardTakeBlocked : undefined
             }
             onClick={(event) => {
               if (action === "finish" && options.taskResultHistory) {
@@ -206,7 +219,15 @@ export function BoardCardContent({
           workspaceId={workspaceId}
           projectId={board.project_id}
           card={card}
+          cardHref={cardHref}
           sessionHref={sessionHref}
+        />
+      )}
+      {options.relations && (
+        <BoardLinksSection
+          card={card}
+          columns={board.columns}
+          cardHref={cardHref}
         />
       )}
       {preview && (

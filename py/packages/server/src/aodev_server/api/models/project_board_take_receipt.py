@@ -64,6 +64,37 @@ class ProjectBoardWorkerMember(BaseModel):
     name: str
 
 
+class Kind(Enum):
+    derived_from = "derived_from"
+    depends_on = "depends_on"
+    related_to = "related_to"
+
+
+class Direction(Enum):
+    derived_from = "derived_from"
+    produced = "produced"
+    depends_on = "depends_on"
+    blocks = "blocks"
+    related_to = "related_to"
+
+
+class Origin2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    message_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class BoardCardReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    title: str = Field(..., pattern="\\S")
+    column_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class ProjectBoardWorker(BaseModel):
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     origin: Origin1
@@ -75,6 +106,26 @@ class ProjectBoardWorker(BaseModel):
     launch_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
     session_available: bool | None = None
     scenario_controlled: bool
+
+
+class BoardRelationProjection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: Kind
+    direction: Direction
+    peer: BoardCardReference
+    reason: str = Field(..., pattern="\\S")
+    created_at: AwareDatetime
+    origin: Origin2 | None = Field(
+        None,
+        description=(
+            "Visible only when the caller can access the originating session and message."
+        ),
+    )
+    source_worker_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    source_result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
 class ProjectBoardCard(BaseModel):
@@ -99,6 +150,13 @@ class ProjectBoardCard(BaseModel):
         None,
         description=("Total terminal results on the card. Present with task-result-history."),
         ge=0,
+    )
+    relations: list[BoardRelationProjection] | None = Field(
+        None, description=("Direct relations, present on reads with task-relations.")
+    )
+    blockers: list[BoardCardReference] | None = Field(
+        None,
+        description=("All unfinished direct prerequisites, present on reads with task-relations."),
     )
 
 

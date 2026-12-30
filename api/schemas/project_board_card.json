@@ -67,6 +67,20 @@
       "type": "integer",
       "minimum": 0,
       "description": "Total terminal results on the card. Present with task-result-history."
+    },
+    "relations": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/board_relation_projection.json"
+      },
+      "description": "Direct relations, present on reads with task-relations."
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/board_card_reference.json"
+      },
+      "description": "All unfinished direct prerequisites, present on reads with task-relations."
     }
   },
   "required": [
@@ -184,6 +198,12 @@
     ],
     "result_count": [
       "active_workers"
+    ],
+    "relations": [
+      "blockers"
+    ],
+    "blockers": [
+      "relations"
     ]
   }
 }

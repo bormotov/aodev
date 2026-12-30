@@ -4,18 +4,28 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from aodev_core.domain import Capabilities, ToolCall, ToolMessage, ToolMode
 from aodev_core.inference import Done, TextDelta, ToolCallChunk
 from aodev_inference.apple_fm.sdk import is_supported_tool_schema
 from aodev_server import kanban_tools
-from aodev_server.kanban_tools import ADD, BOARD_GUIDES, FINISH, INSPECT, TAKE, project_board_tools
+from aodev_server.kanban_tools import (
+    ADD,
+    BOARD_GUIDES,
+    FINISH,
+    INSPECT,
+    LINK,
+    TAKE,
+    UNLINK,
+    project_board_tools,
+)
 from aodev_store import SqliteSessionStore
 from starlette.testclient import TestClient
 from test_api import FakeBackend, _build_app
 
-BOARD_TOOLS = {INSPECT, ADD, TAKE, FINISH}
+BOARD_TOOLS = {INSPECT, ADD, TAKE, FINISH, LINK, UNLINK}
 MERGE = {"content-type": "application/merge-patch+json"}
 
 
@@ -72,11 +82,15 @@ def test_project_board_tools_use_session_scope_and_original_taker(tmp_path: Path
             }
             if self.calls == 1:
                 assert BOARD_TOOLS <= {tool.name for tool in request.tools}
-                assert all(
-                    is_supported_tool_schema(tool.parameters)
-                    for tool in request.tools
-                    if tool.name in BOARD_TOOLS
-                )
+                # Apple Foundation Models only offers flat schemas; the board
+                # tools that use nested relation input are omitted there.
+                assert {
+                    INSPECT,
+                    TAKE,
+                    FINISH,
+                } <= {
+                    tool.name for tool in request.tools if is_supported_tool_schema(tool.parameters)
+                }
                 for call in (
                     ToolCall("inspect", INSPECT, {}),
                     ToolCall("add", ADD, {"creation_id": "agent-create", "title": "Agent card"}),
@@ -129,7 +143,7 @@ def test_project_board_agent_tools_do_not_start_runs(tmp_path: Path) -> None:
     store = SqliteSessionStore(tmp_path / "sessions.db")
     tools = project_board_tools(store, "workspace", "project", None)
     names = {tool.spec.name for tool in tools}
-    assert names == BOARD_TOOLS
+    assert names == {INSPECT, ADD, TAKE, FINISH}
     assert "project_board_run" not in names
     assert "project_board_start_run" not in names
 
@@ -602,3 +616,161 @@ def test_tracked_chat_delivers_context_outside_the_literal_input(tmp_path: Path)
         assert "event: turn.finished" in events and backend.calls == 1
         current = client.portal.call(store.get_board_card, workspace, project, card_id)
         assert current.result_count == 1 and len(current.active_workers) == 1
+
+
+async def test_relation_tools_create_links_filters_and_bypass_guards(tmp_path: Path) -> None:
+    from aodev_core.authors import agent_author, local_human_author
+    from aodev_core.domain import AgentConfig, Project
+    from aodev_core.errors import ToolArgumentError
+    from aodev_server.kanban_tools import LINK, UNLINK, project_board_tools
+
+    store = SqliteSessionStore(tmp_path / "relations.db")
+    scope = ("workspace", "project")
+    try:
+        await store.create_project(Project("project", "workspace", "Project"))
+        await store.set_board_enabled(*scope, True)
+        agent = AgentConfig("agent", "Agent")
+        session = await store.create(agent, workspace_id="workspace", project_id="project")
+        tools = {
+            tool.spec.name: tool
+            for tool in project_board_tools(
+                store,
+                *scope,
+                agent_author("agent"),
+                project_name="Project",
+                agent_name="Agent",
+                invoking_store=store,
+                session_id=session.id,
+                review_user=local_human_author(),
+                history_enabled=True,
+            )
+        }
+        assert {INSPECT, ADD, TAKE, FINISH, LINK, UNLINK} == set(tools)
+
+        async def call(tool, **arguments):
+            return json.loads(
+                (await tool.invoke(ToolCall(uuid4().hex, tool.spec.name, arguments))).content
+            )
+
+        a = await call(tools[ADD], creation_id="a", title="A")
+        b = await call(
+            tools[ADD],
+            creation_id="b",
+            title="B",
+            relations=[
+                {"kind": "depends_on", "target_card_id": a["id"], "reason": "Needs A."},
+                {"kind": "related_to", "target_card_id": a["id"], "reason": "Same area."},
+            ],
+        )
+        assert {item["direction"] for item in b["relations"]} == {"depends_on", "related_to"}
+        assert [item["id"] for item in b["blockers"]] == [a["id"]]
+        peer = await call(tools[INSPECT], card_id=a["id"])
+        assert {item["direction"] for item in peer["relations"]} >= {"blocks", "related_to"}
+
+        page = await call(tools[INSPECT], column_id=b["column_id"], ready=True)
+        assert b["id"] not in {item["id"] for item in page["cards"]}
+        assert a["id"] in {item["id"] for item in page["cards"]}
+        with pytest.raises(ToolArgumentError, match="requires column_id"):
+            await call(tools[INSPECT], ready=True)
+        with pytest.raises(ToolArgumentError, match="cannot be combined"):
+            await call(tools[INSPECT], card_id=a["id"], column_id=b["column_id"])
+        with pytest.raises(ToolArgumentError, match="unexpected fields"):
+            await call(
+                tools[ADD],
+                creation_id="strict",
+                title="Strict",
+                relations=[
+                    {
+                        "kind": "related_to",
+                        "target_card_id": a["id"],
+                        "reason": "Same area.",
+                        "extra": True,
+                    }
+                ],
+            )
+
+        taken = await call(tools[TAKE], card_id=a["id"])
+        captured = taken["task_context"]["relations"]
+        assert {item["direction"] for item in captured} == {"blocks", "related_to"}
+        assert all("title" not in item and "summary" not in item for item in captured)
+        finished = await call(
+            tools[FINISH],
+            card_id=a["id"],
+            worker_id=taken["worker_id"],
+            summary="Completed A.",
+        )
+        result = finished["result"]
+        exact = await call(tools[INSPECT], card_id=a["id"], result_id=result["id"])
+        assert exact["result"]["id"] == result["id"]
+        with pytest.raises(ToolArgumentError, match="not on this card"):
+            await call(tools[INSPECT], card_id=a["id"], result_id="missing")
+        retaken = await call(tools[TAKE], card_id=a["id"])
+        page = await call(tools[INSPECT], worker_id=retaken["worker_id"], limit=1)
+        assert [item["id"] for item in page["items"]] == [result["id"]]
+        assert page["next_cursor"] is None
+        with pytest.raises(ToolArgumentError, match="worker paging"):
+            await call(tools[INSPECT], worker_id=retaken["worker_id"], ready=True)
+
+        linked = await call(
+            tools[LINK],
+            card_id=b["id"],
+            relation={
+                "kind": "derived_from",
+                "target_card_id": a["id"],
+                "reason": "Follow-up.",
+            },
+        )
+        with pytest.raises(ToolArgumentError, match="exact user approval"):
+            await call(
+                tools[LINK],
+                card_id=b["id"],
+                relation={
+                    "kind": "depends_on",
+                    "target_card_id": a["id"],
+                    "reason": "No review.",
+                },
+            )
+        with pytest.raises(ToolArgumentError, match="exact user approval"):
+            await call(tools[UNLINK], relation_id=linked["id"], reason="Remove it.")
+
+        dependency = ToolCall(
+            "call",
+            LINK,
+            {
+                "card_id": b["id"],
+                "relation": {
+                    "kind": "depends_on",
+                    "target_card_id": a["id"],
+                    "reason": "Needs A.",
+                },
+            },
+        )
+        assert not tools[LINK].relation_review_required(
+            ToolCall(
+                "call",
+                LINK,
+                {
+                    "card_id": b["id"],
+                    "relation": {
+                        "kind": "related_to",
+                        "target_card_id": a["id"],
+                        "reason": "Same area.",
+                    },
+                },
+            )
+        )
+        assert tools[LINK].relation_review_required(dependency)
+        assert tools[UNLINK].relation_review_required(
+            ToolCall("call", UNLINK, {"relation_id": linked["id"], "reason": "Remove it."})
+        )
+        review = await tools[LINK].prepare_relation_review(dependency, "preview")
+        assert review.preview().blocking_effect == "adds_prerequisite"
+        assert review.preview().relation_id is None
+        removal = await tools[UNLINK].prepare_relation_review(
+            ToolCall("call", UNLINK, {"relation_id": linked["id"], "reason": "Remove it."}),
+            "preview-removal",
+        )
+        assert removal.preview().relation_id == linked["id"]
+        assert removal.preview().reason == "Remove it."
+    finally:
+        await store.aclose()

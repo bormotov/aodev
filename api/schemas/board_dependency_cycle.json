@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_dependency_cycle.json",
+  "title": "BoardDependencyCycle",
+  "type": "object",
+  "required": [
+    "code",
+    "cycle"
+  ],
+  "properties": {
+    "code": {
+      "type": "string",
+      "const": "board_dependency_cycle"
+    },
+    "cycle": {
+      "$ref": "https://aodev.dev/schemas/board_relation_cycle.json"
+    }
+  },
+  "additionalProperties": false
+}

@@ -68,6 +68,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "project-board-session-summaries",
         "task-session-links",
         "task-result-history",
+        "task-relations",
         "scenario-runs-ideas",
         "scenario-runs-review",
         "scenario-runs-debate",

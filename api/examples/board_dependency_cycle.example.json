@@ -1,0 +1,21 @@
+{
+  "code": "board_dependency_cycle",
+  "cycle": [
+    {
+      "id": "card-c",
+      "title": "Publish"
+    },
+    {
+      "id": "card-a",
+      "title": "Collect data"
+    },
+    {
+      "id": "card-b",
+      "title": "Review"
+    },
+    {
+      "id": "card-c",
+      "title": "Publish"
+    }
+  ]
+}

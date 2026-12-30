@@ -720,6 +720,8 @@ class ConformanceBackend:
             "/board-inspect",
             "/board-finish",
             "/board-edit",
+            "/board-link",
+            "/board-unlink",
             "/board-edit-after-input",
         ):
             arguments = json.loads(payload)
@@ -737,6 +739,8 @@ class ConformanceBackend:
                     "/board-take": "project_board_take",
                     "/board-inspect": "project_board_inspect",
                     "/board-finish": "project_board_finish",
+                    "/board-link": "project_board_link",
+                    "/board-unlink": "project_board_unlink",
                 }.get(prefix, "project_board_update")
                 yield ToolCallChunk(
                     ToolCall(

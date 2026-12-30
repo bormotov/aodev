@@ -457,3 +457,22 @@ To roll back a 51 → 52 upgrade, stop the service and restore the verified
 version uses the backup for the original version. Restoration discards
 subsequent session database writes. The separate memory database and
 external filesystem effects remain in place.
+
+## Session database version 53
+
+Version 53 adds task relations and one-use relation review receipts. The
+relation indexes cover both card directions and unresolved worker provenance.
+Origin session and message identifiers are retained as historical attribution
+when a chat is moved or deleted. Old cards start with an empty relation
+graph, and old creation receipts replay as requests with an empty initial
+relation list. Active workers keep the direct references captured at start,
+and older workers start with an empty snapshot. Card fields, active workers,
+result content, pending card edits, launches, session links and existing
+receipts retain their values.
+
+The upgrade creates and verifies a WAL-consistent backup of the starting
+schema before advancing the version. To roll back a 52 → 53 upgrade, stop
+the service and restore the verified `<database>.bak-52` with version 52
+code. An upgrade crossing multiple versions uses the original-version backup
+and corresponding code. Restoration discards later writes to the session
+database. The memory database and external filesystem effects remain in place.

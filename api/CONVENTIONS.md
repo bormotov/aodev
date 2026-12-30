@@ -906,3 +906,49 @@ connection defaults to off in every layer unless explicitly enabled.
 Legacy agent creation without an integration selection retains its empty
 selection semantics. Legacy patches that omit the integration group preserve
 the saved selection. Explicit replacement selects only the supplied IDs.
+
+## Task relations
+
+`task-relations` requires `project-kanban-board`, `task-result-history` and
+`project-board-edit-approval`. Board snapshots and scoped card reads include
+`relations` and `blockers`, each empty when no entries apply. Older servers may
+omit both. A link has one opaque ID shared by both endpoints. Its `direction`
+is relative to the card being read: `derived_from` and `produced`,
+`depends_on` and `blocks`, or `related_to` on both endpoints. Each entry
+provides the reason, creation time, and peer ID, title and column ID.
+Source worker and result selectors apply only to provenance. Pending worker
+origins resolve to the worker's exact terminal result, regardless of outcome.
+Origin session and message IDs are persisted, with inaccessible references
+omitted from reads after access changes or deletion.
+
+Every fresh v2 Take, Take into chat and Run (including scenario Runs) requires
+all direct prerequisites to be in the stable Done column. HTTP 409
+`board_dependency_blocked` includes every unfinished prerequisite under
+`blockers`, using the same objects as card reads. The rejected admission writes
+nothing. Authorized identical receipt retries return the original receipt.
+Finish and continuation of existing work do not perform a fresh admission.
+Legacy workflow retirement still applies.
+
+The structured `board_dependency_cycle` tool diagnostic contains `code` and
+`cycle`. Each step in `cycle` contains `id` and `title`. The path starts
+with the proposed dependent followed by its proposed prerequisite and follows
+existing dependencies back to the dependent, including both copies of that
+card. A self-dependency lists the same card twice. Only accessible endpoints
+are disclosed. Each effective board mutation produces one durable
+`board.updated`, including a creation with several relations or terminal work
+that resolves provenance. Retries, rejections and no-op duplicates emit none.
+
+A protected relation mutation uses `relation_preview` on the
+`tool_approval.requested` event and the pending approvals read. Ordinary card
+edits continue to use `preview`. A relation preview binds the same session,
+caller, membership and exact call as ordinary approvals. It shows the agent,
+project, both endpoints, revisions, relation kind and direction, rationale,
+blocking effect, and any provenance or relation ID. The intended user decides
+through the existing approval answer endpoint, using `allow_once` or `deny`
+with the matching `preview_id`. Identical retries return the original
+resolution. Reusable approvals and informational responses cannot decide the
+review. The accepted response includes `relation_preview` and
+`relation_outcome`. The terminal `tool_approval.resolved` event carries the
+same preview in `approval_request`, the relation outcome, and the complete
+`cycle` when a concurrent dependency closes a cycle. In that case an approval
+answer returns HTTP 409 `board_dependency_cycle` with the same path.

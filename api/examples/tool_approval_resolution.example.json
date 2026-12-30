@@ -1,0 +1,31 @@
+{
+  "request_id": "request-1",
+  "turn_id": "turn-1",
+  "outcome": "allow_once",
+  "relation_preview": {
+    "kind": "board_relation",
+    "preview_id": "preview-1",
+    "project_id": "project-1",
+    "project_name": "Release",
+    "agent_id": "agent-1",
+    "agent_name": "Planner",
+    "operation": "add",
+    "subject": {
+      "id": "card-1",
+      "title": "Publish",
+      "column_id": "backlog"
+    },
+    "object": {
+      "id": "card-2",
+      "title": "Review",
+      "column_id": "in-progress"
+    },
+    "subject_revision": 1,
+    "object_revision": 3,
+    "relation_kind": "depends_on",
+    "direction": "depends_on",
+    "reason": "Publishing requires the review to finish.",
+    "blocking_effect": "adds_prerequisite"
+  },
+  "relation_outcome": "applied"
+}

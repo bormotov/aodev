@@ -777,3 +777,90 @@ it("starts with an empty roster, restores focus on Escape, and reconfirms a chan
   });
   expect(launches[0].launch_id).not.toBe(launches[1].launch_id);
 });
+
+it("locks blocked cards with every blocker, keeps Finish, and orders free cards first", async () => {
+  const blockers = [
+    { id: "prereq-1", title: "First prerequisite", column_id: "back" },
+    { id: "prereq-2", title: "Second prerequisite", column_id: "doing" },
+  ];
+  const state: BoardSnapshot = {
+    ...board,
+    cards: [
+      {
+        id: "blocked",
+        column_id: "back",
+        title: "Blocked work",
+        description: "Wait for both",
+        taker: null,
+        task_type: "task",
+        active_workers: [
+          {
+            id: "worker",
+            origin: "take",
+            started_at: launchDate,
+            actor: { kind: "human", id: "local-human" },
+            scenario_controlled: false,
+          },
+        ],
+        result_count: 0,
+        relations: [
+          {
+            id: "relation",
+            kind: "depends_on",
+            direction: "depends_on",
+            peer: {
+              id: "prereq-1",
+              title: "First prerequisite",
+              column_id: "back",
+            },
+            reason: "Needed for the plan.",
+            created_at: launchDate,
+          },
+        ],
+        blockers,
+      },
+      {
+        id: "free",
+        column_id: "back",
+        title: "Free work",
+        description: null,
+        taker: null,
+        task_type: "task",
+      },
+    ],
+  };
+  setup(
+    async (request) => {
+      if (request.method === "GET") return Response.json(state);
+      return Response.json({});
+    },
+    { capabilities: ["task-result-history", "task-relations"] },
+  );
+
+  const blocked = within(
+    await screen.findByRole("article", { name: "Blocked work" }),
+  );
+  expect(
+    blocked.getByRole("link", { name: "First prerequisite" }),
+  ).toBeTruthy();
+  expect(
+    blocked.getByRole("link", { name: "Second prerequisite" }),
+  ).toBeTruthy();
+  expect(blocked.getByRole("button", { name: "Take" })).toBeDisabled();
+  expect(blocked.getByRole("button", { name: "Finish" })).toBeEnabled();
+  expect(
+    column("Backlog")
+      .getAllByRole("article")
+      .map((item) => item.getAttribute("aria-label")),
+  ).toEqual(["Free work", "Blocked work"]);
+});
+
+it("keeps relation controls absent on older servers", async () => {
+  setup(async (request) => {
+    if (request.method === "GET") return Response.json(board);
+    return Response.json({});
+  });
+  const article = await screen.findByRole("article", { name: "Write notes" });
+  expect(within(article).queryByRole("note")).toBeNull();
+  expect(within(article).queryByRole("button", { name: /Links/ })).toBeNull();
+});

@@ -9,6 +9,15 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 
 
+class RelationOutcome(Enum):
+    applied = "applied"
+    denied = "denied"
+    stale = "stale"
+    cancelled = "cancelled"
+    failed = "failed"
+    expired = "expired"
+
+
 class Type(Enum):
     turn_started = "turn.started"
     memory_recalled = "memory.recalled"
@@ -86,6 +95,14 @@ class ApprovalOutcome(Enum):
     cancelled = "cancelled"
     failed = "failed"
     expired = "expired"
+
+
+class BoardRelationCycleCard(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    title: str = Field(..., pattern="\\S")
 
 
 class Author(BaseModel):
@@ -326,6 +343,38 @@ class Status1(Enum):
     expired = "expired"
 
 
+class Operation(Enum):
+    add = "add"
+    remove = "remove"
+
+
+class RelationKind(Enum):
+    derived_from = "derived_from"
+    depends_on = "depends_on"
+    related_to = "related_to"
+
+
+class Direction(Enum):
+    derived_from = "derived_from"
+    depends_on = "depends_on"
+    related_to = "related_to"
+
+
+class BlockingEffect(Enum):
+    none = "none"
+    adds_prerequisite = "adds_prerequisite"
+    removes_prerequisite = "removes_prerequisite"
+
+
+class BoardCardReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    title: str = Field(..., pattern="\\S")
+    column_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class FieldModel(Enum):
     title = "title"
     task_type = "task_type"
@@ -454,6 +503,20 @@ class Turn(BaseModel):
     )
     overrides: Overrides | None = Field(
         None, description=("Per-turn overrides applied to this turn only.")
+    )
+
+
+class BoardRelationCycle(RootModel[list[BoardRelationCycleCard]]):
+    root: list[BoardRelationCycleCard] = Field(
+        ...,
+        description=(
+            "Closed path in dependency order,"
+            " starting with the proposed edge"
+            " and ending with its first card "
+            "again."
+        ),
+        min_length=2,
+        title="BoardRelationCycle",
     )
 
 
@@ -604,6 +667,30 @@ class Question(BaseModel):
     )
 
 
+class BoardRelationPreview(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["board_relation"]
+    preview_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_name: str = Field(..., min_length=1)
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_name: str = Field(..., min_length=1)
+    operation: Operation
+    subject: BoardCardReference
+    object: BoardCardReference
+    subject_revision: int = Field(..., ge=1)
+    object_revision: int = Field(..., ge=1)
+    relation_kind: RelationKind
+    direction: Direction
+    reason: str = Field(..., pattern="\\S")
+    blocking_effect: BlockingEffect
+    relation_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    source_result_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    source_worker_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
 class BoardEditPreview(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -650,6 +737,7 @@ class ToolApprovalRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    relation_preview: BoardRelationPreview | None = None
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     turn_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     participant_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
@@ -673,6 +761,8 @@ class TurnEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    relation_outcome: RelationOutcome | None = None
+    cycle: BoardRelationCycle | None = None
     type: Type = Field(..., description="Event type.")
     turn_id: str | None = Field(
         None,

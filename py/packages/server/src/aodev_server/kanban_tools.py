@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from aodev_core.authors import agent_author
 from aodev_core.board_edits import BoardCardEdit, BoardEditPreview, BoardEditStore
+from aodev_core.board_relations import (
+    BoardDependencyBlocked,
+    BoardDependencyCycle,
+    BoardRelationStore,
+    RelationAddition,
+    RelationChange,
+    RelationInput,
+    RelationKind,
+    RelationRemoval,
+    RelationReview,
+)
 from aodev_core.board_results import BoardWorkStore
 from aodev_core.domain import (
     AssistantMessage,
@@ -33,7 +44,7 @@ from aodev_core.kanban import (
     ProjectBoardRunStore,
     ProjectBoardStore,
 )
-from aodev_core.protocols import ProjectStore, SessionStore, Tool
+from aodev_core.protocols import AgentStore, ProjectStore, SessionStore, Tool
 from aodev_core.task_session_links import (
     TaskChatProjectMismatch,
     TaskLinkSource,
@@ -42,6 +53,7 @@ from aodev_core.task_session_links import (
 )
 from aodev_store import SqliteSessionStore
 
+from aodev_server.board_relations_view import blocked_payload, card_relations, cycle_payload
 from aodev_server.board_work_context import task_result_reference
 from aodev_server.tools import checked_arguments
 
@@ -50,6 +62,8 @@ ADD = "project_board_add"
 TAKE = "project_board_take"
 FINISH = "project_board_finish"
 UPDATE = "project_board_update"
+LINK = "project_board_link"
+UNLINK = "project_board_unlink"
 
 BOARD_GUIDES = {
     "working-with-project-board": INSPECT,
@@ -57,6 +71,19 @@ BOARD_GUIDES = {
     "editing-project-board-card": UPDATE,
     "taking-project-board-card": TAKE,
     "finishing-project-board-card": FINISH,
+}
+
+RELATION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": [kind.value for kind in RelationKind]},
+        "target_card_id": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "source_result_id": {"type": "string", "minLength": 1},
+        "source_worker_id": {"type": "string", "minLength": 1},
+    },
+    "required": ["kind", "target_card_id", "reason"],
+    "additionalProperties": False,
 }
 
 
@@ -113,6 +140,61 @@ class BoardTool:
                 "The creation identifier was already used with different input."
             ) from None
         return ToolResult(call.id, json.dumps(result, ensure_ascii=False))
+
+
+@dataclass(frozen=True, slots=True)
+class BoardRelationTool:
+    """A link tool that routes protected changes through an exact review."""
+
+    spec: ToolSpec
+    workspace_id: str
+    review: Callable[[Mapping[str, Any]], RelationChange | None]
+    prepare: Callable[[ToolCall, str], Awaitable[RelationReview]]
+    operation: Callable[[Mapping[str, Any], ToolCall], Awaitable[dict[str, Any]]]
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        properties = self.spec.parameters["properties"]
+        arguments = checked_arguments(call, *properties)
+        if self.review(arguments) is not None:
+            raise ToolArgumentError("This relation change requires an exact user approval.")
+        result = await self.operation(arguments, call)
+        return ToolResult(call.id, json.dumps(result, ensure_ascii=False))
+
+    def relation_review_required(self, call: ToolCall) -> bool:
+        try:
+            change = self.review(call.arguments)
+        except (ToolArgumentError, ValueError, TypeError):
+            return False
+        return change is not None
+
+    async def prepare_relation_review(self, call: ToolCall, preview_id: str) -> RelationReview:
+        return await self.prepare(call, preview_id)
+
+
+def relation_input(data: object) -> RelationInput:
+    if not isinstance(data, Mapping):
+        raise ToolArgumentError("relation must be an object")
+    try:
+        return RelationInput(**data)
+    except TypeError:
+        raise ToolArgumentError("relation has unexpected fields") from None
+    except ValueError as exc:
+        raise ToolArgumentError(str(exc)) from None
+
+
+def relation_value(link) -> dict[str, Any]:
+    return {
+        "id": link.id,
+        "kind": link.kind.value,
+        "subject_id": link.subject_id,
+        "object_id": link.object_id,
+        "reason": link.reason,
+        "created_at": link.created_at,
+        **(
+            {"source_worker_id": link.source_worker_id} if link.source_worker_id is not None else {}
+        ),
+        **({"source_result_id": link.source_result_id} if link.source_result_id else {}),
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +276,9 @@ def project_board_tools(
     project_id: str,
     actor: Author,
     *,
+    project_name: str = "",
+    agent_name: str = "",
+    review_user: Author | None = None,
     task_types: tuple[BoardTaskType, ...] | None = None,
     invoking_store: SessionStore | None = None,
     session_id: str | None = None,
@@ -215,6 +300,28 @@ def project_board_tools(
         if history_enabled and link_store is not None and isinstance(store, BoardWorkStore)
         else None
     )
+    relation_store = store if isinstance(store, BoardRelationStore) else None
+
+    async def relation_data(ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        if relation_store is None:
+            return {}
+        graph = await relation_store.get_board_relation_graph(workspace_id, project_id)
+        known = {card.id for card in graph.board.cards}
+        return {card_id: card_relations(graph, card_id) for card_id in ids if card_id in known}
+
+    async def card_result_by_id(card_id: str, result_id: str):
+        assert work_store is not None
+        before = None
+        while True:
+            page = await work_store.list_card_results(
+                workspace_id, project_id, card_id, limit=200, before=before
+            )
+            found = next((result for result in page.items if result.id == result_id), None)
+            if found is not None:
+                return found
+            if page.cursor is None:
+                raise ToolArgumentError("result_id is not on this card")
+            before = int(page.cursor)
 
     async def source(call: ToolCall, operation_id: str | None = None) -> TaskLinkSource:
         assert invoking_store is not None and session_id is not None
@@ -240,10 +347,13 @@ def project_board_tools(
         if link_store is not None:
             links = await board_tool_session_references(store, [card.id])
             result["linked_sessions"] = links[card.id]
+        result.update((await relation_data([card.id])).get(card.id, {}))
         return result
 
     async def inspect(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
         if work_store is not None and "worker_id" in arguments:
+            if arguments.keys() - {"worker_id", "cursor", "limit"}:
+                raise ToolArgumentError("worker paging accepts only worker_id, cursor and limit")
             worker_id = arguments["worker_id"]
             cursor = arguments.get("cursor")
             limit = arguments.get("limit", 20)
@@ -277,6 +387,59 @@ def project_board_tools(
                 "items": [task_result_reference(result) for result in page.items],
                 "next_cursor": f"{worker_id}:{page.cursor}" if page.cursor else None,
             }
+        if relation_store is not None:
+            card_id = arguments.get("card_id")
+            result_id = arguments.get("result_id")
+            column_id = arguments.get("column_id")
+            ready = arguments.get("ready")
+            if arguments.keys() - {"card_id", "result_id", "column_id", "ready"}:
+                raise ToolArgumentError("unsupported inspect arguments")
+            for name, value in (
+                ("card_id", card_id),
+                ("result_id", result_id),
+                ("column_id", column_id),
+            ):
+                if value is not None and (not isinstance(value, str) or not value.strip()):
+                    raise ToolArgumentError(f"{name} must be nonblank text")
+            if result_id is not None and card_id is None:
+                raise ToolArgumentError("result_id requires card_id")
+            if card_id is not None and (column_id is not None or ready is not None):
+                raise ToolArgumentError("card lookup cannot be combined with board filters")
+            if ready is not None and not isinstance(ready, bool):
+                raise ToolArgumentError("ready must be a boolean")
+            if ready is not None and column_id is None:
+                raise ToolArgumentError("ready requires column_id")
+            if card_id is not None:
+                payload = await card_result(
+                    await store.get_board_card(workspace_id, project_id, card_id)
+                )
+                if result_id is not None:
+                    if work_store is None:
+                        raise ToolArgumentError("result lookup requires task history")
+                    payload["result"] = task_result_reference(
+                        await card_result_by_id(card_id, result_id)
+                    )
+                return payload
+            board = await store.get_board(workspace_id, project_id)
+            payload = board_payload(board, include_work=work_store is not None)
+            relations = await relation_data([item["id"] for item in payload["cards"]])
+            if link_store is not None:
+                linked = await board_tool_session_references(
+                    store, [item["id"] for item in payload["cards"]]
+                )
+            for item in payload["cards"]:
+                item.update(relations.get(item["id"], {}))
+                if link_store is not None:
+                    item["linked_sessions"] = linked[item["id"]]
+            if column_id is not None:
+                if column_id not in {column.id for column in board.columns}:
+                    raise ToolArgumentError("column_id is not on this board")
+                payload["cards"] = [
+                    item for item in payload["cards"] if item["column_id"] == column_id
+                ]
+                if ready:
+                    payload["cards"] = [item for item in payload["cards"] if not item["blockers"]]
+            return payload
         if arguments:
             raise ToolArgumentError("worker_id is required to read a task snapshot page")
         board = await store.get_board(workspace_id, project_id)
@@ -293,41 +456,84 @@ def project_board_tools(
         task_type = arguments.get("task_type", BoardTaskType.TASK)
         if not isinstance(task_type, str) or task_type not in task_types:
             raise ToolArgumentError("task_type must be a supported type")
+        requested = arguments.get("relations", ())
+        if not isinstance(requested, (list, tuple)):
+            raise ToolArgumentError("relations must be an array")
+        relations = tuple(relation_input(item) for item in requested)
+        if relations and relation_store is None:
+            raise ToolArgumentError("relations are unavailable on this board")
+        if (
+            relations
+            and any(
+                item.kind == RelationKind.DERIVED_FROM
+                and (item.source_result_id or item.source_worker_id)
+                for item in relations
+            )
+            and work_store is None
+        ):
+            raise ToolArgumentError("provenance selectors require task history")
         source_data = (
             {"source": await source(call, arguments["creation_id"])}
             if link_store is not None
             else {}
         )
-        card = await store.create_board_card(
-            workspace_id,
-            project_id,
-            creation_id=arguments["creation_id"],
-            title=arguments["title"],
-            description=arguments.get("description"),
-            task_type=BoardTaskType(task_type),
-            **source_data,
-        )
+        try:
+            card = await store.create_board_card(
+                workspace_id,
+                project_id,
+                creation_id=arguments["creation_id"],
+                title=arguments["title"],
+                description=arguments.get("description"),
+                task_type=BoardTaskType(task_type),
+                relations=relations,
+                **source_data,
+            )
+        except BoardDependencyCycle as exc:
+            return cycle_payload(exc)
         return await card_result(card)
 
     async def take(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
         if work_store is not None:
             link = await source(call)
-            receipt = await work_store.start_board_work(
-                workspace_id,
-                project_id,
-                arguments["card_id"],
-                actor,
-                link.operation_id,
-                source=link,
-                participant_id=participant_id,
-                turn_id=turn_id,
-            )
+            try:
+                receipt = await work_store.start_board_work(
+                    workspace_id,
+                    project_id,
+                    arguments["card_id"],
+                    actor,
+                    link.operation_id,
+                    source=link,
+                    participant_id=participant_id,
+                    turn_id=turn_id,
+                )
+            except BoardDependencyBlocked as exc:
+                return blocked_payload(exc)
             result = await card_result(receipt.card)
             result["worker_id"] = receipt.work.worker.id
             result["task_context"] = {
                 "title": receipt.work.snapshot.title,
                 "description": receipt.work.snapshot.description,
                 "prior_result_count": receipt.work.snapshot.result_ceiling,
+                "relations": [
+                    {
+                        "id": link.id,
+                        "kind": link.kind.value,
+                        "direction": link.direction.value,
+                        "peer_id": link.peer_id,
+                        "reason": link.reason,
+                        **(
+                            {"source_worker_id": link.source_worker_id}
+                            if link.source_worker_id is not None
+                            else {}
+                        ),
+                        **(
+                            {"source_result_id": link.source_result_id}
+                            if link.source_result_id is not None
+                            else {}
+                        ),
+                    }
+                    for link in receipt.work.snapshot.relations
+                ],
             }
             return result
         source_data = {"source": await source(call)} if link_store is not None else {}
@@ -354,6 +560,69 @@ def project_board_tools(
         card = await store.finish_board_card(workspace_id, project_id, arguments["card_id"])
         return await card_result(card)
 
+    def link_change(arguments: Mapping[str, Any]) -> RelationChange | None:
+        relation = relation_input(arguments.get("relation"))
+        if relation.kind != RelationKind.DEPENDS_ON:
+            return None
+        card_id = arguments.get("card_id")
+        if not isinstance(card_id, str) or not card_id.strip():
+            raise ToolArgumentError("card_id must be nonblank text")
+        return RelationAddition(card_id, relation)
+
+    def unlink_change(arguments: Mapping[str, Any]) -> RelationChange:
+        relation_id = arguments.get("relation_id")
+        if not isinstance(relation_id, str) or not relation_id.strip():
+            raise ToolArgumentError("relation_id must be nonblank text")
+        try:
+            return RelationRemoval(relation_id, arguments.get("reason"))
+        except (TypeError, ValueError) as exc:
+            raise ToolArgumentError(str(exc)) from None
+
+    async def link(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
+        assert relation_store is not None
+        relation = relation_input(arguments["relation"])
+        added = await relation_store.add_board_relation(
+            workspace_id,
+            project_id,
+            RelationAddition(arguments["card_id"], relation),
+            await source(call),
+        )
+        return relation_value(added)
+
+    async def unlink(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
+        raise ToolArgumentError("Removing a link requires an exact user approval.")
+
+    async def prepare_relation(call: ToolCall, preview_id: str, change: RelationChange):
+        assert relation_store is not None
+        if review_user is None:
+            raise ToolArgumentError("This relation change requires an interactive user approval.")
+        try:
+            return await relation_store.prepare_relation_review(
+                workspace_id,
+                project_id,
+                preview_id,
+                change,
+                await source(call),
+                actor,
+                review_user,
+                project_name=project_name,
+                agent_name=agent_name,
+            )
+        except (LookupError, BoardUnavailable, ProjectNotFound, TaskChatProjectMismatch):
+            raise ToolArgumentError("The relation is unavailable on this board.") from None
+
+    async def prepare_link(call: ToolCall, preview_id: str):
+        arguments = checked_arguments(call, "card_id", "relation")
+        return await prepare_relation(
+            call,
+            preview_id,
+            RelationAddition(arguments["card_id"], relation_input(arguments["relation"])),
+        )
+
+    async def prepare_unlink(call: ToolCall, preview_id: str):
+        arguments = checked_arguments(call, "relation_id", "reason")
+        return await prepare_relation(call, preview_id, unlink_change(arguments))
+
     def bind(
         name: str,
         description: str,
@@ -377,6 +646,81 @@ def project_board_tools(
             operation,
         )
 
+    inspect_arguments: dict[str, Any] = {}
+    if work_store is not None:
+        inspect_arguments.update(
+            {
+                "worker_id": {"type": "string"},
+                "cursor": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            }
+        )
+    if relation_store is not None:
+        inspect_arguments.update(
+            {
+                "card_id": {"type": "string"},
+                "result_id": {"type": "string"},
+                "column_id": {"type": "string"},
+                "ready": {"type": "boolean"},
+            }
+        )
+    add_arguments: dict[str, Any] = {
+        "description": {"type": "string"},
+        "task_type": {
+            "type": "string",
+            "enum": [task_type.value for task_type in task_types],
+        },
+    }
+    if relation_store is not None:
+        add_arguments["relations"] = {"type": "array", "items": RELATION_SCHEMA}
+
+    link_tools: tuple[Tool, ...] = ()
+    if relation_store is not None and link_store is not None:
+        link_tools = (
+            BoardRelationTool(
+                ToolSpec(
+                    LINK,
+                    "Link two cards on this project's board. Adding a prerequisite to an "
+                    "existing card requires an exact user approval.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "card_id": {"type": "string", "minLength": 1},
+                            "relation": RELATION_SCHEMA,
+                        },
+                        "required": ["card_id", "relation"],
+                        "additionalProperties": False,
+                    },
+                    reusable_approval_eligible=False,
+                ),
+                workspace_id,
+                link_change,
+                prepare_link,
+                link,
+            ),
+            BoardRelationTool(
+                ToolSpec(
+                    UNLINK,
+                    "Remove one exact board link by ID. Every removal requires an exact "
+                    "user approval.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "relation_id": {"type": "string", "minLength": 1},
+                            "reason": {"type": "string", "minLength": 1},
+                        },
+                        "required": ["relation_id", "reason"],
+                        "additionalProperties": False,
+                    },
+                    reusable_approval_eligible=False,
+                ),
+                workspace_id,
+                unlink_change,
+                prepare_unlink,
+                unlink,
+            ),
+        )
+
     return (
         bind(
             INSPECT,
@@ -384,26 +728,14 @@ def project_board_tools(
             if work_store is not None
             else "Read this project's columns, cards, and allowed transitions.",
             inspect,
-            optional={
-                "worker_id": {"type": "string"},
-                "cursor": {"type": "string"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
-            }
-            if work_store is not None
-            else None,
+            optional=inspect_arguments or None,
         ),
         bind(
             ADD,
             "Add a card to this project's backlog. Reuse the creation_id for an identical retry.",
             add,
             ("creation_id", "title"),
-            {
-                "description": {"type": "string"},
-                "task_type": {
-                    "type": "string",
-                    "enum": [task_type.value for task_type in task_types],
-                },
-            },
+            add_arguments,
         ),
         bind(
             TAKE,
@@ -421,6 +753,7 @@ def project_board_tools(
             finish,
             ("card_id", "worker_id", "summary") if work_store is not None else ("card_id",),
         ),
+        *link_tools,
     )
 
 
@@ -432,6 +765,7 @@ async def board_tools_for_turn(
     *,
     task_types: tuple[BoardTaskType, ...] | None = None,
     review_available: bool = False,
+    review_user: Author | None = None,
     turn_id: str | None = None,
     participant_id: str | None = None,
     history_enabled: bool = False,
@@ -456,6 +790,13 @@ async def board_tools_for_turn(
         project.workspace_id,
         project.id,
         agent_author(agent_id),
+        project_name=project.name,
+        agent_name=(
+            agent.name
+            if isinstance(store, AgentStore) and (agent := await store.get_agent(agent_id))
+            else agent_id
+        ),
+        review_user=review_user,
         task_types=task_types,
         invoking_store=store,
         session_id=session.id,

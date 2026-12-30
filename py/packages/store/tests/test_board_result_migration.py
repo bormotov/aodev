@@ -112,13 +112,15 @@ async def test_v50_to_current_preserves_results_snapshots_and_original_backup(
         before_runs = conn.execute(RUNS).fetchall()
         assert conn.execute(LEGACY_RESULTS).fetchall() == saved
 
-    version, sql = sqlite_store.MIGRATIONS[-1]
-    assert version == 52
+    migrations = sqlite_store.MIGRATIONS
     with monkeypatch.context() as broken:
         broken.setattr(
             sqlite_store,
             "MIGRATIONS",
-            (*sqlite_store.MIGRATIONS[:-1], (version, sql + "INVALID SQL;")),
+            tuple(
+                (version, sql + "INVALID SQL;" if version == 52 else sql)
+                for version, sql in migrations
+            ),
         )
         with pytest.raises(sqlite3.OperationalError):
             await SqliteSessionStore(path).schema_version()
@@ -263,7 +265,8 @@ async def test_result_upgrade_refuses_unknown_legacy_kind_and_newer_database(old
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone() == (50,)
         assert conn.execute("SELECT COUNT(*) FROM project_board_results").fetchone() == (3,)
-        conn.execute("PRAGMA user_version = 53")
-    with pytest.raises(StorageError, match="schema version 53 is newer"):
+        newer = sqlite_store.SCHEMA_VERSION + 1
+        conn.execute(f"PRAGMA user_version = {newer}")
+    with pytest.raises(StorageError, match=f"schema version {newer} is newer"):
         await SqliteSessionStore(path).schema_version()
     assert not path.with_name(f"{path.name}.bak-53").exists()

@@ -75,6 +75,7 @@ from aodev_server.api.models import (
 from aodev_server.api.models import (
     turn as turn_models,
 )
+from aodev_server.board_relations_view import relation_preview_payload
 
 
 def backend_config_to_dto(backend: BackendConfig) -> backend_models.Backend:
@@ -399,6 +400,11 @@ def tool_approval_request_to_json(request: ToolApprovalRequest) -> dict:
         "eligible_for_reuse": request.eligible_for_reuse,
         "status": request.status.value,
         **({"preview": asdict(request.preview)} if request.preview is not None else {}),
+        **(
+            {"relation_preview": relation_preview_payload(request.relation_preview)}
+            if request.relation_preview is not None
+            else {}
+        ),
     }
 
 
@@ -522,6 +528,8 @@ def problem_dto(
     errors: list[str] | None = None,
     active_turn_id: str | None = None,
     blocking_session_ids: tuple[str, ...] = (),
+    blockers: tuple[dict[str, str], ...] = (),
+    cycle: tuple[dict[str, str], ...] = (),
 ) -> problem_models.Problem:
     return problem_models.Problem(
         type=typ,
@@ -536,6 +544,12 @@ def problem_dto(
             problem_models.BlockingSessionId(session_id) for session_id in blocking_session_ids
         ]
         or None,
+        blockers=[problem_models.BoardCardReference(**item) for item in blockers] or None,
+        cycle=problem_models.BoardRelationCycle(
+            [problem_models.BoardRelationCycleCard(**item) for item in cycle]
+        )
+        if cycle
+        else None,
     )
 
 

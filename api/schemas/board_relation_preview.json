@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_relation_preview.json",
+  "title": "BoardRelationPreview",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "board_relation"
+    },
+    "preview_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "project_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "agent_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "operation": {
+      "enum": [
+        "add",
+        "remove"
+      ]
+    },
+    "subject": {
+      "$ref": "https://aodev.dev/schemas/board_card_reference.json"
+    },
+    "object": {
+      "$ref": "https://aodev.dev/schemas/board_card_reference.json"
+    },
+    "subject_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "object_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "relation_kind": {
+      "enum": [
+        "derived_from",
+        "depends_on",
+        "related_to"
+      ]
+    },
+    "direction": {
+      "enum": [
+        "derived_from",
+        "depends_on",
+        "related_to"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "blocking_effect": {
+      "enum": [
+        "none",
+        "adds_prerequisite",
+        "removes_prerequisite"
+      ]
+    },
+    "relation_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "source_result_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "source_worker_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    }
+  },
+  "required": [
+    "kind",
+    "preview_id",
+    "project_id",
+    "project_name",
+    "agent_id",
+    "agent_name",
+    "operation",
+    "subject",
+    "object",
+    "subject_revision",
+    "object_revision",
+    "relation_kind",
+    "direction",
+    "reason",
+    "blocking_effect"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "remove"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "relation_id"
+        ]
+      },
+      "else": {
+        "properties": {
+          "relation_id": false,
+          "relation_kind": {
+            "const": "depends_on"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "relation_kind": {
+            "const": "derived_from"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "direction": {
+            "const": "derived_from"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "relation_kind": {
+            "const": "related_to"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "direction": {
+            "const": "related_to"
+          },
+          "source_worker_id": false,
+          "source_result_id": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "relation_kind": {
+            "const": "depends_on"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "direction": {
+            "const": "depends_on"
+          },
+          "source_worker_id": false,
+          "source_result_id": false
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

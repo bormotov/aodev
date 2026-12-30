@@ -50,6 +50,26 @@ async def admitted_task_context(store: BoardWorkStore, turn: Turn) -> list[dict]
             "title": snapshot.title,
             "description": snapshot.description,
             "prior_results": [],
+            "relations": [
+                {
+                    "id": link.id,
+                    "kind": link.kind.value,
+                    "direction": link.direction.value,
+                    "peer_id": link.peer_id,
+                    "reason": link.reason,
+                    **(
+                        {"source_worker_id": link.source_worker_id}
+                        if link.source_worker_id is not None
+                        else {}
+                    ),
+                    **(
+                        {"source_result_id": link.source_result_id}
+                        if link.source_result_id is not None
+                        else {}
+                    ),
+                }
+                for link in snapshot.relations
+            ],
         }
         suffix = []
         for result in page.items:

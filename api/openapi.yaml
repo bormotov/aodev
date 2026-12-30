@@ -3015,7 +3015,7 @@ paths:
         - projects
       operationId: getProjectBoard
       summary: Get the project board
-      description: Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions. With task-result-history, every card includes active_workers and result_count.
+      description: Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions. With task-result-history, every card includes active_workers and result_count. With task-relations, every card includes relations and blockers.
       security:
         - bearerAuth: []
       responses:
@@ -3214,7 +3214,7 @@ paths:
         - projects
       operationId: getProjectBoardCard
       summary: Get a board card
-      description: Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions. With task-result-history, it includes active_workers and result_count.
+      description: Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions. With task-result-history, it includes active_workers and result_count. With task-relations, it includes relations and blockers.
       security:
         - bearerAuth: []
       responses:
@@ -3554,10 +3554,14 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '409':
           description: Changed input under a receipt key (board_work_request_conflict).
+            With task-relations, unfinished prerequisites return board_dependency_blocked.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                dependencyBlocked:
+                  $ref: '#/components/examples/BoardDependencyBlocked'
       servers:
       - url: /
       requestBody:
@@ -3681,10 +3685,14 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '409':
           description: Launch input conflict, stale task type, or session busy
+            With task-relations, unfinished prerequisites return board_dependency_blocked.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                dependencyBlocked:
+                  $ref: '#/components/examples/BoardDependencyBlocked'
       servers:
       - url: /
   /v2/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/take-into-chat:
@@ -3749,10 +3757,14 @@ paths:
         '409':
           description: Session belongs to another project or no project (task_chat_project_mismatch), conflicting
             replay (task_chat_request_conflict), session_busy, answers_pending or delegated_session_read_only.
+            With task-relations, unfinished prerequisites return board_dependency_blocked.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                dependencyBlocked:
+                  $ref: '#/components/examples/BoardDependencyBlocked'
       servers:
       - url: /
   /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/runs:
@@ -5883,6 +5895,13 @@ paths:
         user or session cannot decide the request (404). A stale, cancelled,
         failed or expired edit returns 409 tool_approval_not_pending and a
         reusable edit decision returns 409 tool_approval_ineligible.
+        Relation reviews require the exact preview_id for allow_once and deny.
+        Both decisions return the bound relation_preview and relation_outcome.
+        A missing or mismatched preview_id returns 400 validation_error.
+        Reusable decisions return 409 tool_approval_ineligible. A stale review
+        returns 409 tool_approval_not_pending, or board_dependency_cycle with
+        the complete cycle when the proposed edge now closes one. The terminal
+        tool_approval.resolved event includes the relation outcome and any cycle.
       security:
         - bearerAuth: []
       parameters:
@@ -5922,7 +5941,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Request is closed, a conflicting answer already won, or the tool is not eligible for reusable approval (tool_approval_not_pending, tool_approval_ineligible)
+          description: Request is closed, a conflicting answer already won, the tool is not eligible for reusable approval, or the relation would close a dependency cycle (tool_approval_not_pending, tool_approval_ineligible, board_dependency_cycle)
           content:
             application/problem+json:
               schema:
@@ -6381,6 +6400,17 @@ paths:
           $ref: '#/components/responses/ChangePlanInternalError'
 
 components:
+  examples:
+    BoardDependencyBlocked:
+      value:
+        type: https://aodev.dev/problems/board-dependency-blocked
+        title: Unfinished prerequisites
+        status: 409
+        code: board_dependency_blocked
+        blockers:
+        - id: card-2
+          title: Prepare data
+          column_id: backlog
   schemas:
     McpStdioSettings:
       type: object
@@ -10688,6 +10718,13 @@ components:
       type: object
       required: [type, title, status, code]
       properties:
+        cycle:
+          $ref: '#/components/schemas/BoardRelationCycle'
+        blockers:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardCardReference'
+          minItems: 1
         type:
           type: string
           format: uri-reference
@@ -10750,6 +10787,8 @@ components:
             - project_board_move_conflict
             - board_worker_conflict
             - board_work_request_conflict
+            - board_dependency_blocked
+            - board_dependency_cycle
             - board_workflow_version_retired
             - project_name_conflict
             - project_in_use
@@ -10817,6 +10856,33 @@ components:
             type: string
       additionalProperties: false
 
+      allOf:
+        - if:
+            properties:
+              code:
+                const: board_dependency_blocked
+          then:
+            required:
+            - blockers
+            properties:
+              status:
+                const: 409
+          else:
+            properties:
+              blockers: false
+        - if:
+            properties:
+              code:
+                const: board_dependency_cycle
+          then:
+            required:
+            - cycle
+            properties:
+              status:
+                const: 409
+          else:
+            properties:
+              cycle: false
     Backend:
       type: object
       required: [id, kind]
@@ -11580,9 +11646,125 @@ components:
             - result_count
         result:
           $ref: '#/components/schemas/ProjectBoardCardResult'
+    BoardCardReference:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        title:
+          type: string
+          pattern: \S
+        column_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      required:
+      - id
+      - title
+      - column_id
+      additionalProperties: false
+    BoardRelationCycleCard:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        title:
+          type: string
+          pattern: \S
+      required:
+      - id
+      - title
+      additionalProperties: false
+    BoardRelationProjection:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        kind:
+          type: string
+          enum:
+          - derived_from
+          - depends_on
+          - related_to
+        direction:
+          type: string
+          enum:
+          - derived_from
+          - produced
+          - depends_on
+          - blocks
+          - related_to
+        peer:
+          $ref: '#/components/schemas/BoardCardReference'
+        reason:
+          type: string
+          pattern: \S
+        created_at:
+          type: string
+          format: date-time
+        origin:
+          type: object
+          properties:
+            session_id:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,128}$
+            message_id:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,128}$
+          required:
+          - session_id
+          additionalProperties: false
+          description: Visible only when the caller can access the originating session and message.
+        source_worker_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        source_result_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      required:
+      - id
+      - kind
+      - direction
+      - peer
+      - reason
+      - created_at
+      additionalProperties: false
+      description: A direct link oriented relative to the card being read. Provenance may identify a pending
+        source worker or its terminal result.
+    BoardRelationCycle:
+      type: array
+      items:
+        $ref: '#/components/schemas/BoardRelationCycleCard'
+      minItems: 2
+      description: Closed path in dependency order, starting with the proposed edge and ending with its first
+        card again.
+    BoardDependencyCycle:
+      type: object
+      required:
+      - code
+      - cycle
+      properties:
+        code:
+          type: string
+          const: board_dependency_cycle
+        cycle:
+          $ref: '#/components/schemas/BoardRelationCycle'
+      additionalProperties: false
     ProjectBoardCard:
       type: object
       properties:
+        relations:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardRelationProjection'
+          description: Direct relations, present on reads with task-relations.
+        blockers:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardCardReference'
+          description: All unfinished direct prerequisites, present on reads with task-relations.
         active_workers:
           type: array
           items:
@@ -11634,6 +11816,8 @@ components:
             $ref: '#/components/schemas/ProjectBoardSessionSummary'
           description: Available waiting sessions first, other available active sessions next, then all remaining sessions. Within each group, descending launch time then ascending session ID.
       dependentRequired:
+        relations: [blockers]
+        blockers: [relations]
         active_workers:
         - result_count
         result_count:
@@ -13576,6 +13760,7 @@ components:
       additionalProperties: false
 
     Event:
+      dependentRequired: {cycle: [relation_outcome]}
       type: object
       required: [type]
       allOf:
@@ -13640,7 +13825,7 @@ components:
           then:
             required: [approval_outcome]
           else:
-            properties: {approval_outcome: false, edit_outcome: false}
+            properties: {approval_outcome: false, edit_outcome: false, relation_outcome: false, cycle: false}
       properties:
         type:
           type: string
@@ -13754,6 +13939,17 @@ components:
         approval_request:
           $ref: '#/components/schemas/ToolApprovalRequest'
           description: Runtime-issued approval request (tool_approval events only).
+        relation_outcome:
+          type: string
+          enum:
+          - applied
+          - denied
+          - stale
+          - cancelled
+          - failed
+          - expired
+        cycle:
+          $ref: '#/components/schemas/BoardRelationCycle'
         edit_outcome:
           type: string
           enum: [applied, denied, stale, cancelled, failed, expired]
@@ -13911,10 +14107,122 @@ components:
           - 'null'
       additionalProperties: false
 
+    BoardRelationPreview:
+      type: object
+      properties:
+        kind:
+          const: board_relation
+        preview_id: &id001
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        project_id: *id001
+        project_name:
+          type: string
+          minLength: 1
+        agent_id: *id001
+        agent_name:
+          type: string
+          minLength: 1
+        operation:
+          enum:
+          - add
+          - remove
+        subject:
+          $ref: '#/components/schemas/BoardCardReference'
+        object:
+          $ref: '#/components/schemas/BoardCardReference'
+        subject_revision:
+          type: integer
+          minimum: 1
+        object_revision:
+          type: integer
+          minimum: 1
+        relation_kind:
+          enum:
+          - derived_from
+          - depends_on
+          - related_to
+        direction:
+          enum:
+          - derived_from
+          - depends_on
+          - related_to
+        reason:
+          type: string
+          pattern: \S
+        blocking_effect:
+          enum:
+          - none
+          - adds_prerequisite
+          - removes_prerequisite
+        relation_id: *id001
+        source_result_id: *id001
+        source_worker_id: *id001
+      required:
+      - kind
+      - preview_id
+      - project_id
+      - project_name
+      - agent_id
+      - agent_name
+      - operation
+      - subject
+      - object
+      - subject_revision
+      - object_revision
+      - relation_kind
+      - direction
+      - reason
+      - blocking_effect
+      allOf:
+      - if:
+          properties:
+            operation:
+              const: remove
+        then:
+          required:
+          - relation_id
+        else:
+          properties:
+            relation_id: false
+            relation_kind:
+              const: depends_on
+      - if:
+          properties:
+            relation_kind:
+              const: derived_from
+        then:
+          properties:
+            direction:
+              const: derived_from
+      - if:
+          properties:
+            relation_kind:
+              const: related_to
+        then:
+          properties:
+            direction:
+              const: related_to
+            source_worker_id: false
+            source_result_id: false
+      - if:
+          properties:
+            relation_kind:
+              const: depends_on
+        then:
+          properties:
+            direction:
+              const: depends_on
+            source_worker_id: false
+            source_result_id: false
+      additionalProperties: false
+
     ToolApprovalRequest:
       type: object
       required: [id, turn_id, participant_id, tool_call_id, tool_id, tool_name, eligible_for_reuse, status]
       properties:
+        relation_preview:
+          $ref: '#/components/schemas/BoardRelationPreview'
         id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
@@ -13949,6 +14257,14 @@ components:
           description: Persisted request lifecycle state. The listing returns pending requests only.
       additionalProperties: false
 
+      if:
+        required:
+        - relation_preview
+      then:
+        properties:
+          eligible_for_reuse:
+            const: false
+          preview: false
     ToolApprovalAnswer:
       type: object
       required: [decision]
@@ -13956,7 +14272,7 @@ components:
         preview_id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Exact preview being reviewed. Required for accepting a board edit.
+          description: Exact preview being reviewed. Required for accepting a board edit and for either decision on a relation preview.
         decision:
           type: string
           enum: [allow_once, allow_in_session, deny]
@@ -13967,6 +14283,13 @@ components:
       type: object
       required: [request_id, turn_id, outcome]
       properties:
+        relation_preview:
+          $ref: '#/components/schemas/BoardRelationPreview'
+        relation_outcome:
+          type: string
+          enum:
+          - applied
+          - denied
         request_id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
@@ -13986,6 +14309,22 @@ components:
           description: Created reusable approval, present only for allow_in_session.
       additionalProperties: false
 
+      dependentRequired:
+        relation_preview:
+        - relation_outcome
+        relation_outcome:
+        - relation_preview
+      if:
+        required:
+        - relation_outcome
+      then:
+        properties:
+          edit_outcome: false
+          approval_id: false
+          outcome:
+            enum:
+            - allow_once
+            - denied
     ToolApproval:
       type: object
       required: [id, participant_id, tool_id, tool_name, created_at]
@@ -14158,7 +14497,7 @@ components:
           description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Task-session-links enables bidirectional task links and literal Take into chat and requires projects and project-kanban-board. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, session-project-move, project-kanban-board, task-result-history, task-session-links, project-board-edit-approval, project-board-runs, project-board-session-summaries, scenario-runs-ideas, scenario-runs-review, scenario-runs-debate, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, session-project-move, project-kanban-board, task-result-history, task-relations, task-session-links, project-board-edit-approval, project-board-runs, project-board-session-summaries, scenario-runs-ideas, scenario-runs-review, scenario-runs-debate, session-panel, openspec, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -14167,6 +14506,21 @@ components:
       additionalProperties: false
 
       allOf:
+        - if:
+            properties:
+              capabilities:
+                contains:
+                  const: task-relations
+          then:
+            properties:
+              capabilities:
+                allOf:
+                - contains:
+                    const: project-kanban-board
+                - contains:
+                    const: task-result-history
+                - contains:
+                    const: project-board-edit-approval
         - if:
             properties:
               capabilities:

@@ -125,13 +125,15 @@
         "command_not_found",
         "session_active_assignments",
         "delegated_session_read_only",
-          "mcp_operator_required",
-          "mcp_integration_not_found",
-          "mcp_integration_in_use",
-          "mcp_revision_conflict",
-          "mcp_invalid_oauth_state",
-          "integration_credential_unavailable",
-          "integration_not_found"
+        "mcp_operator_required",
+        "mcp_integration_not_found",
+        "mcp_integration_in_use",
+        "mcp_revision_conflict",
+        "mcp_invalid_oauth_state",
+        "integration_credential_unavailable",
+        "integration_not_found",
+        "board_dependency_blocked",
+        "board_dependency_cycle"
       ]
     },
     "errors": {
@@ -154,7 +156,67 @@
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
       "description": "Accessible active assignment sessions blocking deletion."
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/board_card_reference.json"
+      },
+      "minItems": 1
+    },
+    "cycle": {
+      "$ref": "https://aodev.dev/schemas/board_relation_cycle.json"
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "board_dependency_blocked"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "blockers"
+        ],
+        "properties": {
+          "status": {
+            "const": 409
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "blockers": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "board_dependency_cycle"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "cycle"
+        ],
+        "properties": {
+          "status": {
+            "const": 409
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "cycle": false
+        }
+      }
+    }
+  ]
 }

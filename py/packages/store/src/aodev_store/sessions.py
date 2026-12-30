@@ -21,6 +21,24 @@ from aodev_core.board_edits import (
     BoardEditReview,
     validate_board_edit_decision,
 )
+from aodev_core.board_relations import (
+    BoardDependencyBlocked,
+    BoardDependencyCycle,
+    BoardRelation,
+    BoardRelationGraph,
+    RelationAddition,
+    RelationApprovalResolution,
+    RelationChange,
+    RelationInput,
+    RelationKind,
+    RelationOutcome,
+    RelationResolution,
+    RelationReview,
+    snapshot_relations,
+    unresolved_prerequisites,
+    validate_relation,
+    validate_relation_decision,
+)
 from aodev_core.board_results import BoardResult, BoardWorkFinishReceipt
 from aodev_core.catalog_order import name_id_page
 from aodev_core.command_history import (
@@ -90,6 +108,7 @@ from aodev_core.kanban import (
     BoardColumn,
     BoardColumnNotFound,
     BoardCreationConflict,
+    BoardResultNotFound,
     BoardSessionState,
     BoardTaskType,
     BoardUnavailable,
@@ -142,6 +161,12 @@ from aodev_store.backend_error_history import (
     encode_failure_cursor,
     failure_key,
     history_entry,
+)
+from aodev_store.board_relations import (
+    MemoryRelationIndex,
+    StoredRelationReview,
+    make_review,
+    new_relation,
 )
 from aodev_store.board_work import worker_roster
 from aodev_store.message_codec import (
@@ -212,6 +237,7 @@ class _BoardCardRecord:
     current: BoardCard
     created: BoardCard
     revision: int = 1
+    initial_relations: tuple[RelationInput, ...] = ()
 
 
 class InMemorySessionStore:
@@ -249,6 +275,9 @@ class InMemorySessionStore:
         self._task_chat_receipts: dict[tuple[str, Author, str], TaskChatReceipt] = {}
         self._board_columns: dict[str, dict[ColumnRole, BoardColumn]] = {}
         self._board_cards: dict[str, dict[str, _BoardCardRecord]] = {}
+        self._board_relations: dict[str, MemoryRelationIndex] = {}
+        self._board_relation_ids: set[str] = set()
+        self._relation_reviews: dict[str, StoredRelationReview] = {}
         self._board_creations: dict[str, dict[str, str]] = {}
         self._board_feed: dict[str, list[tuple[datetime, int]]] = {}
         self._board_edit_users: dict[str, Author] = {}
@@ -405,6 +434,12 @@ class InMemorySessionStore:
             raise ProjectInUse(project_id)
         del self._projects[project_id]
         self._board_columns.pop(project_id, None)
+        self._board_relations.pop(project_id, None)
+        self._relation_reviews = {
+            key: review
+            for key, review in self._relation_reviews.items()
+            if review.preview.relation.project_id != project_id
+        }
         self._board_work = {
             key: value for key, value in self._board_work.items() if value[0] != project_id
         }
@@ -667,6 +702,226 @@ class InMemorySessionStore:
         self._task_chat_receipts[self._task_chat_key(request)] = receipt
         return TaskChatAdmission(receipt, message)
 
+    async def get_board_relation_graph(
+        self, workspace_id: str, project_id: str
+    ) -> BoardRelationGraph:
+        board = await self.get_board(workspace_id, project_id)
+        index = self._board_relations.get(project_id)
+        return BoardRelationGraph(board, tuple(index.links.values()) if index else ())
+
+    def _prepare_relation(
+        self,
+        project_id: str,
+        card: BoardCard,
+        requested: RelationInput,
+        source: TaskLinkSource | None,
+        links: tuple[BoardRelation, ...],
+        *,
+        reserved_ids: set[str] | None = None,
+    ) -> BoardRelation:
+        cards = {id: record.current for id, record in self._board_cards[project_id].items()}
+        cards[card.id] = card
+        target = cards.get(requested.target_card_id)
+        if target is None:
+            raise BoardCardNotFound("card does not belong to the project board")
+        worker_id = None
+        if requested.source_worker_id and not any(
+            worker.id == requested.source_worker_id for worker in target.active_workers
+        ):
+            raise BoardWorkerConflict("source worker is unavailable")
+        if requested.source_result_id:
+            result = next(
+                (
+                    r
+                    for r in self._board_results.get(target.id, ())
+                    if r.id == requested.source_result_id
+                ),
+                None,
+            )
+            if result is None:
+                raise BoardResultNotFound("source result is unavailable")
+            worker_id = result.worker.id if result.worker else None
+        return new_relation(
+            self._allocate_resource_id(
+                self._board_relation_ids if reserved_ids is None else reserved_ids
+            ),
+            self._clock.now().isoformat(),
+            project_id,
+            card,
+            target,
+            requested,
+            source,
+            cards,
+            links,
+            result_worker_id=worker_id,
+        )
+
+    def _add_relation(self, link: BoardRelation) -> BoardRelation:
+        index = self._board_relations.setdefault(link.project_id, MemoryRelationIndex())
+        current, changed = index.insert(link)
+        if changed:
+            self._board_relation_ids.add(link.id)
+            self._record_board_event(link.project_id)
+        return current
+
+    async def add_board_relation(
+        self, workspace_id: str, project_id: str, addition: RelationAddition, source: TaskLinkSource
+    ) -> BoardRelation:
+        card = self._board_card_record(workspace_id, project_id, addition.card_id).current
+        self._require_task_link_membership(source.session_id, project_id)
+        if addition.relation.kind == RelationKind.DEPENDS_ON:
+            raise ToolApprovalDecisionConflict("adding a dependency requires a relation review")
+        return self._add_relation(
+            self._prepare_relation(project_id, card, addition.relation, source, ())
+        )
+
+    async def prepare_relation_review(
+        self,
+        workspace_id: str,
+        project_id: str,
+        preview_id: str,
+        change: RelationChange,
+        source: TaskLinkSource,
+        actor: Author,
+        user: Author,
+        *,
+        project_name: str = "",
+        agent_name: str = "",
+    ) -> RelationReview:
+        self._require_enabled_board(workspace_id, project_id)
+        self._require_task_link_membership(source.session_id, project_id)
+        index = self._board_relations.get(project_id)
+        links = index.links if index else {}
+        if isinstance(change, RelationAddition):
+            if change.relation.kind != RelationKind.DEPENDS_ON:
+                raise ValueError("only new dependencies require review")
+            card = self._board_card_record(workspace_id, project_id, change.card_id).current
+            link = self._prepare_relation(
+                project_id, card, change.relation, source, tuple(links.values())
+            )
+        else:
+            link = links.get(change.relation_id)
+            if link is None:
+                raise LookupError("relation is unavailable")
+        left = self._board_card_record(workspace_id, project_id, link.subject_id)
+        right = self._board_card_record(workspace_id, project_id, link.object_id)
+        if preview_id in self._relation_reviews:
+            raise ToolApprovalDecisionConflict("relation preview already exists")
+        review = make_review(
+            preview_id,
+            workspace_id,
+            actor,
+            user,
+            change,
+            link,
+            source,
+            (left.current, left.revision),
+            (right.current, right.revision),
+            project_name=project_name,
+            agent_name=agent_name,
+        )
+        self._relation_reviews[preview_id] = StoredRelationReview(review)
+        self._board_relation_ids.add(link.id)
+        return review
+
+    async def get_relation_review(
+        self, session_id: str, preview_id: str, user: Author
+    ) -> RelationReview | None:
+        stored = self._relation_reviews.get(preview_id)
+        if stored is None or (stored.preview.source.session_id, stored.preview.user) != (
+            session_id,
+            user,
+        ):
+            return None
+        return stored.preview
+
+    async def resolve_relation_review(
+        self, session_id: str, preview_id: str, user: Author, decision: str
+    ) -> RelationResolution | None:
+        review = await self.get_relation_review(session_id, preview_id, user)
+        if review is None:
+            return None
+        validate_relation_decision(decision)
+        stored = self._relation_reviews[preview_id]
+        if (receipt := stored.replay(decision)) is not None:
+            return receipt
+        receipt = (
+            RelationResolution(RelationOutcome.DENIED)
+            if decision == "deny"
+            else self._apply_relation_review(review)
+        )
+        self._relation_reviews[preview_id] = replace(stored, decision=decision, resolution=receipt)
+        return receipt
+
+    async def resolve_relation_approval(
+        self,
+        session_id: str,
+        request_id: str,
+        user: Author,
+        decision: str,
+        preview_id: str | None,
+        updated_at: str,
+    ) -> RelationApprovalResolution | None:
+        request = await self.get_tool_approval_request(session_id, request_id)
+        if request is None or request.relation_preview is None:
+            return None
+        stored = self._relation_reviews.get(request_id)
+        if stored is None or stored.preview.user != user:
+            return None
+        validate_relation_decision(decision)
+        if preview_id != request.id:
+            raise ValueError("the answer must match the relation preview")
+        if request.status is not ToolApprovalRequestStatus.pending and not (
+            request.status is ToolApprovalRequestStatus.answered and request.decision == decision
+        ):
+            raise ToolApprovalDecisionConflict(request.status.value)
+        resolution = await self.resolve_relation_review(session_id, request_id, user, decision)
+        if resolution is None:
+            return None
+        settled = resolution.outcome in (RelationOutcome.APPLIED, RelationOutcome.DENIED)
+        self._tool_approval_requests[request_id] = replace(
+            request,
+            status=(
+                ToolApprovalRequestStatus.answered if settled else ToolApprovalRequestStatus.failed
+            ),
+            decision=decision if settled else None,
+            relation_outcome=resolution.outcome,
+            relation_cycle=resolution.cycle,
+            updated_at=updated_at,
+        )
+        return RelationApprovalResolution(
+            request.relation_preview, resolution.outcome, resolution.cycle
+        )
+
+    def _apply_relation_review(self, review: RelationReview) -> RelationResolution:
+        link = review.relation
+        project_id = link.project_id
+        try:
+            self._require_task_link_membership(review.source.session_id, project_id)
+            left = self._board_card_record(review.workspace_id, project_id, link.subject_id)
+            right = self._board_card_record(review.workspace_id, project_id, link.object_id)
+            index = self._board_relations.get(project_id)
+            links = index.links if index else {}
+            if isinstance(review.change, RelationAddition):
+                cards = {id: row.current for id, row in self._board_cards[project_id].items()}
+                validate_relation(
+                    project_id, link.subject_id, link.object_id, link.kind, cards, links.values()
+                )
+        except BoardDependencyCycle as error:
+            return RelationResolution(RelationOutcome.STALE, error.cycle)
+        except (BoardUnavailable, LookupError, TaskChatProjectMismatch):
+            return RelationResolution(RelationOutcome.STALE)
+        if (left.revision, right.revision) != (review.subject_revision, review.object_revision):
+            return RelationResolution(RelationOutcome.STALE)
+        if isinstance(review.change, RelationAddition):
+            self._add_relation(link)
+        elif links.get(link.id) != link:
+            return RelationResolution(RelationOutcome.STALE)
+        else:
+            index.remove(link)
+            self._record_board_event(project_id)
+        return RelationResolution(RelationOutcome.APPLIED)
+
     async def create_board_card(
         self,
         workspace_id: str,
@@ -677,6 +932,7 @@ class InMemorySessionStore:
         description: str | None = None,
         task_type: BoardTaskType = BoardTaskType.TASK,
         source: TaskLinkSource | None = None,
+        relations: tuple[RelationInput, ...] = (),
     ) -> BoardCard:
         self._require_enabled_board(workspace_id, project_id)
         if not creation_id.strip():
@@ -684,19 +940,26 @@ class InMemorySessionStore:
         task_type = BoardTaskType(task_type)
         creations = self._board_creations[project_id]
         cards = self._board_cards[project_id]
+        if source is not None:
+            self._require_task_link_membership(source.session_id, project_id)
         if creation_id in creations:
             record = cards[creations[creation_id]]
             original = record.created
-            if (original.title, original.description, original.task_type) != (
+            if (
+                original.title,
+                original.description,
+                original.task_type,
+                record.initial_relations,
+            ) != (
                 title,
                 description,
                 task_type,
+                tuple(relations),
             ):
                 raise BoardCreationConflict("creation identifier already used with different input")
             return record.current
         event = None
         if source is not None:
-            self._require_task_link_membership(source.session_id, project_id)
             event = self._prepare_task_event(TaskLinkOrigin.CREATION, source)
         card = BoardCard(
             self._allocate_resource_id(self._board_card_ids),
@@ -705,10 +968,24 @@ class InMemorySessionStore:
             description,
             task_type=task_type,
         )
+        initial: dict[tuple[RelationKind, str, str, str], BoardRelation] = {}
+        if relations:
+            reserved_ids = self._board_relation_ids.copy()
+            for requested in relations:
+                link = self._prepare_relation(
+                    project_id, card, requested, source, (), reserved_ids=reserved_ids
+                )
+                initial.setdefault(link.identity, link)
+                reserved_ids.add(link.id)
         self._board_card_ids.add(card.id)
         self._board_card_owners[card.id] = project_id
         creations[creation_id] = card.id
-        cards[card.id] = _BoardCardRecord(card, card)
+        cards[card.id] = _BoardCardRecord(card, card, initial_relations=tuple(relations))
+        if initial:
+            index = self._board_relations.setdefault(project_id, MemoryRelationIndex())
+            for link in initial.values():
+                self._board_relation_ids.add(link.id)
+                index.insert(link)
         if source is not None and event is not None:
             self._write_task_link(project_id, card, source, event)
         self._record_board_event(project_id)
@@ -773,11 +1050,30 @@ class InMemorySessionStore:
         turn_id: str | None = None,
         input_message_id: str | None = None,
     ) -> BoardWorkStartReceipt:
-        doing = self._board_columns[project_id][ColumnRole.IN_PROGRESS].id
+        columns = self._board_columns[project_id]
+        index = self._board_relations.get(project_id)
+        if index:
+            incident = index.incident(card.id)
+            cards = {
+                link.object_id: self._board_cards[project_id][link.object_id].current
+                for link in incident
+                if link.subject_id == card.id and link.kind == RelationKind.DEPENDS_ON
+            }
+            blockers = unresolved_prerequisites(
+                project_id, card.id, columns[ColumnRole.DONE].id, cards, incident
+            )
+            if blockers:
+                raise BoardDependencyBlocked(blockers)
+        doing = columns[ColumnRole.IN_PROGRESS].id
         updated = card.start_work(worker, doing)
         work = BoardWork(
             worker,
-            BoardWorkSnapshot(card.title, card.description, card.result_count),
+            BoardWorkSnapshot(
+                card.title,
+                card.description,
+                card.result_count,
+                snapshot_relations(card.id, index.incident(card.id)) if index else (),
+            ),
             turn_id,
             input_message_id,
         )
@@ -861,6 +1157,9 @@ class InMemorySessionStore:
         )
         self._board_results.setdefault(card.id, []).append(result)
         del self._board_work[worker_id]
+        if index := self._board_relations.get(project_id):
+            for link in index.incident(card.id):
+                index.links[link.id] = link.resolve(project_id, card.id, worker_id, result.id)
         self._write_board_card(project_id, updated)
         return BoardWorkFinishReceipt(updated, result)
 
@@ -3146,6 +3445,11 @@ class InMemorySessionStore:
         if session_id not in self._sessions:
             raise SessionNotFound(session_id)
         del self._sessions[session_id]
+        self._relation_reviews = {
+            key: review
+            for key, review in self._relation_reviews.items()
+            if review.preview.source.session_id != session_id
+        }
         self._task_chat_receipts = {
             key: receipt
             for key, receipt in self._task_chat_receipts.items()
@@ -3324,7 +3628,7 @@ class InMemorySessionStore:
         request = await self.get_tool_approval_request(session_id, request_id)
         if request is None:
             return None
-        if request.preview is not None:
+        if request.preview is not None or request.relation_preview is not None:
             raise ValueError("board edit requests require an exact review decision")
         if request.status is not ToolApprovalRequestStatus.pending:
             if (

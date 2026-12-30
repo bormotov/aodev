@@ -1,5 +1,6 @@
 """Serialization of board work and replay receipts in the session database."""
 
+from aodev_core.board_relations import BoardWorkRelation, RelationDirection, RelationKind
 from aodev_core.board_results import BoardResult, BoardResultSource
 from aodev_core.domain import Author, SessionParticipant
 from aodev_core.kanban import (
@@ -36,12 +37,32 @@ def read_card(data: dict) -> BoardCard:
     )
 
 
+def read_snapshot(data: dict) -> BoardWorkSnapshot:
+    return BoardWorkSnapshot(
+        data["title"],
+        data["description"],
+        data["result_ceiling"],
+        tuple(
+            BoardWorkRelation(
+                entry["id"],
+                RelationKind(entry["kind"]),
+                RelationDirection(entry["direction"]),
+                entry["peer_id"],
+                entry["reason"],
+                entry.get("source_worker_id"),
+                entry.get("source_result_id"),
+            )
+            for entry in data.get("relations", ())
+        ),
+    )
+
+
 def read_work(data: dict) -> BoardWork:
     return BoardWork(
         **{
             **data,
             "worker": read_worker(data["worker"]),
-            "snapshot": BoardWorkSnapshot(**data["snapshot"]),
+            "snapshot": read_snapshot(data["snapshot"]),
         }
     )
 

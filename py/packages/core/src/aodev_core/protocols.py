@@ -53,6 +53,7 @@ from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestSt
 
 if TYPE_CHECKING:
     from aodev_core.board_edits import BoardEditPreview, BoardEditReceipt
+    from aodev_core.board_relations import RelationApprovalResolution, RelationReview
     from aodev_core.change_plans import (
         ChangePlanApproval,
         ChangePlanDetail,
@@ -736,6 +737,30 @@ class BoardEditApprovalHandler(Protocol):
         workspace_id: str,
         preview: BoardEditPreview,
     ) -> BoardEditReceipt: ...
+
+
+@runtime_checkable
+class BoardRelationReviewTool(Tool, Protocol):
+    workspace_id: str
+
+    def relation_review_required(self, call: ToolCall) -> bool: ...
+
+    async def prepare_relation_review(self, call: ToolCall, preview_id: str) -> RelationReview: ...
+
+
+@runtime_checkable
+class BoardRelationApprovalHandler(Protocol):
+    async def approve_board_relation(
+        self,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str,
+        workspace_id: str,
+        review: RelationReview,
+    ) -> RelationApprovalResolution: ...
 
 
 @runtime_checkable

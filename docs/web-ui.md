@@ -92,6 +92,29 @@ connection, workspace, project and card, refresh on board changes and window foc
 independent of linked sessions and previous run history. On servers without `task-result-history`,
 neither worker, history nor stalled UI is inferred, and direct Finish keeps its previous behaviour.
 
+## Task relations
+
+Servers advertising `task-relations` add each card's direct `relations` and unfinished direct
+`blockers` to board and card reads. Older servers omit both, and the UI treats them as empty and
+hides relation controls. One link has an opaque ID shared by both endpoints, a direction relative to
+the card being read (`Derived from`/`Produced`, `Depends on`/`Blocks` or `Related to`), peer title
+and column, short reason, creation time and any source result or worker selector.
+
+A blocked card keeps a visible lock and links to every unfinished direct prerequisite outside any
+collapsed details, wrapping as needed. Both boards stably place unblocked cards first inside each
+column, keeping the server order within each group. Take, Take into chat and Run are disabled for a
+blocked card with the reason available, while Finish keeps its ordinary eligibility. The expandable
+**Links** group shows Derived from, Produced, Related to, Depends on and Blocks with scoped
+navigation to each peer, its column state and the reason; entries are keyboard operable. Each
+expanded result lists only the tasks produced by that result. Following a peer opens it in the
+owning board context and Back restores the previous location without starting work or changing
+links. Refresh after `board.updated` removes a lock when its last blocker reaches Done or a link is
+removed, without moving the dependent card.
+
+Admission conflicts show the same blocker references instead of a generic failure. An agent start
+blocked by prerequisites returns a structured tool error with every blocker, so the card is never
+started partially.
+
 ## UI modules and action placement
 
 The shell and page layout live in `web/src/app`. Feature modules in `web/src/features`
@@ -112,7 +135,8 @@ styling in `web/src/style.css`.
   confirmation, the project OpenSpec navigator, detail and narrow layout, the OpenSpec session list,
   tasks and narrow panel with icon commands, Skills management, Agent selection,
   inline board edit review with a long diff at desktop and narrow widths, task workers and expanded
-  results with long summaries at desktop and narrow widths, the shared Finish dialog, and
+  results with long summaries at desktop and narrow widths, expanded Links groups with blocker locks
+  at desktop and narrow widths, the shared Finish dialog, and
   current attached Skill bodies across blue, brown and sand
   palettes in both themes) to the git-ignored `web/screenshots/`. It serves the built UI over fixed API
   fixtures with a fixed browser clock, locale and time zone so the images are reproducible. Use it for
@@ -213,6 +237,20 @@ stays independent of ordinary tool approvals and is not requested on servers wit
 capability. The composer draft survives review updates and resolution, and group chats attribute
 each request to its own participant.
 
+## Inline relation review
+
+With `task-relations`, a protected `project_board_link` or `project_board_unlink` proposal renders
+the same inline form at its assistant tool call or at the end of the transcript. It names the
+requesting participant, project, agent, both cards, their bound revisions, the operation, kind and
+direction, the short reason, the blocking effect, the exact relation ID for removal and any source
+result or worker. `Approve link` is the filled primary action first; `Cancel` is the neutral last
+action. Both answers send the exact `preview_id`; a reusable `Allow in this chat` choice is never
+offered, and an incomplete preview shows `Cancel` only. Denial applies nothing. A stale decision
+shows its outcome, and a dependency that now closes a cycle shows the complete cycle. Terminal
+relation decisions stay read-only with their preview and outcome while the transcript is open;
+after reload the resolved review is not re-requested and the board shows the applied link. An
+ordinary card edit review keeps its separate rendering.
+
 ## Capability gates
 
 - When the server advertises `agents`, the sidebar exposes Agents and New chat. New chat selects an
@@ -241,6 +279,9 @@ each request to its own participant.
   and lists, owner resolution for legacy panel addresses, and Take into chat. Without it those
   controls are absent, no new link or take endpoints are requested, and only legacy run previews
   and history remain.
+- `task-relations` gates blocker locks, grouped Links sections, produced-task lists, relation-aware
+  start disabling and inline relation reviews. Without it cards keep their previous shape, no
+  relation fields are required, and ordinary board edits and approvals are unchanged.
 
 ## Settings relationship map
 

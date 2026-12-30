@@ -6,7 +6,10 @@ import {
   type BoardEditOutcome,
   type BoardEditPreview,
   type BoardEditReview,
+  type BoardRelationPreview,
   parseBoardEditPreview,
+  parseRelationPreview,
+  type RelationReview,
   type ToolApprovalRequest,
 } from "./boardEdits";
 
@@ -234,6 +237,157 @@ export function BoardEditHistoryCard({
           {ui.boardEditPreviewUnavailable}
         </p>
       )}
+    </section>
+  );
+}
+
+function relationKindLabel(preview: BoardRelationPreview): string {
+  return ui.boardRelationDirections[preview.relation_kind];
+}
+
+function BoardRelationDetails({ preview }: { preview: BoardRelationPreview }) {
+  const rows: [string, string][] = [
+    [ui.boardEditProject, preview.project_name],
+    [ui.agent, preview.agent_name],
+    [
+      ui.boardRelationOperation,
+      preview.operation === "add"
+        ? ui.boardRelationAdd
+        : ui.boardRelationRemove,
+    ],
+    [ui.boardRelationSubject, preview.subject.title],
+    [ui.boardRelationObject, preview.object.title],
+    [ui.boardRelationKind, relationKindLabel(preview)],
+    [ui.boardRelationReason, preview.reason],
+    [
+      ui.boardRelationEffectLabel,
+      ui.boardRelationEffect[preview.blocking_effect],
+    ],
+  ];
+  if (preview.relation_id)
+    rows.push([ui.boardRelationIdentifier, preview.relation_id]);
+  if (preview.source_result_id)
+    rows.push([ui.boardRelationSourceResult, preview.source_result_id]);
+  if (preview.source_worker_id)
+    rows.push([ui.boardRelationSourceWorker, preview.source_worker_id]);
+  return (
+    <div className="board-edit-details">
+      <dl className="board-edit-meta">
+        {rows.map(([term, value]) => (
+          <div className="board-edit-meta-item" key={term}>
+            <dt>{term}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+/**
+ * Pending inline review for one protected relation change.
+ *
+ * Approval is the first control and cancellation the last. Both answers carry
+ * the exact preview ID; there is no reusable choice.
+ */
+export function BoardRelationPendingCard({
+  request,
+  participantLabel,
+  busy = false,
+  error = "",
+  onDecide,
+}: {
+  request: ToolApprovalRequest;
+  participantLabel: string;
+  busy?: boolean;
+  error?: string;
+  onDecide: (decision: "allow_once" | "deny") => void | Promise<void>;
+}) {
+  const submitting = useRef(false);
+  const [pendingDecision, setPendingDecision] = useState(false);
+  const preview = parseRelationPreview(request.relation_preview);
+  async function decide(decision: "allow_once" | "deny") {
+    if (busy || pendingDecision || submitting.current) return;
+    if (decision === "allow_once" && !preview) return;
+    submitting.current = true;
+    setPendingDecision(true);
+    try {
+      await onDecide(decision);
+    } finally {
+      submitting.current = false;
+      setPendingDecision(false);
+    }
+  }
+  const disabled = busy || pendingDecision;
+  return (
+    <form
+      className="question-card board-edit-card board-edit-card-live"
+      aria-label={ui.boardRelationPreviewLabel}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void decide("allow_once");
+      }}
+    >
+      <p className="question-card-source">
+        {ui.boardRelationRequestedBy(participantLabel)}
+      </p>
+      {preview ? (
+        <BoardRelationDetails preview={preview} />
+      ) : (
+        <output className="board-edit-unavailable">
+          {ui.boardRelationPreviewUnavailable}
+        </output>
+      )}
+      {error && (
+        <p className="question-error" role="alert">
+          {error}
+        </p>
+      )}
+      <FormActions
+        optOut={
+          <Button
+            type="button"
+            onClick={() => void decide("deny")}
+            disabled={disabled}
+          >
+            {ui.boardRelationCancel}
+          </Button>
+        }
+      >
+        {preview && (
+          <Button type="submit" variant="primary" disabled={disabled}>
+            {ui.boardRelationApprove}
+          </Button>
+        )}
+      </FormActions>
+    </form>
+  );
+}
+
+/** Read-only relation decision record. */
+export function BoardRelationHistoryCard({
+  review,
+  participantLabel,
+}: {
+  review: RelationReview;
+  participantLabel: string;
+}) {
+  const outcome =
+    review.outcome === "applied"
+      ? ui.boardRelationOutcomeApplied
+      : review.outcome === "denied"
+        ? ui.boardRelationOutcomeDenied
+        : ui.boardEditOutcomeFailed;
+  return (
+    <section
+      className="question-card board-edit-card board-edit-card-history"
+      aria-label={ui.boardRelationPreviewLabel}
+    >
+      <p className="question-card-source">
+        {ui.boardRelationRequestedBy(participantLabel)}
+      </p>
+      <p className="question-card-outcome">{outcome}</p>
+      <BoardRelationDetails preview={review.preview} />
     </section>
   );
 }

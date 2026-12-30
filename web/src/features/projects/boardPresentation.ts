@@ -9,6 +9,9 @@ export type BoardTaskType = components["schemas"]["ProjectBoardTaskType"];
 export type BoardWorker = components["schemas"]["ProjectBoardWorker"];
 export type BoardWorkerOrigin = BoardWorker["origin"];
 export type BoardCardResult = components["schemas"]["ProjectBoardCardResult"];
+export type BoardRelation = components["schemas"]["BoardRelationProjection"];
+export type BoardCardReference = components["schemas"]["BoardCardReference"];
+export type BoardRelationDirection = BoardRelation["direction"];
 
 export const boardTypeSymbols: Record<BoardTaskType, MaterialSymbolName> = {
   task: "task_alt",
@@ -77,6 +80,50 @@ export function boardWorkflowRetiredMessage(
     : undefined;
 }
 
+export function boardBlockers(
+  card: Pick<BoardCard, "blockers">,
+): BoardCardReference[] {
+  return card.blockers ?? [];
+}
+
+export function boardIsBlocked(card: Pick<BoardCard, "blockers">): boolean {
+  return boardBlockers(card).length > 0;
+}
+
+/** Stable partition: unblocked cards first, keeping the server order inside each group. */
+export function boardPartition<T extends { blockers?: BoardCardReference[] }>(
+  cards: readonly T[],
+): T[] {
+  return [
+    ...cards.filter((card) => !card.blockers?.length),
+    ...cards.filter((card) => !!card.blockers?.length),
+  ];
+}
+
+export const boardRelationOrder: BoardRelationDirection[] = [
+  "derived_from",
+  "produced",
+  "related_to",
+  "depends_on",
+  "blocks",
+];
+
+export function boardRelationGroups(relations: readonly BoardRelation[]) {
+  return boardRelationOrder
+    .map(
+      (direction) =>
+        [
+          direction,
+          relations.filter((relation) => relation.direction === direction),
+        ] as const,
+    )
+    .filter(([, items]) => items.length > 0);
+}
+
+export function boardRelationLabel(direction: BoardRelationDirection): string {
+  return ui.boardRelationDirections[direction];
+}
+
 export function boardCapabilities(capabilities: readonly string[]) {
   const runs = capabilities.includes("project-board-runs");
   const ideas = runs && capabilities.includes("scenario-runs-ideas");
@@ -96,5 +143,6 @@ export function boardCapabilities(capabilities: readonly string[]) {
     summaries: runs && capabilities.includes("project-board-session-summaries"),
     taskSessionLinks: capabilities.includes("task-session-links"),
     taskResultHistory: capabilities.includes("task-result-history"),
+    relations: capabilities.includes("task-relations"),
   };
 }

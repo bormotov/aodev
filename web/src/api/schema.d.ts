@@ -1243,7 +1243,7 @@ export interface paths {
         };
         /**
          * Get the project board
-         * @description Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions. With task-result-history, every card includes active_workers and result_count.
+         * @description Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions. With task-result-history, every card includes active_workers and result_count. With task-relations, every card includes relations and blockers.
          */
         get: operations["getProjectBoard"];
         put?: never;
@@ -1320,7 +1320,7 @@ export interface paths {
         };
         /**
          * Get a board card
-         * @description Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions. With task-result-history, it includes active_workers and result_count.
+         * @description Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions. With task-result-history, it includes active_workers and result_count. With task-relations, it includes relations and blockers.
          */
         get: operations["getProjectBoardCard"];
         put?: never;
@@ -2585,6 +2585,13 @@ export interface paths {
          *     user or session cannot decide the request (404). A stale, cancelled,
          *     failed or expired edit returns 409 tool_approval_not_pending and a
          *     reusable edit decision returns 409 tool_approval_ineligible.
+         *     Relation reviews require the exact preview_id for allow_once and deny.
+         *     Both decisions return the bound relation_preview and relation_outcome.
+         *     A missing or mismatched preview_id returns 400 validation_error.
+         *     Reusable decisions return 409 tool_approval_ineligible. A stale review
+         *     returns 409 tool_approval_not_pending, or board_dependency_cycle with
+         *     the complete cycle when the proposed edge now closes one. The terminal
+         *     tool_approval.resolved event includes the relation outcome and any cycle.
          */
         post: operations["answerToolApprovalRequest"];
         delete?: never;
@@ -4274,6 +4281,8 @@ export interface components {
             next_cursor: string | null;
         };
         Problem: {
+            cycle?: components["schemas"]["BoardRelationCycle"];
+            blockers?: components["schemas"]["BoardCardReference"][];
             /**
              * Format: uri-reference
              * @description A URI reference that identifies the problem type.
@@ -4294,14 +4303,14 @@ export interface components {
              * @description A machine-readable error code.
              * @enum {string}
              */
-            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_run_conflict" | "task_chat_project_mismatch" | "task_chat_request_conflict" | "project_board_result_not_found" | "project_board_review_comment_not_found" | "project_board_review_comment_conflict" | "project_board_debate_human_required" | "project_board_debate_invalid" | "project_board_debate_conflict" | "project_board_debate_not_found" | "project_board_task_type_conflict" | "project_board_move_conflict" | "board_worker_conflict" | "board_work_request_conflict" | "board_workflow_version_retired" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "answers_pending" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "mcp_operator_required" | "mcp_integration_not_found" | "mcp_integration_in_use" | "mcp_revision_conflict" | "mcp_invalid_oauth_state" | "integration_credential_unavailable" | "integration_not_found" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "tool_approval_request_not_found" | "tool_approval_not_found" | "tool_approval_not_pending" | "tool_approval_ineligible" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
+            code: "skill_not_found" | "skill_name_conflict" | "skill_in_use" | "skill_install_preview_not_found" | "skill_install_conflict" | "skill_install_preview_gone" | "skill_install_invalid_source" | "skill_install_source_unavailable" | "skill_install_source_timeout" | "validation_error" | "unauthorized" | "session_not_found" | "turn_not_found" | "backend_not_found" | "agent_not_found" | "agent_name_conflict" | "agent_archived" | "role_not_found" | "role_archived" | "role_name_conflict" | "role_in_use" | "workspace_not_found" | "project_not_found" | "project_board_unavailable" | "project_board_card_not_found" | "project_board_column_not_found" | "project_board_creation_conflict" | "project_board_run_conflict" | "task_chat_project_mismatch" | "task_chat_request_conflict" | "project_board_result_not_found" | "project_board_review_comment_not_found" | "project_board_review_comment_conflict" | "project_board_debate_human_required" | "project_board_debate_invalid" | "project_board_debate_conflict" | "project_board_debate_not_found" | "project_board_task_type_conflict" | "project_board_move_conflict" | "board_worker_conflict" | "board_work_request_conflict" | "board_dependency_blocked" | "board_dependency_cycle" | "board_workflow_version_retired" | "project_name_conflict" | "project_in_use" | "memory_not_found" | "memory_write_version_retired" | "memory_permissions_version_retired" | "memory_read_only" | "session_busy" | "answers_pending" | "session_conflict" | "session_branch_stale" | "session_branch_operation_conflict" | "session_has_descendants" | "session_subtree_changed" | "session_active_assignments" | "delegated_session_read_only" | "mcp_operator_required" | "mcp_integration_not_found" | "mcp_integration_in_use" | "mcp_revision_conflict" | "mcp_invalid_oauth_state" | "integration_credential_unavailable" | "integration_not_found" | "events_expired" | "internal_error" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "invalid_host" | "rate_limited" | "refused" | "unsupported_language" | "config_read_only" | "config_conflict" | "config_precondition_required" | "backend_model_catalog_unsupported" | "backend_model_catalog_bad_response" | "backend_model_catalog_unavailable" | "agent_model_binding_conflict" | "user_input_not_found" | "user_input_not_pending" | "tool_approval_request_not_found" | "tool_approval_not_found" | "tool_approval_not_pending" | "tool_approval_ineligible" | "change_plan_not_found" | "change_plan_not_pending" | "command_not_found";
             /** @description Accessible active assignment sessions blocking deletion. */
             blocking_session_ids?: string[];
             /** @description Active turn blocking session admission, when known. */
             active_turn_id?: string;
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
-        };
+        } & (unknown & unknown);
         Backend: {
             /** @description Opaque backend identifier. */
             id: string;
@@ -4547,7 +4556,46 @@ export interface components {
             card: components["schemas"]["ProjectBoardCard"] & unknown;
             result: components["schemas"]["ProjectBoardCardResult"];
         };
+        BoardCardReference: {
+            id: string;
+            title: string;
+            column_id: string;
+        };
+        BoardRelationCycleCard: {
+            id: string;
+            title: string;
+        };
+        /** @description A direct link oriented relative to the card being read. Provenance may identify a pending source worker or its terminal result. */
+        BoardRelationProjection: {
+            id: string;
+            /** @enum {string} */
+            kind: "derived_from" | "depends_on" | "related_to";
+            /** @enum {string} */
+            direction: "derived_from" | "produced" | "depends_on" | "blocks" | "related_to";
+            peer: components["schemas"]["BoardCardReference"];
+            reason: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Visible only when the caller can access the originating session and message. */
+            origin?: {
+                session_id: string;
+                message_id?: string;
+            };
+            source_worker_id?: string;
+            source_result_id?: string;
+        };
+        /** @description Closed path in dependency order, starting with the proposed edge and ending with its first card again. */
+        BoardRelationCycle: components["schemas"]["BoardRelationCycleCard"][];
+        BoardDependencyCycle: {
+            /** @constant */
+            code: "board_dependency_cycle";
+            cycle: components["schemas"]["BoardRelationCycle"];
+        };
         ProjectBoardCard: {
+            /** @description Direct relations, present on reads with task-relations. */
+            relations?: components["schemas"]["BoardRelationProjection"][];
+            /** @description All unfinished direct prerequisites, present on reads with task-relations. */
+            blockers?: components["schemas"]["BoardCardReference"][];
             /** @description Present with task-result-history. Each group launch contributes one worker. */
             active_workers?: components["schemas"]["ProjectBoardWorker"][];
             /** @description Total terminal results on the card. Present with task-result-history. */
@@ -5528,6 +5576,9 @@ export interface components {
             outcome?: "answered" | "dismissed";
             /** @description Runtime-issued approval request (tool_approval events only). */
             approval_request?: components["schemas"]["ToolApprovalRequest"];
+            /** @enum {string} */
+            relation_outcome?: "applied" | "denied" | "stale" | "cancelled" | "failed" | "expired";
+            cycle?: components["schemas"]["BoardRelationCycle"];
             /**
              * @description Terminal board edit outcome (tool_approval.resolved only).
              * @enum {string}
@@ -5585,7 +5636,33 @@ export interface components {
             items: components["schemas"]["BoardEditReview"][];
             next_cursor: string | null;
         };
+        BoardRelationPreview: {
+            /** @constant */
+            kind: "board_relation";
+            preview_id: string;
+            project_id: string;
+            project_name: string;
+            agent_id: string;
+            agent_name: string;
+            /** @enum {unknown} */
+            operation: "add" | "remove";
+            subject: components["schemas"]["BoardCardReference"];
+            object: components["schemas"]["BoardCardReference"];
+            subject_revision: number;
+            object_revision: number;
+            /** @enum {unknown} */
+            relation_kind: "derived_from" | "depends_on" | "related_to";
+            /** @enum {unknown} */
+            direction: "derived_from" | "depends_on" | "related_to";
+            reason: string;
+            /** @enum {unknown} */
+            blocking_effect: "none" | "adds_prerequisite" | "removes_prerequisite";
+            relation_id?: string;
+            source_result_id?: string;
+            source_worker_id?: string;
+        } & (unknown & unknown & unknown & unknown);
         ToolApprovalRequest: {
+            relation_preview?: components["schemas"]["BoardRelationPreview"];
             /** @description Runtime-issued request identifier. */
             id: string;
             turn_id: string;
@@ -5607,7 +5684,7 @@ export interface components {
             status: "pending" | "answered" | "cancelled" | "failed" | "expired";
         };
         ToolApprovalAnswer: {
-            /** @description Exact preview being reviewed. Required for accepting a board edit. */
+            /** @description Exact preview being reviewed. Required for accepting a board edit and for either decision on a relation preview. */
             preview_id?: string;
             /**
              * @description User decision for this pending call.
@@ -5616,6 +5693,9 @@ export interface components {
             decision: "allow_once" | "allow_in_session" | "deny";
         };
         ToolApprovalResolution: {
+            relation_preview?: components["schemas"]["BoardRelationPreview"];
+            /** @enum {string} */
+            relation_outcome?: "applied" | "denied";
             request_id: string;
             turn_id: string;
             /** @enum {string} */
@@ -5699,10 +5779,10 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Task-session-links enables bidirectional task links and literal Take into chat and requires projects and project-kanban-board. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "task-result-history" | "task-session-links" | "project-board-edit-approval" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "task-result-history" | "task-relations" | "task-session-links" | "project-board-edit-approval" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
-        } & (unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown);
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
             /** @description The running storage implementation. */
@@ -10426,7 +10506,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Changed input under a receipt key (board_work_request_conflict). */
+            /** @description Changed input under a receipt key (board_work_request_conflict). With task-relations, unfinished prerequisites return board_dependency_blocked. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10556,7 +10636,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Launch input conflict, stale task type, or session busy */
+            /** @description Launch input conflict, stale task type, or session busy With task-relations, unfinished prerequisites return board_dependency_blocked. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10622,7 +10702,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Session belongs to another project or no project (task_chat_project_mismatch), conflicting replay (task_chat_request_conflict), session_busy, answers_pending or delegated_session_read_only. */
+            /** @description Session belongs to another project or no project (task_chat_project_mismatch), conflicting replay (task_chat_request_conflict), session_busy, answers_pending or delegated_session_read_only. With task-relations, unfinished prerequisites return board_dependency_blocked. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13090,7 +13170,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Request is closed, a conflicting answer already won, or the tool is not eligible for reusable approval (tool_approval_not_pending, tool_approval_ineligible) */
+            /** @description Request is closed, a conflicting answer already won, the tool is not eligible for reusable approval, or the relation would close a dependency cycle (tool_approval_not_pending, tool_approval_ineligible, board_dependency_cycle) */
             409: {
                 headers: {
                     [name: string]: unknown;

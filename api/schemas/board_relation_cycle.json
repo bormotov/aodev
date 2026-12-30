@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_relation_cycle.json",
+  "title": "BoardRelationCycle",
+  "type": "array",
+  "items": {
+    "$ref": "https://aodev.dev/schemas/board_relation_cycle_card.json"
+  },
+  "minItems": 2,
+  "description": "Closed path in dependency order, starting with the proposed edge and ending with its first card again."
+}

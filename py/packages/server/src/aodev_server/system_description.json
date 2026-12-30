@@ -782,7 +782,8 @@
         "group-chat-mentions",
         "agent-roles",
         "session-roles",
-        "task-result-history"
+        "task-result-history",
+        "task-relations"
       ]
     }
   },

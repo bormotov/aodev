@@ -1,8 +1,12 @@
 """HTTP work receipts, authorization and batched board projections."""
 
+import asyncio
 from pathlib import Path
+from uuid import uuid4
 
-from aodev_core.kanban import BoardSessionState
+from aodev_core.authors import local_human_author
+from aodev_core.board_relations import RelationInput, RelationKind
+from aodev_core.kanban import BoardSessionState, BoardTaskType
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from starlette.testclient import TestClient
 from test_api import FakeBackend, _build_app, _settings
@@ -149,3 +153,160 @@ def test_workflow_capability_requires_the_complete_authenticated_board(tmp_path:
                 client.request(method, route, headers={"Authorization": "Bearer wrong"}).status_code
                 == 401
             )
+
+
+def test_dependencies_gate_every_start_family_and_survive_reopen(tmp_path: Path) -> None:
+    store = SqliteSessionStore(tmp_path / "dependencies.db")
+    with TestClient(
+        _build_app(
+            store=store,
+            workspace_root=tmp_path,
+            backends={"stub": FakeBackend()},
+            settings=_settings(auth_enabled=True, token="dependencies-token"),
+        ),
+        headers={"Authorization": "Bearer dependencies-token"},
+    ) as client:
+        info = client.get("/v1/info").json()
+        caps = set(info["capabilities"])
+        assert {"task-result-history", "task-relations"} <= caps
+        workspace = info["active_workspace_id"]
+        project = new_project(client, "Dependencies")
+        project_id = project.rsplit("/", 1)[-1]
+        prerequisites = [
+            checked(
+                client.post(
+                    f"{project}/board/cards",
+                    json={"creation_id": f"pre-{name}", "title": name},
+                ),
+                201,
+                "project_board_card",
+            )
+            for name in ("Left", "Right")
+        ]
+        dependent = asyncio.run(
+            store.create_board_card(
+                workspace,
+                project_id,
+                creation_id="dependent",
+                title="Dependent",
+                description="Start a check.",
+                relations=tuple(
+                    RelationInput(RelationKind.DEPENDS_ON, item["id"], "Needs it.")
+                    for item in prerequisites
+                ),
+            )
+        )
+        path = f"{project}/board/cards/{dependent.id}"
+        expected = {item["id"] for item in prerequisites}
+
+        def blocked(response, want: set[str] | None = None) -> None:
+            error = checked(response, 409, "problem")
+            assert error["code"] == "board_dependency_blocked"
+            assert {item["id"] for item in error["blockers"]} == (
+                expected if want is None else want
+            )
+
+        blocked(client.post(v2(path) + "/take", json={"request_id": uuid4().hex}))
+        chat = checked(
+            client.post("/v1/sessions", json={"project_id": project_id, "backend_id": "stub"}),
+            201,
+            "session",
+        )
+        blocked(
+            client.post(
+                v2(path) + "/take-into-chat",
+                json={"request_id": uuid4().hex, "session_id": chat["id"]},
+            )
+        )
+        agents = [
+            checked(
+                client.post("/v2/agents", json={"name": name, "backend_id": "stub"}),
+                201,
+                "agent",
+            )
+            for name in ("One", "Two")
+        ]
+        roster = [
+            {"agent_id": item["id"], "display_name": name}
+            for item, name in zip(agents, ("One", "Two"), strict=True)
+        ]
+        families = [("task", {"task_type": "task", "agent_id": agents[0]["id"]})]
+        for task_type in ("ideas", "review", "debate"):
+            if f"scenario-runs-{task_type}" in caps:
+                families.append((task_type, {"task_type": task_type, "agent_participants": roster}))
+        for task_type, body in families:
+            run_card = asyncio.run(
+                store.create_board_card(
+                    workspace,
+                    project_id,
+                    creation_id=f"run-{task_type}",
+                    title=f"Run {task_type}",
+                    description="Start a check.",
+                    task_type=BoardTaskType(task_type),
+                    relations=tuple(
+                        RelationInput(RelationKind.DEPENDS_ON, item["id"], "Needs it.")
+                        for item in prerequisites
+                    ),
+                )
+            )
+            run_path = f"{project}/board/cards/{run_card.id}"
+            if task_type == "review":
+                body = {**body, "holder_index": 0}
+            blocked(client.post(v2(run_path) + "/runs", json={"launch_id": uuid4().hex, **body}))
+
+        # A prerequisite stalled In progress without a worker still blocks.
+        asyncio.run(
+            store.take_board_card(
+                workspace, project_id, prerequisites[0]["id"], local_human_author()
+            )
+        )
+        blocked(client.post(v2(path) + "/take", json={"request_id": uuid4().hex}))
+        asyncio.run(store.finish_board_card(workspace, project_id, prerequisites[0]["id"]))
+        asyncio.run(
+            store.take_board_card(
+                workspace, project_id, prerequisites[1]["id"], local_human_author()
+            )
+        )
+        asyncio.run(store.finish_board_card(workspace, project_id, prerequisites[1]["id"]))
+
+        board = client.get(f"{project}/board").json()
+        done = next(column for column in board["columns"] if column["role"] == "done")
+        renamed = client.patch(
+            f"{project}/board/columns/{done['id']}",
+            json={"label": "Closed"},
+            headers=MERGE,
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["label"] == "Closed"
+        started = checked(
+            client.post(v2(path) + "/take", json={"request_id": "started"}),
+            200,
+            "project_board_take_receipt",
+        )
+        worker = started["worker"]["id"]
+        checked(
+            client.post(
+                v2(f"{project}/board/cards/{prerequisites[0]['id']}") + "/take",
+                json={"request_id": "reopen"},
+            ),
+            200,
+            "project_board_take_receipt",
+        )
+        blocked(
+            client.post(v2(path) + "/take", json={"request_id": "again"}),
+            {prerequisites[0]["id"]},
+        )
+        finished = checked(
+            client.post(
+                v2(path) + "/finish",
+                json={"request_id": "finish", "worker_id": worker, "summary": "Done."},
+            ),
+            200,
+            "project_board_finish_receipt",
+        )
+        assert finished["card"]["column_id"] == done["id"]
+
+        for action in ("take", "finish", "runs", "take-into-chat"):
+            response = client.post(f"{path}/{action}", json={})
+            assert response.status_code == 410
+            assert response.json()["code"] == "board_workflow_version_retired"

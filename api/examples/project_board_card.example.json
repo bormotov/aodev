@@ -8,5 +8,26 @@
     "id": "agent-1"
   },
   "session_count": 0,
-  "recent_sessions": []
+  "recent_sessions": [],
+  "relations": [
+    {
+      "id": "relation-1",
+      "kind": "depends_on",
+      "direction": "depends_on",
+      "peer": {
+        "id": "card-2",
+        "title": "Prepare data",
+        "column_id": "col-backlog"
+      },
+      "reason": "The notes need the prepared data.",
+      "created_at": "2026-12-30T13:00:00Z"
+    }
+  ],
+  "blockers": [
+    {
+      "id": "card-2",
+      "title": "Prepare data",
+      "column_id": "col-backlog"
+    }
+  ]
 }

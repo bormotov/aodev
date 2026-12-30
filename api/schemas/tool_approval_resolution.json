@@ -5,11 +5,38 @@
   "type": "object",
   "required": ["request_id", "turn_id", "outcome"],
   "properties": {
+    "relation_preview": {"$ref": "https://aodev.dev/schemas/board_relation_preview.json"},
+    "relation_outcome": {"type": "string", "enum": ["applied", "denied"]},
     "request_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
     "turn_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
     "outcome": {"type": "string", "enum": ["allow_once", "allow_in_session", "denied"]},
     "edit_outcome": {"type": "string", "enum": ["applied", "denied"]},
     "approval_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$", "description": "Created reusable approval, present only for allow_in_session."}
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "dependentRequired": {
+    "relation_preview": [
+      "relation_outcome"
+    ],
+    "relation_outcome": [
+      "relation_preview"
+    ]
+  },
+  "if": {
+    "required": [
+      "relation_outcome"
+    ]
+  },
+  "then": {
+    "properties": {
+      "edit_outcome": false,
+      "approval_id": false,
+      "outcome": {
+        "enum": [
+          "allow_once",
+          "denied"
+        ]
+      }
+    }
+  }
 }

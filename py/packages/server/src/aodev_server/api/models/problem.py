@@ -104,10 +104,43 @@ class Code(Enum):
     mcp_invalid_oauth_state = "mcp_invalid_oauth_state"
     integration_credential_unavailable = "integration_credential_unavailable"
     integration_not_found = "integration_not_found"
+    board_dependency_blocked = "board_dependency_blocked"
+    board_dependency_cycle = "board_dependency_cycle"
 
 
 class BlockingSessionId(RootModel[str]):
     root: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class BoardCardReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    title: str = Field(..., pattern="\\S")
+    column_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+
+
+class BoardRelationCycleCard(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    title: str = Field(..., pattern="\\S")
+
+
+class BoardRelationCycle(RootModel[list[BoardRelationCycleCard]]):
+    root: list[BoardRelationCycleCard] = Field(
+        ...,
+        description=(
+            "Closed path in dependency order,"
+            " starting with the proposed edge"
+            " and ending with its first card "
+            "again."
+        ),
+        min_length=2,
+        title="BoardRelationCycle",
+    )
 
 
 class Problem(BaseModel):
@@ -145,3 +178,5 @@ class Problem(BaseModel):
     blocking_session_ids: list[BlockingSessionId] | None = Field(
         None, description=("Accessible active assignment sessions blocking deletion.")
     )
+    blockers: list[BoardCardReference] | None = Field(None, min_length=1)
+    cycle: BoardRelationCycle | None = None

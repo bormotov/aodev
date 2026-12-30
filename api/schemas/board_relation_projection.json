@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_relation_projection.json",
+  "title": "BoardRelationProjection",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "derived_from",
+        "depends_on",
+        "related_to"
+      ]
+    },
+    "direction": {
+      "type": "string",
+      "enum": [
+        "derived_from",
+        "produced",
+        "depends_on",
+        "blocks",
+        "related_to"
+      ]
+    },
+    "peer": {
+      "$ref": "https://aodev.dev/schemas/board_card_reference.json"
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "origin": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "message_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "additionalProperties": false,
+      "description": "Visible only when the caller can access the originating session and message."
+    },
+    "source_worker_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "source_result_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "direction",
+    "peer",
+    "reason",
+    "created_at"
+  ],
+  "additionalProperties": false,
+  "description": "A direct link oriented relative to the card being read. Provenance may identify a pending source worker or its terminal result."
+}

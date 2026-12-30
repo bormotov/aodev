@@ -27,6 +27,11 @@ from typing import Any
 from aodev_core.agent_roles import AgentRoleSettings, AgentSettingValues
 from aodev_core.authors import local_human_author
 from aodev_core.board_edits import BoardEditStore
+from aodev_core.board_relations import (
+    BoardDependencyBlocked,
+    BoardDependencyCycle,
+    BoardRelationStore,
+)
 from aodev_core.board_results import BoardWorkStore
 from aodev_core.catalog_order import CatalogCursorNotFound, name_page
 from aodev_core.change_plans import ChangePlanStatus
@@ -294,6 +299,12 @@ from aodev_server.api.skill_attachments import (
     resolve_skill_attachments,
 )
 from aodev_server.api.skill_catalog import catalog_page, discover_catalog_skills
+from aodev_server.board_relations_view import (
+    blocked_payload,
+    card_relations,
+    cycle_payload,
+    relation_preview_payload,
+)
 from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_service import ChangePlanService
 from aodev_server.change_plans import ChangePlan
@@ -456,6 +467,8 @@ def _problem_response(
     errors: list[str] | None = None,
     active_turn_id: str | None = None,
     blocking_session_ids: tuple[str, ...] = (),
+    blockers: tuple[dict[str, str], ...] = (),
+    cycle: tuple[dict[str, str], ...] = (),
 ) -> JSONResponse:
     if status >= 500 and not getattr(request.state, "aodev_error_reported", False):
         _report_request_error(
@@ -475,6 +488,8 @@ def _problem_response(
         instance=str(request.url.path),
         active_turn_id=active_turn_id,
         blocking_session_ids=blocking_session_ids,
+        blockers=blockers,
+        cycle=cycle,
     )
     if errors is not None:
         body.errors = errors
@@ -1278,6 +1293,12 @@ def create_app(
             capabilities.append("tool-approvals")
         if board_edits_supported:
             capabilities.append("project-board-edit-approval")
+        if (
+            board_edits_supported
+            and board_work_store is not None
+            and isinstance(board_store, BoardRelationStore)
+        ):
+            capabilities.append("task-relations")
         if branch_store is not None:
             capabilities.append("session-branching")
         if delegation_supported:
@@ -3788,6 +3809,28 @@ def create_app(
                         detail=f"Use POST {replacement}.",
                     )
                 return await operation(request, board_store, workspace, project)
+            except BoardDependencyBlocked as exc:
+                blocked = blocked_payload(exc)
+                return _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/board-dependency-blocked",
+                    title="Task has unfinished prerequisites",
+                    status=409,
+                    code=blocked["code"],
+                    detail="Every direct prerequisite must be Done before starting work.",
+                    blockers=tuple(blocked["blockers"]),
+                )
+            except BoardDependencyCycle as exc:
+                cycle = cycle_payload(exc)
+                return _problem_response(
+                    request,
+                    typ="https://aodev.dev/problems/board-dependency-cycle",
+                    title="Dependency would create a cycle",
+                    status=409,
+                    code=cycle["code"],
+                    detail="The proposed dependency closes a directed cycle.",
+                    cycle=tuple(cycle["cycle"]),
+                )
             except board_errors as exc:
                 return _project_problem(request, *board_problems[type(exc)])
 
@@ -4007,6 +4050,8 @@ def create_app(
             return _project_problem(request, 409, "session_busy", "Session busy")
         except ParticipantReferenceError:
             return _command_validation_problem(request, "recipient is not a session member")
+        except BoardDependencyBlocked:
+            raise
         except ValueError as exc:
             return _command_validation_problem(request, str(exc))
         except KeyError as exc:
@@ -4050,6 +4095,31 @@ def create_app(
                 card["active_workers"] = [
                     worker_payload(worker, sessions, project) for worker in card["active_workers"]
                 ]
+
+    async def _apply_card_relations(
+        boards: ProjectBoardStore, ws: str, project: str, cards: list[dict]
+    ) -> None:
+        if not cards or not isinstance(boards, BoardRelationStore):
+            return
+        graph = await boards.get_board_relation_graph(ws, project)
+        origin_sessions = {
+            link.origin.session_id for link in graph.relations if link.origin is not None
+        }
+        visible_sessions = (
+            await _visible_board_sessions(origin_sessions, _viewer_author())
+            if origin_sessions and board_state_store is not None
+            else {}
+        )
+        known = {card.id for card in graph.board.cards}
+        for card in cards:
+            if card["id"] in known:
+                card.update(
+                    card_relations(
+                        graph,
+                        card["id"],
+                        lambda origin: origin.session_id in visible_sessions,
+                    )
+                )
 
     async def list_board_card_results(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
@@ -4100,6 +4170,7 @@ def create_app(
             for card in payload["cards"]:
                 items = links.get(card["id"], [])
                 card.update(linked_session_count=len(items), linked_sessions=items[:3])
+        await _apply_card_relations(boards, ws, project, payload["cards"])
         return _json_response(request, payload)
 
     async def rename_board_column(
@@ -4146,9 +4217,11 @@ def create_app(
             description=payload.description,
             task_type=task_type,
         )
+        created = board_card_payload(card)
+        await _apply_card_relations(boards, ws, project, [created])
         return _json_response(
             request,
-            board_card_payload(card),
+            created,
             status=201,
             headers={"Location": f"/v1/workspaces/{ws}/projects/{project}/board/cards/{card.id}"},
         )
@@ -4167,6 +4240,7 @@ def create_app(
         if task_link_store is not None:
             items = (await _card_session_links([card.id])).get(card.id, [])
             payload.update(linked_session_count=len(items), linked_sessions=items[:3])
+        await _apply_card_relations(boards, ws, project, [payload])
         return _json_response(request, payload)
 
     async def update_board_card(
@@ -4197,7 +4271,9 @@ def create_app(
             request.path_params["card_id"],
             BoardTaskType(payload.task_type.value),
         )
-        return _json_response(request, board_card_payload(card))
+        updated = board_card_payload(card)
+        await _apply_card_relations(boards, ws, project, [updated])
+        return _json_response(request, updated)
 
     async def list_board_card_runs(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
@@ -4371,6 +4447,8 @@ def create_app(
             admission = await boards.create_board_run(
                 ws, project, request.path_params["card_id"], launch
             )
+        except BoardDependencyBlocked:
+            raise
         except ValueError as exc:
             return _agent_validation_problem(request, str(exc), ["agent_participants"])
         if not admission.replayed and admission.turn is not None:
@@ -4501,13 +4579,17 @@ def create_app(
         card = await boards.take_board_card(
             ws, project, request.path_params["card_id"], _viewer_author()
         )
-        return _json_response(request, board_card_payload(card))
+        payload = board_card_payload(card)
+        await _apply_card_relations(boards, ws, project, [payload])
+        return _json_response(request, payload)
 
     async def finish_board_card(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
     ) -> Response:
         card = await boards.finish_board_card(ws, project, request.path_params["card_id"])
-        return _json_response(request, board_card_payload(card))
+        payload = board_card_payload(card)
+        await _apply_card_relations(boards, ws, project, [payload])
+        return _json_response(request, payload)
 
     async def start_board_work(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
@@ -4521,6 +4603,7 @@ def create_app(
         )
         card = board_card_payload(receipt.card, include_work=True)
         card["active_workers"] = [worker_payload(worker) for worker in card["active_workers"]]
+        await _apply_card_relations(boards, ws, project, [card])
         return _json_response(
             request, {"card": card, "worker": worker_payload(asdict(receipt.work.worker))}
         )
@@ -4543,6 +4626,7 @@ def create_app(
         )
         card = board_card_payload(receipt.card, include_work=True)
         card["active_workers"] = [worker_payload(worker) for worker in card["active_workers"]]
+        await _apply_card_relations(boards, ws, project, [card])
         return _json_response(
             request, {"card": card, "result": history_result_payload(receipt.result)}
         )
@@ -5986,6 +6070,17 @@ def create_app(
                 code=code,
                 detail=str(exc),
             )
+        except BoardDependencyCycle as exc:
+            cycle = cycle_payload(exc)
+            return _problem_response(
+                request,
+                typ="https://aodev.dev/problems/board-dependency-cycle",
+                title="Dependency would create a cycle",
+                status=409,
+                code=cycle["code"],
+                detail="The reviewed dependency now closes a directed cycle.",
+                cycle=tuple(cycle["cycle"]),
+            )
         except SessionNotFound:
             return _session_not_found_problem(request, session_id)
         except ValueError as exc:
@@ -6006,6 +6101,15 @@ def create_app(
                 "turn_id": resolution.turn_id,
                 "outcome": resolution.outcome,
                 **({"edit_outcome": resolution.edit_outcome} if resolution.edit_outcome else {}),
+                **(
+                    {
+                        "relation_preview": relation_preview_payload(resolution.relation_preview),
+                        "relation_outcome": resolution.relation_outcome.value,
+                    }
+                    if resolution.relation_outcome is not None
+                    and resolution.relation_preview is not None
+                    else {}
+                ),
                 **(
                     {"approval_id": resolution.approval_id}
                     if resolution.approval_id is not None

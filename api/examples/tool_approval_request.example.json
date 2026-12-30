@@ -1,0 +1,35 @@
+{
+  "id": "request-1",
+  "turn_id": "turn-1",
+  "participant_id": "member-1",
+  "tool_call_id": "call-1",
+  "tool_id": "project_board_link",
+  "tool_name": "project_board_link",
+  "eligible_for_reuse": false,
+  "status": "pending",
+  "relation_preview": {
+    "kind": "board_relation",
+    "preview_id": "preview-1",
+    "project_id": "project-1",
+    "project_name": "Release",
+    "agent_id": "agent-1",
+    "agent_name": "Planner",
+    "operation": "add",
+    "subject": {
+      "id": "card-1",
+      "title": "Publish",
+      "column_id": "backlog"
+    },
+    "object": {
+      "id": "card-2",
+      "title": "Review",
+      "column_id": "in-progress"
+    },
+    "subject_revision": 1,
+    "object_revision": 3,
+    "relation_kind": "depends_on",
+    "direction": "depends_on",
+    "reason": "Publishing requires the review to finish.",
+    "blocking_effect": "adds_prerequisite"
+  }
+}

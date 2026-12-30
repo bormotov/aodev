@@ -6,6 +6,8 @@
   "type": "object",
   "required": ["type"],
   "properties": {
+    "relation_outcome": {"type": "string", "enum": ["applied", "denied", "stale", "cancelled", "failed", "expired"]},
+    "cycle": {"$ref": "https://aodev.dev/schemas/board_relation_cycle.json"},
     "type": {
       "type": "string",
       "enum": [
@@ -159,7 +161,12 @@
     {"if": {"properties": {"type": {"enum": ["user_input.requested", "user_input.resolved"]}}}, "then": {"required": ["request"]}, "else": {"properties": {"request": false}}},
     {"if": {"properties": {"type": {"const": "user_input.resolved"}}}, "then": {"required": ["outcome"]}, "else": {"properties": {"outcome": false}}},
     {"if": {"properties": {"type": {"enum": ["tool_approval.requested", "tool_approval.resolved"]}}}, "then": {"required": ["approval_request"]}, "else": {"properties": {"approval_request": false}}},
-    {"if": {"properties": {"type": {"const": "tool_approval.resolved"}}}, "then": {"required": ["approval_outcome"]}, "else": {"properties": {"approval_outcome": false, "edit_outcome": false}}}
+    {"if": {"properties": {"type": {"const": "tool_approval.resolved"}}}, "then": {"required": ["approval_outcome"]}, "else": {"properties": {"approval_outcome": false, "edit_outcome": false, "relation_outcome": false, "cycle": false}}}
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "dependentRequired": {
+    "cycle": [
+      "relation_outcome"
+    ]
+  }
 }

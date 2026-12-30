@@ -23,6 +23,7 @@ import { useBoardRunDialog } from "../projects/BoardRunDialog";
 import { BoardScenarioResult } from "../projects/BoardSessionLinks";
 import {
   type BoardCard,
+  boardPartition,
   boardWorkflowRetiredMessage,
 } from "../projects/boardPresentation";
 import {
@@ -381,6 +382,7 @@ export function BoardTab({
                 workspaceId={workspaceId}
                 pending={mutation.isPending}
                 move={move}
+                cardHref={cardHref}
                 onFinish={(target, opener) => openFinish(target, opener)}
                 href={cardHref(card.id)}
                 takeIntoChat={
@@ -460,8 +462,8 @@ export function BoardTab({
           )}
           <div className="board-columns">
             {board.columns.map((column) => {
-              const cards = board.cards.filter(
-                (card) => card.column_id === column.id,
+              const cards = boardPartition(
+                board.cards.filter((card) => card.column_id === column.id),
               );
               return (
                 <section
@@ -517,6 +519,7 @@ export function BoardTab({
                             workspaceId={workspaceId}
                             pending={mutation.isPending || !!editor}
                             move={move}
+                            cardHref={cardHref}
                             onFinish={(target, opener) =>
                               openFinish(target, opener)
                             }

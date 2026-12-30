@@ -5,12 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from aodev_core.debate import DebateAssignment, DebateContinuation
 from aodev_core.domain import Author, Session, SessionAgentMemberConfig, Turn
 from aodev_core.review import ReviewThread
 from aodev_core.scenario_runs import ScenarioPhase, ScenarioProgress, ScenarioStatus
+
+if TYPE_CHECKING:
+    from aodev_core.board_relations import BoardWorkRelation, RelationInput
 
 
 class ColumnRole(StrEnum):
@@ -154,10 +157,13 @@ class BoardWorkSnapshot:
     title: str
     description: str | None
     result_ceiling: int
+    relations: tuple[BoardWorkRelation, ...] = ()
 
     def __post_init__(self) -> None:
         if self.result_ceiling < 0:
             raise ValueError("result ceiling cannot be negative")
+        if not isinstance(self.relations, tuple):
+            raise ValueError("snapshot relations must be an ordered tuple")
 
 
 @dataclass(frozen=True, slots=True)
@@ -487,6 +493,7 @@ class ProjectBoardStore(Protocol):
         title: str,
         description: str | None = None,
         task_type: BoardTaskType = BoardTaskType.TASK,
+        relations: tuple[RelationInput, ...] = (),
     ) -> BoardCard: ...
 
     async def take_board_card(

@@ -337,7 +337,11 @@ async def test_v51_recovery_builds_only_confirmed_workers_and_retries_atomically
     path = tmp_path / "v51.db"
     with monkeypatch.context() as legacy:
         legacy.setattr(sqlite_store, "SCHEMA_VERSION", 51)
-        legacy.setattr(sqlite_store, "MIGRATIONS", sqlite_store.MIGRATIONS[:-1])
+        legacy.setattr(
+            sqlite_store,
+            "MIGRATIONS",
+            tuple((version, sql) for version, sql in sqlite_store.MIGRATIONS if version <= 51),
+        )
         old = SqliteSessionStore(path)
         await old.create_project(Project(PROJECT, WORKSPACE, "Project"))
         await old.set_board_enabled(*SCOPE, True)
@@ -369,12 +373,15 @@ async def test_v51_recovery_builds_only_confirmed_workers_and_retries_atomically
         )
         assert run.input_result_document
         await old.aclose()
-    migration = sqlite_store.MIGRATIONS[-1]
+    migrations = sqlite_store.MIGRATIONS
     with monkeypatch.context() as broken:
         broken.setattr(
             sqlite_store,
             "MIGRATIONS",
-            (*sqlite_store.MIGRATIONS[:-1], (52, migration[1] + "INVALID SQL;")),
+            tuple(
+                (version, sql + "INVALID SQL;" if version == 52 else sql)
+                for version, sql in migrations
+            ),
         )
         with pytest.raises(sqlite3.OperationalError):
             await SqliteSessionStore(path).schema_version()
@@ -415,8 +422,9 @@ async def test_v51_recovery_builds_only_confirmed_workers_and_retries_atomically
     assert await asyncio.to_thread(backup.read_bytes) == saved
     with closing(sqlite3.connect(path)) as connection, connection:
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
-        connection.execute("PRAGMA user_version=53")
-    with pytest.raises(StorageError, match="schema version 53 is newer"):
+        newer = sqlite_store.SCHEMA_VERSION + 1
+        connection.execute(f"PRAGMA user_version = {newer}")
+    with pytest.raises(StorageError, match=f"schema version {newer} is newer"):
         await SqliteSessionStore(path).schema_version()
 
 

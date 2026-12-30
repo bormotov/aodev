@@ -84,7 +84,8 @@
           "group-chat-mentions",
           "agent-roles",
           "session-roles",
-          "task-result-history"
+          "task-result-history",
+          "task-relations"
         ]
       },
       "uniqueItems": true
@@ -192,6 +193,40 @@
             "contains": {
               "const": "project-kanban-board"
             }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "contains": {
+              "const": "task-relations"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "allOf": [
+              {
+                "contains": {
+                  "const": "project-kanban-board"
+                }
+              },
+              {
+                "contains": {
+                  "const": "task-result-history"
+                }
+              },
+              {
+                "contains": {
+                  "const": "project-board-edit-approval"
+                }
+              }
+            ]
           }
         }
       }

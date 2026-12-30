@@ -15,6 +15,7 @@ import extension from "../assets/material-symbols/extension.svg?raw";
 import forum from "../assets/material-symbols/forum.svg?raw";
 import indeterminate_check_box from "../assets/material-symbols/indeterminate_check_box.svg?raw";
 import lightbulb from "../assets/material-symbols/lightbulb.svg?raw";
+import lock from "../assets/material-symbols/lock.svg?raw";
 import more_horiz from "../assets/material-symbols/more_horiz.svg?raw";
 import open_in_new from "../assets/material-symbols/open_in_new.svg?raw";
 import pan_tool_alt from "../assets/material-symbols/pan_tool_alt.svg?raw";
@@ -42,6 +43,7 @@ const symbols = {
   forum,
   indeterminate_check_box,
   lightbulb,
+  lock,
   more_horiz,
   open_in_new,
   pan_tool_alt,

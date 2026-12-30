@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from aodev_core.board_edits import BoardEditOutcome, BoardEditPreview, BoardEditReceipt
+from aodev_core.board_relations import BoardRelationPreview, CardReference, RelationOutcome
 
 
 class ToolApprovalRequestStatus(StrEnum):
@@ -36,6 +37,9 @@ class ToolApprovalRequest:
     preview: BoardEditPreview | None = None
     edit_outcome: BoardEditOutcome | None = None
     edit_receipt: BoardEditReceipt | None = None
+    relation_preview: BoardRelationPreview | None = None
+    relation_outcome: RelationOutcome | None = None
+    relation_cycle: tuple[CardReference, ...] = ()
 
     def __post_init__(self) -> None:
         if not all(
@@ -57,7 +61,11 @@ class ToolApprovalRequest:
             raise ValueError("tool approval request status must be typed")
         if self.decision not in (None, "allow_once", "allow_in_session", "deny"):
             raise ValueError("invalid tool approval decision")
-        if self.preview is not None and self.eligible_for_reuse:
+        if self.preview is not None and self.relation_preview is not None:
+            raise ValueError("edit and relation previews are mutually exclusive")
+        if (self.preview is not None or self.relation_preview is not None) and (
+            self.eligible_for_reuse
+        ):
             raise ValueError("board edit requests cannot be reused")
 
     @property
@@ -82,3 +90,6 @@ class ToolApprovalResolution:
     outcome: str
     approval_id: str | None = None
     edit_outcome: BoardEditOutcome | None = None
+    relation_preview: BoardRelationPreview | None = None
+    relation_outcome: RelationOutcome | None = None
+    cycle: tuple[CardReference, ...] = ()

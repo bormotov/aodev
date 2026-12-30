@@ -72,11 +72,17 @@ import {
   formatLastActivity,
   formatMessageCount,
 } from "../sessions/sessionFormat";
-import { BoardEditHistoryCard, BoardEditPendingCard } from "./BoardEditReview";
+import {
+  BoardEditHistoryCard,
+  BoardEditPendingCard,
+  BoardRelationHistoryCard,
+  BoardRelationPendingCard,
+} from "./BoardEditReview";
 import {
   type BoardEditEntry,
   buildBoardEditPlan,
   isBoardEditApproval,
+  isRelationApproval,
 } from "./boardEdits";
 import { ChatStopButton, ChatSubmissionActions } from "./ChatActions";
 import { isSlashCommand, useCommandPicker } from "./CommandPicker";
@@ -1476,6 +1482,7 @@ export function Chat({
   const {
     pending: pendingApprovalRequests,
     reviews: boardEditReviews,
+    relationReviews,
     busy: approvalBusy,
     errors: approvalErrors,
     historyError: boardEditHistoryError,
@@ -2307,15 +2314,23 @@ export function Chat({
   const boardEditEntries = useMemo<BoardEditEntry[]>(() => {
     const byRequest = new Map<string, BoardEditEntry>();
     for (const request of pendingApprovalRequests) {
-      if (!isBoardEditApproval(request)) continue;
-      byRequest.set(request.id, { kind: "pending", request });
+      if (isBoardEditApproval(request))
+        byRequest.set(request.id, { kind: "pending", request });
+      else if (isRelationApproval(request))
+        byRequest.set(request.id, { kind: "relation-pending", request });
     }
     // A terminal review always supersedes an earlier pending copy.
     for (const review of boardEditReviews) {
       byRequest.set(review.request_id, { kind: "terminal", review });
     }
+    for (const review of relationReviews) {
+      byRequest.set(review.request_id, {
+        kind: "relation-terminal",
+        review,
+      });
+    }
     return [...byRequest.values()];
-  }, [pendingApprovalRequests, boardEditReviews]);
+  }, [pendingApprovalRequests, boardEditReviews, relationReviews]);
   const boardEditPlan = useMemo(
     () =>
       buildBoardEditPlan(
@@ -2342,6 +2357,28 @@ export function Chat({
           busy={Boolean(approvalBusy[request.id])}
           error={approvalErrors[request.id] ?? ""}
           onDecide={(decision) => answerToolApproval(request.id, decision)}
+        />
+      );
+    }
+    if (entry.kind === "relation-pending") {
+      const request = entry.request;
+      return (
+        <BoardRelationPendingCard
+          key={`relation-pending:${request.id}`}
+          request={request}
+          participantLabel={boardEditParticipant(request.participant_id)}
+          busy={Boolean(approvalBusy[request.id])}
+          error={approvalErrors[request.id] ?? ""}
+          onDecide={(decision) => answerToolApproval(request.id, decision)}
+        />
+      );
+    }
+    if (entry.kind === "relation-terminal") {
+      return (
+        <BoardRelationHistoryCard
+          key={`relation-terminal:${entry.review.request_id}`}
+          review={entry.review}
+          participantLabel={boardEditParticipant(entry.review.participant_id)}
         />
       );
     }
@@ -3047,7 +3084,9 @@ export function Chat({
       </span>
       {problem && <ProblemNotice problem={problem} />}
       {pendingApprovalRequests
-        .filter((item) => !isBoardEditApproval(item))
+        .filter(
+          (item) => !isBoardEditApproval(item) && !isRelationApproval(item),
+        )
         .map((item) => (
           <section
             className="question-card"

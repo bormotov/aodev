@@ -52,6 +52,26 @@ from aodev_core.board_edits import (
     StaleBoardEdit,
     validate_board_edit_decision,
 )
+from aodev_core.board_relations import (
+    BoardDependencyBlocked,
+    BoardDependencyCycle,
+    BoardRelation,
+    BoardRelationGraph,
+    BoardWorkRelation,
+    CardReference,
+    RelationAddition,
+    RelationApprovalResolution,
+    RelationChange,
+    RelationDirection,
+    RelationInput,
+    RelationKind,
+    RelationOutcome,
+    RelationResolution,
+    RelationReview,
+    snapshot_relations,
+    validate_relation,
+    validate_relation_decision,
+)
 from aodev_core.board_result_summary import scenario_result_summary
 from aodev_core.board_results import BoardResult, BoardResultSource, BoardWorkFinishReceipt
 from aodev_core.catalog_order import name_id_page
@@ -255,6 +275,12 @@ from aodev_store.backend_error_history import (
     history_entry,
     legacy_failure_timestamp,
 )
+from aodev_store.board_relations import (
+    StoredRelationReview,
+    make_review,
+    new_relation,
+    read_relation_review,
+)
 from aodev_store.board_work import read_card, read_result, read_work, read_worker, worker_roster
 from aodev_store.debate_codec import decode_debate_progress, encode_debate_result
 from aodev_store.mcp import McpRecord, McpRecordInUse, McpRecordNotFound, McpRevisionConflict
@@ -303,7 +329,8 @@ BOARD_EDIT_SCHEMA_VERSION = 49
 TASK_SESSION_LINK_SCHEMA_VERSION = 50
 BOARD_RESULT_SCHEMA_VERSION = 51
 BOARD_WORK_SCHEMA_VERSION = 52
-SCHEMA_VERSION = BOARD_WORK_SCHEMA_VERSION
+BOARD_RELATIONS_SCHEMA_VERSION = 53
+SCHEMA_VERSION = BOARD_RELATIONS_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT *
@@ -316,6 +343,16 @@ _BOARD_APPROVAL_SELECT = """
            edit.edit_outcome, edit.receipt_json
     FROM tool_approval_requests AS request
     LEFT JOIN project_board_edit_requests AS edit ON edit.request_id = request.id
+"""
+_BOARD_RELATION_APPROVAL_SELECT = """
+    SELECT request.*, edit.workspace_id, edit.project_id, edit.card_id, edit.revision,
+           edit.intended_user_kind, edit.intended_user_id, edit.preview_json,
+           edit.edit_outcome, edit.receipt_json,
+           relation.review_json AS relation_review_json,
+           relation.resolution_json AS relation_resolution_json
+    FROM tool_approval_requests AS request
+    LEFT JOIN project_board_edit_requests AS edit ON edit.request_id = request.id
+    LEFT JOIN project_board_relation_reviews AS relation ON relation.id = request.id
 """
 _COMMAND_PROVENANCE = """
     (SELECT json_object('invocation_id', invocation.id, 'name', invocation.name,
@@ -2101,6 +2138,72 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         """,
     ),
+    (
+        BOARD_RELATIONS_SCHEMA_VERSION,
+        """
+        ALTER TABLE project_board_workers
+            ADD COLUMN relations_json TEXT NOT NULL DEFAULT '[]'
+            CHECK (
+                json_valid(relations_json) AND json_type(relations_json) = 'array'
+            );
+
+        ALTER TABLE project_board_cards
+            ADD COLUMN creation_relations_json TEXT NOT NULL DEFAULT '[]'
+            CHECK (
+                json_valid(creation_relations_json) AND json_type(creation_relations_json) = 'array'
+            );
+
+        CREATE TABLE project_board_relation_ids (
+            id TEXT PRIMARY KEY NOT NULL
+        );
+        CREATE TABLE project_board_relations (
+            id TEXT PRIMARY KEY NOT NULL REFERENCES project_board_relation_ids(id),
+            project_id TEXT NOT NULL,
+            subject_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('derived_from', 'depends_on', 'related_to')),
+            object_id TEXT NOT NULL,
+            reason TEXT NOT NULL CHECK (trim(reason) <> ''),
+            created_at TEXT NOT NULL,
+            origin_json TEXT CHECK (origin_json IS NULL OR json_valid(origin_json)),
+            source_worker_id TEXT,
+            source_result_id TEXT REFERENCES project_board_results(id) ON DELETE CASCADE,
+            occurrence TEXT GENERATED ALWAYS AS (
+                CASE
+                    WHEN source_worker_id IS NOT NULL THEN 'worker:' || source_worker_id
+                    WHEN source_result_id IS NOT NULL THEN 'result:' || source_result_id
+                    ELSE ''
+                END
+            ) STORED,
+            CHECK (subject_id <> object_id),
+            CHECK (kind <> 'related_to' OR subject_id < object_id),
+            CHECK (
+                kind = 'derived_from' OR (source_worker_id IS NULL AND source_result_id IS NULL)
+            ),
+            UNIQUE (project_id, subject_id, kind, object_id, occurrence),
+            FOREIGN KEY (project_id, subject_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE,
+            FOREIGN KEY (project_id, object_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX project_board_relations_object
+            ON project_board_relations(project_id, object_id);
+        CREATE INDEX project_board_relations_worker
+            ON project_board_relations(source_worker_id, project_id, object_id)
+            WHERE source_result_id IS NULL AND source_worker_id IS NOT NULL;
+
+        CREATE TABLE project_board_relation_reviews (
+            id TEXT PRIMARY KEY NOT NULL,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            review_json TEXT NOT NULL CHECK (json_valid(review_json)),
+            decision TEXT CHECK (decision IN ('allow_once', 'deny')),
+            resolution_json TEXT CHECK (resolution_json IS NULL OR json_valid(resolution_json)),
+            CHECK ((decision IS NULL) = (resolution_json IS NULL))
+        );
+        CREATE INDEX project_board_relation_reviews_session
+            ON project_board_relation_reviews(session_id);
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -2775,7 +2878,7 @@ class SqliteSessionStore:
                 row["turn_id"],
                 row["input_message_id"],
             )
-            await self._insert_board_worker(conn, *scope, work)
+            await self._insert_board_worker(conn, *scope, work, include_relations=False)
             await conn.execute(
                 """UPDATE project_board_runs SET worker_id = ?
                    WHERE (project_id, card_id, launch_id) = (?, ?, ?)""",
@@ -4775,13 +4878,14 @@ class SqliteSessionStore:
         async with self._connect() as conn:
             await conn.execute("BEGIN")
             await self._require_enabled_board(conn, workspace_id, project_id)
-            columns = await self._board_columns(conn, project_id)
-            async with conn.execute(_BOARD_CARD_SELECT + " ORDER BY id", (project_id,)) as rows:
-                cards = tuple(self._row_to_board_card(row) for row in await rows.fetchall())
-            cards = await self._project_board_work(conn, project_id, cards)
-            return ProjectBoard(
-                project_id, tuple(columns[role] for role, _ in DEFAULT_COLUMNS), cards
-            )
+            return await self._read_board(conn, project_id)
+
+    async def _read_board(self, conn: aiosqlite.Connection, project_id: str) -> ProjectBoard:
+        columns = await self._board_columns(conn, project_id)
+        async with conn.execute(_BOARD_CARD_SELECT + " ORDER BY id", (project_id,)) as rows:
+            cards = tuple(self._row_to_board_card(row) for row in await rows.fetchall())
+        cards = await self._project_board_work(conn, project_id, cards)
+        return ProjectBoard(project_id, tuple(columns[role] for role, _ in DEFAULT_COLUMNS), cards)
 
     async def rename_board_column(
         self, workspace_id: str, project_id: str, column_id: str, label: str
@@ -5006,6 +5110,8 @@ class SqliteSessionStore:
             scenario = await self._scenario_progress_for_session(conn, request.session_id)
             if scenario is not None and scenario.status is ScenarioStatus.RUNNING:
                 raise SessionConflict(request.session_id, 1, 1)
+            if request.track_work:
+                await self._require_satisfied_dependencies(conn, project_id, card.id)
             now = self._clock.now().isoformat()
             message = replace(message, content=(TextPart(task_chat_text(card)),))
             if selected_recipients:
@@ -5077,15 +5183,29 @@ class SqliteSessionStore:
 
     @staticmethod
     async def _insert_board_worker(
-        conn: aiosqlite.Connection, project_id: str, card_id: str, work: BoardWork
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card_id: str,
+        work: BoardWork,
+        *,
+        include_relations: bool | None = None,
     ) -> None:
         worker = work.worker
         snapshot = work.snapshot
+        if include_relations is None:
+            include_relations = SCHEMA_VERSION >= BOARD_RELATIONS_SCHEMA_VERSION
+        relations = (
+            (json.dumps([asdict(item) for item in snapshot.relations]),)
+            if include_relations
+            else ()
+        )
+        extra_column = ", relations_json" if relations else ""
+        extra_value = ", ?" if relations else ""
         await conn.execute(
-            """INSERT INTO project_board_workers
+            f"""INSERT INTO project_board_workers
                (id, project_id, card_id, session_id, launch_id, turn_id, input_message_id,
-                worker_json, title, description, result_ceiling)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                worker_json, title, description, result_ceiling{extra_column})
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{extra_value})""",
             (
                 worker.id,
                 project_id,
@@ -5098,6 +5218,7 @@ class SqliteSessionStore:
                 snapshot.title,
                 snapshot.description,
                 snapshot.result_ceiling,
+                *relations,
             ),
         )
 
@@ -5116,9 +5237,23 @@ class SqliteSessionStore:
 
     @staticmethod
     def _row_to_board_work(row: aiosqlite.Row) -> BoardWork:
+        relations = ()
+        if "relations_json" in row.keys():
+            relations = tuple(
+                BoardWorkRelation(
+                    entry["id"],
+                    RelationKind(entry["kind"]),
+                    RelationDirection(entry["direction"]),
+                    entry["peer_id"],
+                    entry["reason"],
+                    entry.get("source_worker_id"),
+                    entry.get("source_result_id"),
+                )
+                for entry in json.loads(row["relations_json"])
+            )
         return BoardWork(
             read_worker(json.loads(row["worker_json"])),
-            BoardWorkSnapshot(row["title"], row["description"], row["result_ceiling"]),
+            BoardWorkSnapshot(row["title"], row["description"], row["result_ceiling"], relations),
             row["turn_id"],
             row["input_message_id"],
         )
@@ -5196,6 +5331,28 @@ class SqliteSessionStore:
             raise BoardWorkRequestConflict("request identifier already used with different input")
         return json.loads(row["receipt_json"])
 
+    @staticmethod
+    async def _require_satisfied_dependencies(
+        conn: aiosqlite.Connection, project_id: str, card_id: str
+    ) -> None:
+        if SCHEMA_VERSION < BOARD_RELATIONS_SCHEMA_VERSION:
+            return
+        rows = await (
+            await conn.execute(
+                """SELECT peer.id, peer.title, peer.column_id FROM project_board_relations AS link
+               JOIN project_board_cards AS peer
+                 ON (peer.project_id, peer.id) = (link.project_id, link.object_id)
+               JOIN project_board_columns AS col
+                 ON (col.project_id, col.id) = (peer.project_id, peer.column_id)
+               WHERE (link.project_id, link.subject_id, link.kind) = (?, ?, 'depends_on')
+                 AND col.role <> 'done'
+               ORDER BY peer.id""",
+                (project_id, card_id),
+            )
+        ).fetchall()
+        if rows:
+            raise BoardDependencyBlocked(tuple(CardReference(**dict(row)) for row in rows))
+
     async def _start_board_work(
         self,
         conn: aiosqlite.Connection,
@@ -5215,6 +5372,9 @@ class SqliteSessionStore:
                 card.title,
                 card.description,
                 await self._board_result_ceiling(conn, project_id, card.id),
+                snapshot_relations(card.id, await self._read_board_relations(conn, project_id))
+                if SCHEMA_VERSION >= BOARD_RELATIONS_SCHEMA_VERSION
+                else (),
             ),
             turn_id,
             input_message_id,
@@ -5249,6 +5409,7 @@ class SqliteSessionStore:
                 return BoardWorkStartReceipt(
                     read_card(previous["card"]), read_work(previous["work"])
                 )
+            await self._require_satisfied_dependencies(conn, project_id, card.id)
             now = self._clock.now().isoformat()
             worker = BoardWorker(
                 self._ids.new_id(),
@@ -5350,6 +5511,13 @@ class SqliteSessionStore:
                 sequence=sequence,
             )
         await self._insert_board_history_result(conn, result)
+        if SCHEMA_VERSION >= BOARD_RELATIONS_SCHEMA_VERSION:
+            await conn.execute(
+                """UPDATE project_board_relations SET source_result_id = ?
+                   WHERE (source_worker_id, project_id, object_id) = (?, ?, ?)
+                     AND source_result_id IS NULL""",
+                (result.id, worker_id, project_id, card.id),
+            )
         await conn.execute("DELETE FROM project_board_workers WHERE id = ?", (worker_id,))
         destination = done if updated.column_id == done.id else doing
         await self._write_board_move(conn, project_id, updated, destination, updated.taker)
@@ -7071,9 +7239,6 @@ class SqliteSessionStore:
                 )
                 if not mention_eligible(candidates):
                     raise ValueError("group launch requires eligible participant names")
-                session = await self._insert_session(
-                    conn, members[0].agent_id, title, project_id, members=members
-                )
             else:
                 member = members[0]
                 agent = await self._require_agent(conn, member.agent_id)
@@ -7083,9 +7248,17 @@ class SqliteSessionStore:
                     raise AgentArchived(member.agent_id)
                 role_ids = await self._validate_session_roles(conn, member.role_ids)
                 members = (replace(member, role_ids=role_ids),)
-                session = await self._insert_session(
-                    conn, agent.id, title, project_id, role_ids=role_ids
-                )
+
+            if launch.work_actor is not None:
+                await self._require_satisfied_dependencies(conn, project_id, card.id)
+            session = await self._insert_session(
+                conn,
+                agent.id,
+                title,
+                project_id,
+                role_ids=members[0].role_ids if len(members) == 1 else (),
+                members=members if len(members) > 1 else None,
+            )
 
             selected = tuple(participant.id for participant in session.agent_participants)
             review: ReviewProgress | None = None
@@ -7288,6 +7461,371 @@ class SqliteSessionStore:
                 worker.id if worker else None,
             )
 
+    @staticmethod
+    def _row_to_board_relation(row: aiosqlite.Row) -> BoardRelation:
+        return BoardRelation(
+            row["id"],
+            row["project_id"],
+            row["subject_id"],
+            RelationKind(row["kind"]),
+            row["object_id"],
+            row["reason"],
+            row["created_at"],
+            TaskLinkSource(**json.loads(row["origin_json"])) if row["origin_json"] else None,
+            row["source_worker_id"],
+            row["source_result_id"],
+        )
+
+    async def _read_board_relations(
+        self, conn: aiosqlite.Connection, project_id: str
+    ) -> tuple[BoardRelation, ...]:
+        async with conn.execute(
+            "SELECT * FROM project_board_relations WHERE project_id = ? ORDER BY rowid",
+            (project_id,),
+        ) as rows:
+            return tuple(self._row_to_board_relation(row) for row in await rows.fetchall())
+
+    async def get_board_relation_graph(
+        self, workspace_id: str, project_id: str
+    ) -> BoardRelationGraph:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            board = await self._read_board(conn, project_id)
+            links = await self._read_board_relations(conn, project_id)
+            return BoardRelationGraph(board, links)
+
+    async def _relation_cards(
+        self, conn: aiosqlite.Connection, project_id: str
+    ) -> dict[str, BoardCard]:
+        async with conn.execute(_BOARD_CARD_SELECT, (project_id,)) as rows:
+            return {row["id"]: self._row_to_board_card(row) for row in await rows.fetchall()}
+
+    async def _allocate_relation_id(self, conn: aiosqlite.Connection) -> str:
+        for _ in range(8):
+            id = self._ids.new_id()
+            cursor = await conn.execute(
+                "INSERT INTO project_board_relation_ids VALUES (?) ON CONFLICT DO NOTHING", (id,)
+            )
+            if cursor.rowcount:
+                return id
+        raise StorageError("could not allocate an unused relation identifier")
+
+    async def _prepare_relation(
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card: BoardCard,
+        requested: RelationInput,
+        source: TaskLinkSource | None,
+        cards: dict[str, BoardCard],
+        links: tuple[BoardRelation, ...],
+    ) -> BoardRelation:
+        target_id = await self._canonical_board_card_id(conn, project_id, requested.target_card_id)
+        target = cards.get(target_id)
+        if target is None:
+            raise BoardCardNotFound("card does not belong to the project board")
+        worker_id = None
+        if requested.source_worker_id:
+            row = await (
+                await conn.execute(
+                    "SELECT 1 FROM project_board_workers "
+                    "WHERE (id, project_id, card_id) = (?, ?, ?)",
+                    (requested.source_worker_id, project_id, target.id),
+                )
+            ).fetchone()
+            if row is None:
+                raise BoardWorkerConflict("source worker is unavailable")
+        if requested.source_result_id:
+            row = await (
+                await conn.execute(
+                    "SELECT worker_id FROM project_board_results "
+                    "WHERE (id, project_id, card_id) = (?, ?, ?)",
+                    (requested.source_result_id, project_id, target.id),
+                )
+            ).fetchone()
+            if row is None:
+                raise BoardResultNotFound("source result is unavailable")
+            worker_id = row["worker_id"]
+        return new_relation(
+            await self._allocate_relation_id(conn),
+            self._clock.now().isoformat(),
+            project_id,
+            card,
+            target,
+            requested,
+            source,
+            cards,
+            links,
+            result_worker_id=worker_id,
+        )
+
+    async def _insert_relation(
+        self,
+        conn: aiosqlite.Connection,
+        link: BoardRelation,
+    ) -> tuple[BoardRelation, bool]:
+        params = (link.project_id, link.subject_id, link.kind, link.object_id)
+        cursor = await conn.execute(
+            """INSERT INTO project_board_relations
+               (id, project_id, subject_id, kind, object_id, reason, created_at,
+                origin_json, source_worker_id, source_result_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(project_id, subject_id, kind, object_id, occurrence) DO NOTHING""",
+            (
+                link.id,
+                *params,
+                link.reason,
+                link.created_at,
+                json.dumps(asdict(link.origin)) if link.origin is not None else None,
+                link.source_worker_id,
+                link.source_result_id,
+            ),
+        )
+        if cursor.rowcount:
+            return link, True
+        row = await (
+            await conn.execute(
+                """SELECT * FROM project_board_relations
+               WHERE (project_id, subject_id, kind, object_id, occurrence) = (?, ?, ?, ?, ?)""",
+                (*params, link.occurrence),
+            )
+        ).fetchone()
+        await conn.execute("DELETE FROM project_board_relation_ids WHERE id = ?", (link.id,))
+        return self._row_to_board_relation(row), False
+
+    async def add_board_relation(
+        self, workspace_id: str, project_id: str, addition: RelationAddition, source: TaskLinkSource
+    ) -> BoardRelation:
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            await self._require_task_link_membership(conn, source.session_id, project_id)
+            card = await self._require_board_card(conn, project_id, addition.card_id)
+            if addition.relation.kind == RelationKind.DEPENDS_ON:
+                raise ToolApprovalDecisionConflict("adding a dependency requires a relation review")
+            cards = await self._relation_cards(conn, project_id)
+            candidate = await self._prepare_relation(
+                conn, project_id, card, addition.relation, source, cards, ()
+            )
+            link, changed = await self._insert_relation(conn, candidate)
+            if changed:
+                await self._record_board_event(conn, project_id)
+            return link
+
+    async def prepare_relation_review(
+        self,
+        workspace_id: str,
+        project_id: str,
+        preview_id: str,
+        change: RelationChange,
+        source: TaskLinkSource,
+        actor: Author,
+        user: Author,
+        *,
+        project_name: str = "",
+        agent_name: str = "",
+    ) -> RelationReview:
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            await self._require_task_link_membership(conn, source.session_id, project_id)
+            if isinstance(change, RelationAddition):
+                if change.relation.kind != RelationKind.DEPENDS_ON:
+                    raise ValueError("only new dependencies require review")
+                card = await self._require_board_card(conn, project_id, change.card_id)
+                cards = await self._relation_cards(conn, project_id)
+                links = await self._read_board_relations(conn, project_id)
+                link = await self._prepare_relation(
+                    conn, project_id, card, change.relation, source, cards, links
+                )
+            else:
+                row = await (
+                    await conn.execute(
+                        "SELECT * FROM project_board_relations WHERE project_id = ? AND id = ?",
+                        (project_id, change.relation_id),
+                    )
+                ).fetchone()
+                if row is None:
+                    raise LookupError("relation is unavailable")
+                link = self._row_to_board_relation(row)
+            subject = await self._board_card_with_revision(conn, project_id, link.subject_id)
+            peer = await self._board_card_with_revision(conn, project_id, link.object_id)
+            review = make_review(
+                preview_id,
+                workspace_id,
+                actor,
+                user,
+                change,
+                link,
+                source,
+                subject,
+                peer,
+                project_name=project_name,
+                agent_name=agent_name,
+            )
+            cursor = await conn.execute(
+                """INSERT INTO project_board_relation_reviews
+                   (id, project_id, session_id, review_json) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(id) DO NOTHING""",
+                (preview_id, project_id, source.session_id, json.dumps(asdict(review))),
+            )
+            if not cursor.rowcount:
+                raise ToolApprovalDecisionConflict("relation preview already exists")
+            return review
+
+    async def _read_relation_review(
+        self, conn: aiosqlite.Connection, session_id: str, preview_id: str, user: Author
+    ) -> StoredRelationReview | None:
+        row = await (
+            await conn.execute(
+                """SELECT review_json, decision, resolution_json FROM project_board_relation_reviews
+               WHERE (id, session_id) = (?, ?)""",
+                (preview_id, session_id),
+            )
+        ).fetchone()
+        if row is None:
+            return None
+        preview = read_relation_review(json.loads(row["review_json"]))
+        if preview.user != user:
+            return None
+        resolution = None
+        if row["resolution_json"] is not None:
+            data = json.loads(row["resolution_json"])
+            resolution = RelationResolution(
+                RelationOutcome(data["outcome"]),
+                tuple(CardReference(**step) for step in data["cycle"]),
+            )
+        return StoredRelationReview(preview, row["decision"], resolution)
+
+    async def get_relation_review(
+        self, session_id: str, preview_id: str, user: Author
+    ) -> RelationReview | None:
+        async with self._connect() as conn:
+            stored = await self._read_relation_review(conn, session_id, preview_id, user)
+            return stored.preview if stored is not None else None
+
+    async def resolve_relation_review(
+        self, session_id: str, preview_id: str, user: Author, decision: str
+    ) -> RelationResolution | None:
+        async with self._agent_transaction() as conn:
+            stored = await self._read_relation_review(conn, session_id, preview_id, user)
+            if stored is None:
+                return None
+            validate_relation_decision(decision)
+            if (receipt := stored.replay(decision)) is not None:
+                return receipt
+            receipt = (
+                RelationResolution(RelationOutcome.DENIED)
+                if decision == "deny"
+                else await self._apply_relation_review(conn, stored.preview)
+            )
+            await conn.execute(
+                "UPDATE project_board_relation_reviews SET decision = ?, resolution_json = ? "
+                "WHERE id = ?",
+                (decision, json.dumps(asdict(receipt)), preview_id),
+            )
+            return receipt
+
+    async def resolve_relation_approval(
+        self,
+        session_id: str,
+        request_id: str,
+        user: Author,
+        decision: str,
+        preview_id: str | None,
+        updated_at: str,
+    ) -> RelationApprovalResolution | None:
+        async with self._agent_transaction() as conn:
+            row = await (
+                await conn.execute(
+                    self._approval_select() + " WHERE request.session_id = ? AND request.id = ?",
+                    (session_id, request_id),
+                )
+            ).fetchone()
+            if row is None or row["relation_review_json"] is None:
+                return None
+            request = self._tool_approval_request_from_row(row)
+            if request.relation_preview is None:
+                return None
+            stored = await self._read_relation_review(conn, session_id, request_id, user)
+            if stored is None:
+                return None
+            validate_relation_decision(decision)
+            if preview_id != request.id:
+                raise ValueError("the answer must match the relation preview")
+            if request.status is not ToolApprovalRequestStatus.pending and not (
+                request.status is ToolApprovalRequestStatus.answered
+                and request.decision == decision
+            ):
+                raise ToolApprovalDecisionConflict(request.status.value)
+            if (receipt := stored.replay(decision)) is not None:
+                resolution = receipt
+            else:
+                resolution = (
+                    RelationResolution(RelationOutcome.DENIED)
+                    if decision == "deny"
+                    else await self._apply_relation_review(conn, stored.preview)
+                )
+                await conn.execute(
+                    """UPDATE project_board_relation_reviews
+                       SET decision = ?, resolution_json = ? WHERE id = ?""",
+                    (decision, json.dumps(asdict(resolution)), request_id),
+                )
+            settled = resolution.outcome in (RelationOutcome.APPLIED, RelationOutcome.DENIED)
+            await conn.execute(
+                """UPDATE tool_approval_requests
+                   SET status = ?, decision = ?, updated_at = ? WHERE id = ?""",
+                (
+                    "answered" if settled else "failed",
+                    decision if settled else None,
+                    updated_at,
+                    request_id,
+                ),
+            )
+            return RelationApprovalResolution(
+                request.relation_preview, resolution.outcome, resolution.cycle
+            )
+
+    async def _apply_relation_review(
+        self, conn: aiosqlite.Connection, review: RelationReview
+    ) -> RelationResolution:
+        link = review.relation
+        project_id = link.project_id
+        try:
+            await self._require_enabled_board(conn, review.workspace_id, project_id)
+            await self._require_task_link_membership(conn, review.source.session_id, project_id)
+            _, left_revision = await self._board_card_with_revision(
+                conn, project_id, link.subject_id
+            )
+            _, right_revision = await self._board_card_with_revision(
+                conn, project_id, link.object_id
+            )
+            if isinstance(review.change, RelationAddition):
+                cards = await self._relation_cards(conn, project_id)
+                links = await self._read_board_relations(conn, project_id)
+                validate_relation(
+                    project_id, link.subject_id, link.object_id, link.kind, cards, links
+                )
+        except BoardDependencyCycle as error:
+            return RelationResolution(RelationOutcome.STALE, error.cycle)
+        except (BoardUnavailable, LookupError, TaskChatProjectMismatch):
+            return RelationResolution(RelationOutcome.STALE)
+        if (left_revision, right_revision) != (review.subject_revision, review.object_revision):
+            return RelationResolution(RelationOutcome.STALE)
+        if isinstance(review.change, RelationAddition):
+            _, changed = await self._insert_relation(conn, link)
+        else:
+            cursor = await conn.execute(
+                """DELETE FROM project_board_relations WHERE project_id = ? AND id = ?
+                   AND source_result_id IS ?""",
+                (project_id, link.id, link.source_result_id),
+            )
+            if not cursor.rowcount:
+                return RelationResolution(RelationOutcome.STALE)
+            changed = True
+        if changed:
+            await self._record_board_event(conn, project_id)
+        return RelationResolution(RelationOutcome.APPLIED)
+
     async def create_board_card(
         self,
         workspace_id: str,
@@ -7298,11 +7836,14 @@ class SqliteSessionStore:
         description: str | None = None,
         task_type: BoardTaskType = BoardTaskType.TASK,
         source: TaskLinkSource | None = None,
+        relations: tuple[RelationInput, ...] = (),
     ) -> BoardCard:
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
             if not creation_id.strip():
                 raise ValueError("creation identifier must be nonblank")
+            if source is not None:
+                await self._require_task_link_membership(conn, source.session_id, project_id)
             async with conn.execute(
                 _BOARD_CARD_SELECT + " AND creation_id = ?", (project_id, creation_id)
             ) as rows:
@@ -7326,6 +7867,12 @@ class SqliteSessionStore:
                     raise BoardCreationConflict(
                         "creation identifier already used with different input"
                     )
+                if "creation_relations_json" in existing.keys():
+                    original = json.loads(existing["creation_relations_json"])
+                    if original != [asdict(link) for link in relations]:
+                        raise BoardCreationConflict(
+                            "creation identifier already used with different input"
+                        )
                 return card
             columns = await self._board_columns(conn, project_id)
             card = BoardCard(
@@ -7390,6 +7937,18 @@ class SqliteSessionStore:
                         card.title,
                         card.description,
                     ),
+                )
+            if relations:
+                cards = await self._relation_cards(conn, project_id)
+                for requested in relations:
+                    link = await self._prepare_relation(
+                        conn, project_id, card, requested, source, cards, ()
+                    )
+                    await self._insert_relation(conn, link)
+                await conn.execute(
+                    """UPDATE project_board_cards SET creation_relations_json = ?
+                       WHERE (project_id, id) = (?, ?)""",
+                    (json.dumps([asdict(link) for link in relations]), project_id, card.id),
                 )
             if source is not None:
                 await self._record_task_link(
@@ -8271,6 +8830,9 @@ class SqliteSessionStore:
         preview = None
         receipt = None
         outcome = None
+        relation_preview = None
+        relation_outcome = None
+        relation_cycle: tuple[CardReference, ...] = ()
         if "preview_json" in row.keys() and row["preview_json"] is not None:
             data = json.loads(row["preview_json"])
             data["changes"] = tuple(
@@ -8289,6 +8851,16 @@ class SqliteSessionStore:
                 receipt = BoardEditReceipt(
                     row["id"], row["tool_call_id"], read_card(json.loads(row["receipt_json"]))
                 )
+        if "relation_review_json" in row.keys() and row["relation_review_json"] is not None:
+            relation_preview = read_relation_review(
+                json.loads(row["relation_review_json"])
+            ).preview()
+            if row["relation_resolution_json"] is not None:
+                relation_resolution = json.loads(row["relation_resolution_json"])
+                relation_outcome = RelationOutcome(relation_resolution["outcome"])
+                relation_cycle = tuple(
+                    CardReference(**step) for step in relation_resolution.get("cycle", ())
+                )
         return ToolApprovalRequest(
             id=row["id"],
             session_id=row["session_id"],
@@ -8306,6 +8878,9 @@ class SqliteSessionStore:
             preview=preview,
             edit_outcome=outcome,
             edit_receipt=receipt,
+            relation_preview=relation_preview,
+            relation_outcome=relation_outcome,
+            relation_cycle=relation_cycle,
         )
 
     async def create_tool_approval_request(self, request: ToolApprovalRequest) -> None:
@@ -8405,7 +8980,7 @@ class SqliteSessionStore:
                     raise SessionNotFound(session_id)
                 return None
             request = self._tool_approval_request_from_row(row)
-            if request.preview is not None:
+            if request.preview is not None or request.relation_preview is not None:
                 raise ValueError("board edit requests require an exact review decision")
             if request.status is not ToolApprovalRequestStatus.pending:
                 if (
@@ -8464,6 +9039,8 @@ class SqliteSessionStore:
 
     @staticmethod
     def _approval_select() -> str:
+        if SCHEMA_VERSION >= BOARD_RELATIONS_SCHEMA_VERSION:
+            return _BOARD_RELATION_APPROVAL_SELECT
         if SCHEMA_VERSION >= BOARD_EDIT_SCHEMA_VERSION:
             return _BOARD_APPROVAL_SELECT
         return "SELECT request.* FROM tool_approval_requests AS request"
