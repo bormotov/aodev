@@ -6,9 +6,26 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class OpenspecSection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str = Field(..., pattern="\\S")
+    heading: str = Field(..., min_length=1)
+    line: int = Field(..., description="One-based source line in tasks.md.", ge=1)
+
+
 class OpenSpecArtifactText(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     path: str = Field(..., description="Path relative to the change directory.", min_length=1)
     text: str
+    sections: list[OpenspecSection] | None = Field(
+        None,
+        description=(
+            "Level-two Tasks headings in sour"
+            "ce order. Present on Tasks reads"
+            " with reference support."
+        ),
+    )

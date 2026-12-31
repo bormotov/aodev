@@ -9,6 +9,7 @@ import { parseArchiveName } from "./archive";
 import { orderChanges } from "./changeOrder";
 import {
   OpenSpecArtifactView,
+  OpenSpecBlockingReferenceNotice,
   OpenSpecChangeMeta,
   OpenSpecCompatibility,
   OpenSpecStateBoundary,
@@ -81,11 +82,13 @@ function OpenSpecActions({
 }
 
 function OpenSpecChangesList({
+  view,
   changes,
   title,
   changeHref,
   compatibility,
 }: {
+  view: OpenSpecView;
   changes: Summary[];
   title: string;
   changeHref: (name: string) => string;
@@ -105,7 +108,14 @@ function OpenSpecChangesList({
                 type="button"
                 className="openspec-change-button"
                 aria-label={item.name}
-                onClick={() => navigateTo(changeHref(item.name))}
+                onClick={() => {
+                  if (view.references)
+                    navigateTo(view.selectionHref({ changeName: item.name }));
+                  else {
+                    navigateTo(changeHref(item.name));
+                    view.setArchivedName(null);
+                  }
+                }}
               >
                 <strong>{item.name}</strong>
                 <span>
@@ -134,13 +144,8 @@ function OpenSpecChangesList({
   );
 }
 
-function OpenSpecArchiveList({
-  archive,
-  setArchivedName,
-}: {
-  archive: OpenSpecView["archive"];
-  setArchivedName: (name: string | null) => void;
-}) {
+function OpenSpecArchiveList({ view }: { view: OpenSpecView }) {
+  const { archive } = view;
   return (
     <section className="openspec-archive">
       <h3>{ui.openspecArchive}</h3>
@@ -162,7 +167,16 @@ function OpenSpecArchiveList({
                     aria-label={displayName}
                     type="button"
                     className="openspec-archive-open"
-                    onClick={() => setArchivedName(item.name)}
+                    onClick={() => {
+                      if (view.references)
+                        navigateTo(
+                          view.selectionHref({
+                            changeName: item.name,
+                            archived: true,
+                          }),
+                        );
+                      else view.setArchivedName(item.name);
+                    }}
                   >
                     <span className="openspec-archive-name">{displayName}</span>
                     <span
@@ -218,7 +232,8 @@ function OpenSpecDetail({
       <IconButton
         label={ui.openspecBackToChanges}
         onClick={() => {
-          if (isArchived) setArchivedName(null);
+          if (view.references) navigateTo(view.selectionHref(null));
+          else if (isArchived) setArchivedName(null);
           else navigateTo(openspecHref);
         }}
       >
@@ -229,7 +244,7 @@ function OpenSpecDetail({
         <IconButton label={ui.openspecRefresh} onClick={refresh}>
           <MaterialSymbol name={OPENSPEC_SYMBOLS.refresh} />
         </IconButton>
-        {item && !isArchived && (
+        {item && (view.references || !isArchived) && (
           <IconButton
             label={ui.copyOpenSpecLink}
             onClick={() => void copyLink(item.name)}
@@ -245,12 +260,19 @@ function OpenSpecDetail({
     <article className="openspec-change" data-detail-focus tabIndex={-1}>
       {header}
       {announcement && <output>{announcement}</output>}
-      {selectedChange.isError ? (
-        <ProblemNotice
-          problem={problemOf(selectedChange.error)}
-          message={ui.openspecChangeLoadError}
-          onRetry={() => void selectedChange.refetch()}
-        />
+      {view.referenceError ? (
+        <OpenSpecBlockingReferenceNotice view={view} />
+      ) : selectedChange.isError ? (
+        <>
+          <ProblemNotice
+            problem={problemOf(selectedChange.error)}
+            message={ui.openspecChangeLoadError}
+            onRetry={() => void selectedChange.refetch()}
+          />
+          <p>
+            <a href={view.selectionHref(null)}>{ui.openspecBackToChanges}</a>
+          </p>
+        </>
       ) : !item ? (
         <output>{ui.loadingOpenSpecChange}</output>
       ) : (
@@ -302,12 +324,10 @@ export function OpenSpecTab({
     <div className="openspec-panel" ref={containerRef}>
       <OpenSpecStateBoundary view={view}>
         {({ actions, changes, compatibility }) => {
-          const commands = (
+          const commands = !view.isArchived && (
             <OpenSpecActions
               actions={actions}
-              changeName={
-                view.isArchived ? undefined : view.selectedChange.data?.name
-              }
+              changeName={view.selectedChange.data?.name}
               submitText={submitText}
             />
           );
@@ -321,16 +341,14 @@ export function OpenSpecTab({
           ) : (
             <div className="openspec-list" data-list-focus tabIndex={-1}>
               <OpenSpecChangesList
+                view={view}
                 changes={changes}
                 title={projectName ? `${projectName} OpenSpec` : "OpenSpec"}
                 changeHref={props.changeHref}
                 compatibility={compatibility}
               />
               {commands}
-              <OpenSpecArchiveList
-                archive={view.archive}
-                setArchivedName={view.setArchivedName}
-              />
+              <OpenSpecArchiveList view={view} />
             </div>
           );
         }}

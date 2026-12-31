@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/openspec_reference.json",
+  "title": "OpenSpecReference",
+  "type": "object",
+  "required": [
+    "change",
+    "archived"
+  ],
+  "properties": {
+    "change": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^/\\\\\\x00-\\x1f\\x7f]+$",
+      "not": {
+        "enum": [
+          ".",
+          ".."
+        ]
+      }
+    },
+    "archived": {
+      "type": "boolean"
+    },
+    "artifact": {
+      "type": "string",
+      "enum": [
+        "proposal",
+        "design",
+        "tasks",
+        "specs"
+      ]
+    },
+    "capability": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^/\\\\\\x00-\\x1f\\x7f]+$",
+      "not": {
+        "enum": [
+          ".",
+          ".."
+        ]
+      }
+    },
+    "section": {
+      "type": "string",
+      "pattern": "\\S"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "capability"
+        ]
+      },
+      "then": {
+        "required": [
+          "artifact"
+        ],
+        "properties": {
+          "artifact": {
+            "const": "specs"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "section"
+        ]
+      },
+      "then": {
+        "required": [
+          "artifact"
+        ],
+        "properties": {
+          "artifact": {
+            "const": "tasks"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1804,6 +1804,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{workspace_id}/projects/{project_id}/openspec/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Resolve a reference to an OpenSpec change or artifact
+         * @description Requires openspec-artifact-references in addition to openspec. Inherits
+         *     the project access, opt-in, CLI compatibility and bounded filesystem rules.
+         *     Each query field may appear at most once. Unknown fields are rejected.
+         *     Exact resolution uses only the requested namespace. Explicit archive lookup
+         *     matches preserved names and names after stripping one valid calendar date
+         *     prefix. A creation date hint excludes known conflicting dates and retains
+         *     entries with unknown dates. Archive identity is resolved before checking the
+         *     artifact. A bare specs selector also addresses the empty or skipped tab.
+         *     A named capability must identify a readable delta under the change.
+         *     This operation returns selectors and metadata, with document text available
+         *     from the existing reads.
+         */
+        get: operations["resolveProjectOpenSpecReference"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspaces/{workspace_id}/projects/{project_id}/openspec/changes/{change_name}": {
         parameters: {
             query?: never;
@@ -1849,7 +1884,7 @@ export interface paths {
         };
         /**
          * Read one active change artifact
-         * @description Requires openspec. Returns the bounded current text of proposal, design or tasks.
+         * @description Requires openspec. Returns the bounded current text of proposal, design or tasks. Servers advertising openspec-artifact-references also return sections for Tasks.
          */
         get: operations["getProjectOpenSpecArtifact"];
         put?: never;
@@ -1959,7 +1994,7 @@ export interface paths {
         };
         /**
          * Read one archived change artifact
-         * @description Requires openspec. Returns the bounded current text of proposal, design or tasks.
+         * @description Requires openspec. Returns the bounded current text of proposal, design or tasks. Servers advertising openspec-artifact-references also return sections for Tasks.
          */
         get: operations["getProjectOpenSpecArchivedArtifact"];
         put?: never;
@@ -4306,6 +4341,10 @@ export interface components {
             next_cursor: string | null;
         };
         Problem: {
+            /** @description Matching full archive names in ascending order. */
+            archive_candidates?: components["schemas"]["OpenSpecArchiveCandidate"][];
+            /** @description Matching Tasks headings in source order. */
+            section_candidates?: components["schemas"]["OpenSpecSection"][];
             cycle?: components["schemas"]["BoardRelationCycle"];
             blockers?: components["schemas"]["BoardCardReference"][];
             /**
@@ -4335,7 +4374,7 @@ export interface components {
             active_turn_id?: string;
             /** @description Optional list of offending field names or locations when validation fails. */
             errors?: string[];
-        } & (unknown & unknown);
+        } & (unknown & unknown & unknown);
         Backend: {
             /** @description Opaque backend identifier. */
             id: string;
@@ -5054,9 +5093,43 @@ export interface components {
             changes: components["schemas"]["OpenSpecChangeSummary"][];
             actions: components["schemas"]["OpenSpecAction"][];
         };
+        OpenSpecSection: {
+            key: string;
+            heading: string;
+            /** @description One-based source line in tasks.md. */
+            line: number;
+        };
+        OpenSpecReference: {
+            change: string;
+            archived: boolean;
+            /** @enum {string} */
+            artifact?: "proposal" | "design" | "tasks" | "specs";
+            capability?: string;
+            section?: string;
+        } & (unknown & unknown);
+        OpenSpecReferenceResolution: {
+            project_id: string;
+            reference: components["schemas"]["OpenSpecReference"];
+            /**
+             * Format: date
+             * @description Declared creation date, or null when unknown.
+             */
+            created?: string | null;
+            section?: components["schemas"]["OpenSpecSection"];
+        };
+        OpenSpecArchiveCandidate: {
+            name: string;
+            /**
+             * Format: date
+             * @description Declared creation date, or null when unknown.
+             */
+            created?: string | null;
+        };
         OpenSpecArtifactText: {
             path: string;
             text: string;
+            /** @description Level-two Tasks headings in source order. Present on Tasks reads with reference support. */
+            sections?: components["schemas"]["OpenSpecSection"][];
         };
         OpenSpecArchive: {
             changes: components["schemas"]["OpenSpecChangeSummary"][];
@@ -5843,10 +5916,10 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Task-session-links enables bidirectional task links and literal Take into chat and requires projects and project-kanban-board. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "task-result-history" | "task-run-skill" | "task-relations" | "task-session-links" | "project-board-edit-approval" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "task-result-history" | "task-run-skill" | "task-relations" | "task-session-links" | "project-board-edit-approval" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "openspec-artifact-references" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
-        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
             /** @description The running storage implementation. */
@@ -11455,6 +11528,91 @@ export interface operations {
                 };
             };
             /** @description The installed CLI is unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resolveProjectOpenSpecReference: {
+        parameters: {
+            query: {
+                /** @description Exact change directory name or former active name for archive lookup. */
+                change: string;
+                /** @description Use the archive namespace with an exact full archive directory name. */
+                archived?: boolean;
+                /** @description Artifact selector. Omit to address the change itself. */
+                artifact?: "proposal" | "design" | "tasks" | "specs";
+                /** @description Exact delta capability name. Allowed only with artifact=specs. */
+                capability?: string;
+                /** @description Nonblank, exact section key. Allowed only with artifact=tasks. */
+                section?: string;
+                /** @description Search for archives by former name. Incompatible with archived=true. */
+                lookup_archive?: boolean;
+                /** @description Declared creation date hint (YYYY-MM-DD). Allowed only with lookup_archive=true. */
+                created?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Canonical reference in the selected project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "project_id": "project-1",
+                     *       "reference": {
+                     *         "change": "2026-12-20-add-greeting",
+                     *         "archived": true,
+                     *         "artifact": "tasks",
+                     *         "section": "2"
+                     *       },
+                     *       "created": "2026-12-09",
+                     *       "section": {
+                     *         "key": "2",
+                     *         "heading": "2. Verify greeting",
+                     *         "line": 6
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["OpenSpecReferenceResolution"];
+                };
+            };
+            /** @description Invalid query fields or selector combination (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace, project, change, document or section, or OpenSpec disabled (workspace_not_found, project_not_found, openspec_change_not_found, openspec_file_not_found, openspec_section_not_found, or openspec_unavailable) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Ambiguous archive or section, or failed CLI compatibility check (openspec_reference_ambiguous, openspec_cli_unavailable, or openspec_version_unsupported) */
             409: {
                 headers: {
                     [name: string]: unknown;

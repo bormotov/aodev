@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
@@ -78,6 +79,8 @@ class Code(Enum):
     openspec_unavailable = "openspec_unavailable"
     openspec_change_not_found = "openspec_change_not_found"
     openspec_file_not_found = "openspec_file_not_found"
+    openspec_section_not_found = "openspec_section_not_found"
+    openspec_reference_ambiguous = "openspec_reference_ambiguous"
     openspec_cli_unavailable = "openspec_cli_unavailable"
     openspec_version_unsupported = "openspec_version_unsupported"
     project_name_conflict = "project_name_conflict"
@@ -128,6 +131,23 @@ class BoardRelationCycleCard(BaseModel):
     )
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     title: str = Field(..., pattern="\\S")
+
+
+class OpenspecArchiveCandidate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: str = Field(..., max_length=128, min_length=1, pattern="^[^/\\\\\\x00-\\x1f\\x7f]+$")
+    created: date | None = Field(None, description="Declared creation date, or null when unknown.")
+
+
+class OpenspecSection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str = Field(..., pattern="\\S")
+    heading: str = Field(..., min_length=1)
+    line: int = Field(..., description="One-based source line in tasks.md.", ge=1)
 
 
 class BoardRelationCycle(RootModel[list[BoardRelationCycleCard]]):
@@ -181,3 +201,9 @@ class Problem(BaseModel):
     )
     blockers: list[BoardCardReference] | None = Field(None, min_length=1)
     cycle: BoardRelationCycle | None = None
+    archive_candidates: list[OpenspecArchiveCandidate] | None = Field(
+        None, description=("Matching full archive names in ascending order."), min_length=2
+    )
+    section_candidates: list[OpenspecSection] | None = Field(
+        None, description=("Matching Tasks headings in source order."), min_length=2
+    )

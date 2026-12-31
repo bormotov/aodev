@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 import { AUTH } from "./helpers";
 
@@ -46,7 +46,9 @@ test("opens the OpenSpec tab, selects a change, and starts an action", async ({
   await expect(page).toHaveURL(/\/panel\/openspec$/);
 
   const panel = page.getByRole("tabpanel");
-  const change = panel.getByRole("button", { name: /add-greeting/ });
+  const change = panel
+    .locator(".openspec-changes")
+    .getByRole("button", { name: "add-greeting" });
   await expect(change).toBeVisible();
   await change.focus();
   await page.keyboard.press("Enter");
@@ -85,7 +87,9 @@ test("uses buttons by keyboard, copies, refreshes, archives, submits once and re
   await page.getByRole("tab", { name: "OpenSpec" }).click();
   const panel = page.getByRole("tabpanel");
 
-  const change = panel.getByRole("button", { name: /add-greeting/ });
+  const change = panel
+    .locator(".openspec-changes")
+    .getByRole("button", { name: "add-greeting" });
   await expect(change).toBeVisible();
   await change.focus();
   await page.keyboard.press("Enter");
@@ -154,13 +158,20 @@ test("uses buttons by keyboard, copies, refreshes, archives, submits once and re
     panel.getByRole("heading", { name: "2026-12-20-old-change" }),
   ).toBeVisible();
   await expect(panel.getByText("Old proposal")).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Actions" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Continue" })).toHaveCount(0);
   await panel.getByRole("button", { name: "All changes" }).focus();
   await page.keyboard.press("Enter");
   await expect(
-    panel.getByRole("button", { name: /add-greeting/ }),
+    panel
+      .locator(".openspec-changes")
+      .getByRole("button", { name: "add-greeting" }),
   ).toBeVisible();
 
-  await panel.getByRole("button", { name: /add-greeting/ }).focus();
+  await panel
+    .locator(".openspec-changes")
+    .getByRole("button", { name: "add-greeting" })
+    .focus();
   await page.keyboard.press("Enter");
   await expect(
     panel.getByRole("heading", { name: "add-greeting" }),
@@ -218,6 +229,126 @@ test("uses buttons by keyboard, copies, refreshes, archives, submits once and re
   });
   await refreshedState;
   await expect(
-    panel.getByRole("button", { name: /add-greeting/ }),
+    panel
+      .locator(".openspec-changes")
+      .getByRole("button", { name: "add-greeting" }),
   ).toBeVisible();
+});
+
+function observeChatSubmissions(page: Page) {
+  const submissions: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      request.method() === "POST" &&
+      /\/sessions(?:\/[^/]+\/(?:turns|messages|commands|inputs)(?:\/.*)?)?$/.test(
+        path,
+      )
+    ) {
+      submissions.push(path);
+    }
+  });
+  return submissions;
+}
+
+test("restores an exact project archive delta through reload and browser history", async ({
+  page,
+  request,
+}) => {
+  const { project } = await seedOpenSpecProject(request);
+  const submissions = observeChatSubmissions(page);
+  const base = `/#/projects/${project.id}/openspec/archive`;
+  const first = "2026-12-20-add-greeting";
+  const later = "2026-12-22-add-greeting";
+  const delta = `${base}/${first}/specs/welcome`;
+  const design = `${base}/${later}/design`;
+
+  await page.goto("/#token=e2e-secret");
+  await page.goto(delta);
+  const navigator = page.getByRole("complementary", { name: "Changes" });
+  const firstRow = navigator.getByTitle(`${first} — created 2026-12-05`);
+  const laterRow = navigator.getByTitle(`${later} — created 2026-12-07`);
+  const welcome = page.getByRole("heading", { name: "Welcome delta" });
+  await expect(welcome).toBeVisible();
+  await expect(firstRow).toHaveAttribute("aria-current", "true");
+  await expect(
+    page.getByRole("button", { name: "welcome", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  await page.reload();
+  await expect(page).toHaveURL(delta);
+  await expect(welcome).toBeVisible();
+
+  await laterRow.click();
+  await expect(page).toHaveURL(`${base}/${later}`);
+  await expect(laterRow).toHaveAttribute("aria-current", "true");
+  await page.getByRole("tab", { name: /Design/ }).click();
+  await expect(page).toHaveURL(design);
+  await expect(
+    page.getByRole("heading", { name: "Later greeting design" }),
+  ).toBeVisible();
+
+  await page.goBack();
+  await expect(page).toHaveURL(`${base}/${later}`);
+  await page.goBack();
+  await expect(page).toHaveURL(delta);
+  await expect(firstRow).toHaveAttribute("aria-current", "true");
+  await expect(welcome).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(`${base}/${later}`);
+  await page.goForward();
+  await expect(page).toHaveURL(design);
+  await expect(laterRow).toHaveAttribute("aria-current", "true");
+  await expect(
+    page.getByRole("heading", { name: "Later greeting design" }),
+  ).toBeVisible();
+  expect(submissions).toEqual([]);
+});
+
+test("restores panel Tasks sections and dismisses the panel without submitting a turn", async ({
+  page,
+  request,
+}) => {
+  const { session } = await seedOpenSpecProject(request);
+  const submissions = observeChatSubmissions(page);
+  const chat = `/#/sessions/${session.id}`;
+  const tasks = `${chat}/panel/openspec/changes/add-greeting/tasks`;
+  const unicode = `${tasks}/${encodeURIComponent("Проверка")}`;
+
+  await page.goto("/#token=e2e-secret");
+  await page.goto(unicode);
+  const panel = page.getByRole("tabpanel", { name: "OpenSpec" });
+  const sections = panel.getByRole("navigation", { name: "Sections" });
+  const verification = sections.getByRole("link", { name: "Проверка" });
+  const implementation = sections.getByRole("link", { name: "1. Implement" });
+  await expect(verification).toHaveAttribute("aria-current", "location");
+  await expect(
+    panel.getByRole("heading", { name: "Проверка" }),
+  ).toBeInViewport();
+  await page.reload();
+  await expect(page).toHaveURL(unicode);
+  await expect(verification).toHaveAttribute("aria-current", "location");
+
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill("Draft before section navigation");
+  await implementation.focus();
+  await expect(implementation).toBeFocused();
+  await implementation.press("Enter");
+  await expect(page).toHaveURL(`${tasks}/1`);
+  await expect(implementation).toHaveAttribute("aria-current", "location");
+  await expect(
+    panel.getByRole("heading", { name: "1. Implement" }),
+  ).toBeInViewport();
+  await page.goBack();
+  await expect(page).toHaveURL(unicode);
+  await expect(verification).toHaveAttribute("aria-current", "location");
+  await page.goForward();
+  await expect(page).toHaveURL(`${tasks}/1`);
+  await expect(implementation).toHaveAttribute("aria-current", "location");
+
+  await page.locator(".session-panel-close").click();
+  await expect(page).toHaveURL(chat);
+  await expect(panel).toHaveCount(0);
+  await expect(composer).toHaveValue("Draft before section navigation");
+  expect(submissions).toEqual([]);
 });

@@ -77,9 +77,9 @@ as the available width changes.
 | OpenSpec | Keep Current and Archived navigation beside the document on wide screens. | Use compact list-to-detail navigation with commands for the current chat and refresh on `openspec.updated`. |
 
 Share data reads, status meanings, terminology, symbols, content rendering and operation logic.
-Keep resource identity across context-specific links and make active item links restorable on
-reload. Browser Back should walk route selections. For OpenSpec, share compatibility notices,
-artifact statuses, safe Markdown, explicit refresh and copying active change links.
+Keep resource identity across context-specific links and restore selections on reload. Browser
+Back should walk route selections. For OpenSpec, share compatibility notices, artifact statuses,
+safe Markdown, explicit refresh and literal link copying for current and archived selections.
 
 Keep controls reachable in document order when panes stack. Provide visible focus, accessible
 names for icon controls and explanations for disabled commands. Test shared behavior in both

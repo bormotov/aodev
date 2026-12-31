@@ -106,6 +106,8 @@
         "openspec_unavailable",
         "openspec_change_not_found",
         "openspec_file_not_found",
+        "openspec_section_not_found",
+        "openspec_reference_ambiguous",
         "openspec_cli_unavailable",
         "openspec_version_unsupported",
         "project_name_conflict",
@@ -167,6 +169,22 @@
     },
     "cycle": {
       "$ref": "https://aodev.dev/schemas/board_relation_cycle.json"
+    },
+    "archive_candidates": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "https://aodev.dev/schemas/openspec_archive_candidate.json"
+      },
+      "description": "Matching full archive names in ascending order."
+    },
+    "section_candidates": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "https://aodev.dev/schemas/openspec_section.json"
+      },
+      "description": "Matching Tasks headings in source order."
     }
   },
   "additionalProperties": false,
@@ -216,6 +234,40 @@
       "else": {
         "properties": {
           "cycle": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "openspec_reference_ambiguous"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 409
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "archive_candidates"
+            ]
+          },
+          {
+            "required": [
+              "section_candidates"
+            ]
+          }
+        ]
+      },
+      "else": {
+        "properties": {
+          "archive_candidates": false,
+          "section_candidates": false
         }
       }
     }

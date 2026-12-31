@@ -1,6 +1,10 @@
 import type { ReactNode } from "react";
 import type { components } from "../../api/schema";
-import { routeHref } from "../../app/routes";
+import {
+  type OpenSpecArtifact,
+  type OpenSpecSelection,
+  routeHref,
+} from "../../app/routes";
 import type { ConnectionInfo } from "../connection/Connection";
 import { OpenSpecTab } from "../openspec/OpenSpecTab";
 import type { TaskChatTurn } from "../projects/useProjectBoard";
@@ -17,7 +21,12 @@ export interface PanelTabContext {
   cardHref: (cardId: string) => string;
   boardHref: string;
   changeName?: string;
+  archived?: boolean;
+  artifact?: OpenSpecArtifact;
+  capability?: string;
+  section?: string;
   changeHref: (name: string) => string;
+  selectionHref: (selection: OpenSpecSelection | null) => string;
   openspecHref: string;
   submitText: (text: string) => void;
   onTakeIntoChat?: (turn: TaskChatTurn, text: string) => void;
@@ -88,7 +97,12 @@ const openspecTab: PanelTabDefinition = {
         projectId={project.id}
         projectName={project.name}
         changeName={context.changeName}
+        archived={context.archived}
+        artifact={context.artifact}
+        capability={context.capability}
+        section={context.section}
         changeHref={context.changeHref}
+        selectionHref={context.selectionHref}
         openspecHref={context.openspecHref}
         submitText={context.submitText}
       />

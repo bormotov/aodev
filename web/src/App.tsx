@@ -269,6 +269,10 @@ export function App() {
           cardId={route.cardId}
           cardProjectId={route.cardProjectId}
           changeName={route.changeName}
+          archived={route.archived}
+          artifact={route.artifact}
+          capability={route.capability}
+          section={route.section}
           onUnauthorized={unauthorized}
           onMissing={setMissingSession}
         />

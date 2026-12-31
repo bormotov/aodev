@@ -17,7 +17,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import date, timedelta
 from functools import wraps
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
@@ -261,6 +261,7 @@ from aodev_server.api.models.memory_search_results import MemorySearchResults
 from aodev_server.api.models.memory_stats import MemoryStats
 from aodev_server.api.models.openspec_archive import OpenSpecArchive
 from aodev_server.api.models.openspec_change_detail import OpenSpecChangeDetail
+from aodev_server.api.models.openspec_reference_resolution import OpenSpecReferenceResolution
 from aodev_server.api.models.openspec_state import OpenSpecState
 from aodev_server.api.models.project_board_card_create import ProjectBoardCardCreate
 from aodev_server.api.models.project_board_card_patch import ProjectBoardCardPatch
@@ -337,15 +338,19 @@ from aodev_server.managed_config import ManagedRevisionConflict
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.mcp.service import McpIntegrationService
 from aodev_server.openspec import (
+    OpenSpecArchiveAmbiguous,
     OpenSpecChangeNotFound,
     OpenSpecChangeObserver,
     OpenSpecCliUnavailable,
     OpenSpecError,
     OpenSpecFileNotFound,
     OpenSpecReader,
+    OpenSpecSectionAmbiguous,
+    OpenSpecSectionNotFound,
     OpenSpecUnavailable,
     OpenSpecVersionUnsupported,
     action_payloads,
+    is_openspec_reference_name,
 )
 from aodev_server.projects import (
     project_workspace_roots,
@@ -477,6 +482,8 @@ def _problem_response(
     blocking_session_ids: tuple[str, ...] = (),
     blockers: tuple[dict[str, str], ...] = (),
     cycle: tuple[dict[str, str], ...] = (),
+    archive_candidates: list[dict[str, Any]] | None = None,
+    section_candidates: list[dict[str, Any]] | None = None,
 ) -> JSONResponse:
     if status >= 500 and not getattr(request.state, "aodev_error_reported", False):
         _report_request_error(
@@ -498,6 +505,8 @@ def _problem_response(
         blocking_session_ids=blocking_session_ids,
         blockers=blockers,
         cycle=cycle,
+        archive_candidates=archive_candidates,
+        section_candidates=section_candidates,
     )
     if errors is not None:
         body.errors = errors
@@ -1274,7 +1283,7 @@ def create_app(
                 ("scenario-runs-ideas", "scenario-runs-review", "scenario-runs-debate")
             )
         if openspec_store is not None:
-            capabilities.append("openspec")
+            capabilities.extend(("openspec", "openspec-artifact-references"))
         if session_panel_supported:
             capabilities.append("session-panel")
         if skills_supported:
@@ -3371,9 +3380,16 @@ def create_app(
             code=code,
         )
 
-    def _validate_project_path(request: Request) -> JSONResponse | None:
+    def _validate_project_path(
+        request: Request, *, openspec_names: bool = False
+    ) -> JSONResponse | None:
         for field, value in request.path_params.items():
-            if _OPAQUE_ID.fullmatch(value) is None:
+            valid = (
+                is_openspec_reference_name(value)
+                if openspec_names and field in {"change_name", "capability"}
+                else _OPAQUE_ID.fullmatch(value) is not None
+            )
+            if not valid:
                 return _agent_validation_problem(request, f"invalid {field}", [field])
         if request.path_params["workspace_id"] != active_workspace_id:
             return _project_problem(request, 404, "workspace_not_found", "Workspace not found")
@@ -3591,6 +3607,14 @@ def create_app(
             status, code, title = 404, "openspec_change_not_found", "OpenSpec change not found"
         elif isinstance(exc, OpenSpecFileNotFound):
             status, code, title = 404, "openspec_file_not_found", "OpenSpec file not found"
+        elif isinstance(exc, OpenSpecSectionNotFound):
+            status, code, title = 404, "openspec_section_not_found", "OpenSpec section not found"
+        elif isinstance(exc, (OpenSpecArchiveAmbiguous, OpenSpecSectionAmbiguous)):
+            status, code, title = (
+                409,
+                "openspec_reference_ambiguous",
+                "Ambiguous OpenSpec reference",
+            )
         elif isinstance(exc, OpenSpecCliUnavailable):
             status, code, title = 409, "openspec_cli_unavailable", "OpenSpec CLI unavailable"
         else:
@@ -3606,6 +3630,12 @@ def create_app(
             status=status,
             code=code,
             detail=str(exc) or None,
+            archive_candidates=exc.candidates
+            if isinstance(exc, OpenSpecArchiveAmbiguous)
+            else None,
+            section_candidates=exc.candidates
+            if isinstance(exc, OpenSpecSectionAmbiguous)
+            else None,
         )
 
     async def _openspec_scope(request: Request) -> tuple[Project, Path, Any]:
@@ -3625,6 +3655,75 @@ def create_app(
         if not probe.supported:
             raise OpenSpecVersionUnsupported(probe.version or "unknown", probe.supported_range)
         return project, root, probe
+
+    async def resolve_openspec_reference(request: Request) -> Response:
+        if (error := _validate_project_path(request)) is not None:
+            return error
+        query = request.query_params
+        fields = {
+            "change",
+            "archived",
+            "artifact",
+            "capability",
+            "section",
+            "lookup_archive",
+            "created",
+        }
+        invalid = {
+            field for field in query if field not in fields or len(query.getlist(field)) != 1
+        }
+        change = query.get("change", "")
+        artifact = query.get("artifact")
+        capability = query.get("capability")
+        section = query.get("section")
+        archived = query.get("archived", "false")
+        lookup_archive = query.get("lookup_archive", "false")
+        hint = query.get("created")
+        created: date | None = None
+        if not is_openspec_reference_name(change):
+            invalid.add("change")
+        if artifact is not None and artifact not in {"proposal", "design", "tasks", "specs"}:
+            invalid.add("artifact")
+        if capability is not None and (
+            artifact != "specs" or not is_openspec_reference_name(capability)
+        ):
+            invalid.add("capability")
+        if section is not None and (artifact != "tasks" or not section.strip()):
+            invalid.add("section")
+        if archived not in {"true", "false"}:
+            invalid.add("archived")
+        if lookup_archive not in {"true", "false"} or (lookup_archive == archived == "true"):
+            invalid.add("lookup_archive")
+        if hint is not None:
+            try:
+                created = date.fromisoformat(hint)
+            except ValueError:
+                invalid.add("created")
+            else:
+                if lookup_archive != "true" or created.isoformat() != hint:
+                    invalid.add("created")
+        if invalid:
+            return _agent_validation_problem(request, "Invalid OpenSpec reference", sorted(invalid))
+        try:
+            project, root, _ = await _openspec_scope(request)
+            resolution = await run_in_threadpool(
+                OpenSpecReader(root).resolve_reference,
+                change,
+                archived=archived == "true",
+                artifact=artifact,
+                capability=capability,
+                section=section,
+                lookup_archive=lookup_archive == "true",
+                created=created,
+            )
+            dto = OpenSpecReferenceResolution.model_validate(
+                {"project_id": project.id, **resolution}
+            )
+            return _json_response(request, dto.model_dump(mode="json", exclude_unset=True))
+        except ProjectNotFound:
+            return _project_problem(request, 404, "project_not_found", "Project not found")
+        except OpenSpecError as exc:
+            return _openspec_problem(request, exc)
 
     async def get_openspec_state(request: Request) -> Response:
         if (error := _validate_project_path(request)) is not None:
@@ -3668,7 +3767,7 @@ def create_app(
         return await _openspec_detail(request, archived=True)
 
     async def _openspec_detail(request: Request, *, archived: bool) -> Response:
-        if (error := _validate_project_path(request)) is not None:
+        if (error := _validate_project_path(request, openspec_names=True)) is not None:
             return error
         try:
             _, root, _ = await _openspec_scope(request)
@@ -3693,7 +3792,7 @@ def create_app(
         return await _openspec_artifact(request, archived=True)
 
     async def _openspec_artifact(request: Request, *, archived: bool) -> Response:
-        if (error := _validate_project_path(request)) is not None:
+        if (error := _validate_project_path(request, openspec_names=True)) is not None:
             return error
         try:
             _, root, _ = await _openspec_scope(request)
@@ -3716,7 +3815,7 @@ def create_app(
         return await _openspec_delta(request, archived=True)
 
     async def _openspec_delta(request: Request, *, archived: bool) -> Response:
-        if (error := _validate_project_path(request)) is not None:
+        if (error := _validate_project_path(request, openspec_names=True)) is not None:
             return error
         try:
             _, root, _ = await _openspec_scope(request)
@@ -7012,6 +7111,7 @@ def create_app(
             routes.extend(
                 [
                     Route(openspec, get_openspec_state, methods=["GET"]),
+                    Route(openspec + "/resolve", resolve_openspec_reference, methods=["GET"]),
                     Route(change, get_openspec_change, methods=["GET"]),
                     Route(
                         change + "/artifacts/{artifact}",

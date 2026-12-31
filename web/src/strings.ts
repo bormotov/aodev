@@ -714,6 +714,21 @@ export const text = {
     created ? `${name} — created ${created}` : name,
   openspecRefresh: "Refresh",
   openspecBackToChanges: "All changes",
+  openspecOpenChange: "Open change",
+  openspecOpenTasks: "Open Tasks",
+  openspecOpenSpecs: "Open Specs",
+  openspecReferenceLoadError: "Could not resolve the OpenSpec reference.",
+  openspecSections: "Sections",
+  openspecSectionUnavailable: (key: string) =>
+    `Section “${key}” is not available in Tasks.`,
+  openspecSectionAmbiguous: (key: string) =>
+    `Several Tasks headings match section “${key}”.`,
+  openspecSectionCandidate: (heading: string, line: number) =>
+    `${heading} (line ${line})`,
+  openspecArtifactUnavailable: (label: string) =>
+    `${label} is not available for this change.`,
+  openspecDeltaUnavailable: (name: string) =>
+    `Delta spec “${name}” is not available for this change.`,
   openspecTasks: "Tasks",
   openspecArtifacts: "Artifacts",
   openspecDeltaSpecs: "Delta specs",

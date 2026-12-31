@@ -147,8 +147,9 @@ styling in `web/src/style.css`.
   its configuration snapshot, the Backends list, a selected backend, the Integrations catalog grouped into
   Native and MCP with selected native and MCP details, narrow viewport, Projects list and detail, project
   boards, linked task and session views, the Sessions Tasks column, Board Run actions, project deletion
-  confirmation, the project OpenSpec navigator, detail and narrow layout, the OpenSpec session list,
-  tasks and narrow panel with icon commands, Skills management, Agent selection,
+  confirmation, the project OpenSpec navigator, the OpenSpec session list and icon commands,
+  archived Tasks links with wide tables and code, and unavailable delta and ambiguous section
+  notices at wide and narrow widths, Skills management, Agent selection,
   inline board edit review with a long diff at desktop and narrow widths, task workers and expanded
   results with long summaries at desktop and narrow widths, expanded Links groups with blocker locks
   at desktop and narrow widths, the shared Finish dialog, and
@@ -197,7 +198,8 @@ Use Project settings in the project header or the sidebar menu to open the proje
 | `/board/cards/<card-id>` | A card on that board |
 | `/sessions` | All current project sessions, with cursor pagination and New chat when supported |
 | `/openspec` | Changes and archive for a directory-backed project with OpenSpec enabled |
-| `/openspec/changes/<change-name>` | A change and its artifacts |
+| `/openspec/changes/<change-name>` | A current change and its artifacts |
+| `/openspec/archive/<full-archive-name>` | An exact archived change and its artifacts with OpenSpec reference support |
 
 Tab addresses restore the selected project and destination on reload. Sessions includes agent
 memberships, message counts, activity and the same row menu as the sidebar. Sidebar filtering
@@ -213,10 +215,9 @@ navigator scrolls independently of the reader. The separator supports pointer dr
 keys, and Home or double-click reset, remembering its width under `aodev.openspecNavWidth`.
 Each group keeps its own loading, error and retry state so one failing list does not block the
 other. With no selection the detail pane prompts for a change, or shows an empty state when both
-groups are empty. Current change links are restorable project URLs and browser Back walks them;
-archive selection stays local. The detail pane shows compatibility, schema, goal, creation date
-and progress, artifact tabs with statuses, delta capability selection, manual refresh and a copy
-action for active changes. Tasks render once on the Tasks tab from the tasks artifact, preserving
+groups are empty. The detail pane shows compatibility, schema, goal, creation date and progress,
+artifact tabs with statuses, delta capability selection, manual refresh and link copying.
+Tasks render once on the Tasks tab from the tasks artifact, preserving
 headings, nesting and API-matched read-only completion state including nonstandard markers. The
 reader wraps prose and long tokens while wide tables and code blocks scroll locally without
 widening the page. Project OpenSpec browsing creates no session and never offers chat actions.
@@ -227,8 +228,45 @@ content readable. All commands are icon-only buttons from the central Material S
 localized titles, accessible names and keyboard focus hints; disabled commands stay unavailable
 with their reason visible and described. Commands use the ordinary turn path once with the
 current change name when applicable, keeping the agent-turn indicator and chat draft intact.
-Return, refresh and active change link copy are icon buttons that retain the session route
-history without submitting turns. Reads refresh on `openspec.updated` and on manual refresh.
+Return, refresh and Copy link are icon buttons. Navigating and copying links preserve the chat
+draft and submit no turns. Reads refresh on `openspec.updated` and on manual refresh.
+
+### OpenSpec links
+
+With `openspec-artifact-references`, both `#/projects/<project-id>/openspec` and
+`#/sessions/<session-id>/panel/openspec` accept the same selection suffixes.
+
+| Suffix after the change address | Opens |
+| --- | --- |
+| No suffix | The change overview |
+| `/proposal`, `/design` or `/tasks` | The named document |
+| `/tasks/<section-key>` | Tasks scrolled to the selected heading |
+| `/specs` | The Specs tab in its default, empty or skipped state |
+| `/specs/<capability>` | The exact delta spec for that capability |
+
+A change address begins with `/changes/<change-name>` or
+`/archive/<full-archive-name>`. For example,
+`#/projects/release-plan/openspec/archive/2026-12-01-readable-archive/tasks/2`
+opens the archived Tasks document at section 2. A section key comes from the number
+in a heading such as “2. Review” or from the heading text for an unnumbered section.
+The Sections list provides keyboard-accessible links. An unavailable or ambiguous
+heading leaves Tasks readable and shows a notice.
+
+Copy link preserves the literal address. Reload, Back and Forward restore its selection.
+A current change name addresses the directory that currently has that name. If the change
+moves to the archive, the old current link becomes unavailable until that name exists in
+Current again. An archive link keeps its full directory name. Editing a Tasks heading
+or its number can change what its section key resolves to. A missing named delta shows
+an unavailable state with a link to Specs.
+
+To find an archived change by its former current name, explicitly request
+`lookup_archive=true` on the project OpenSpec resolver. A `created` hint uses the declared
+creation date and retains entries with unknown dates. If several candidates remain,
+the API returns their full archive names and known dates. The WebUI follows the literal
+address and leaves this lookup to callers who request it. See the [API conventions](../api/CONVENTIONS.md#openspec-projects).
+
+Servers with the original `openspec` capability continue to support current change links
+and local artifact and archive selection.
 
 ## Inline board edit review
 

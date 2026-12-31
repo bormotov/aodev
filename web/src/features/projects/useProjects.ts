@@ -27,6 +27,15 @@ export function supportsOpenSpec(connection: ConnectionInfo): boolean {
   );
 }
 
+export function supportsOpenSpecArtifactReferences(
+  connection: ConnectionInfo,
+): boolean {
+  return (
+    supportsOpenSpec(connection) &&
+    connection.capabilities.includes("openspec-artifact-references")
+  );
+}
+
 export function projectListKey(
   baseUrl: string,
   workspaceId: string | null,

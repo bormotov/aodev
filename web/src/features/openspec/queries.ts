@@ -11,6 +11,17 @@ function withCalendarDate<T extends { created?: string | null }>(
 }
 
 type Artifact = components["parameters"]["openspecArtifactId"];
+type ResolverArtifact = NonNullable<
+  components["schemas"]["OpenSpecReference"]["artifact"]
+>;
+
+export interface OpenSpecReferenceQuery {
+  changeName: string;
+  archived?: boolean;
+  artifact?: ResolverArtifact;
+  capability?: string;
+  section?: string;
+}
 
 const openspecPath =
   "/workspaces/{workspace_id}/projects/{project_id}/openspec";
@@ -68,6 +79,71 @@ export function openspecArtifactKey(
     artifact,
     capability ?? "",
   ] as const;
+}
+
+export function openspecReferenceKey(
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  reference: OpenSpecReferenceQuery,
+) {
+  return [
+    ...openspecKey(baseUrl, workspaceId, projectId),
+    "resolve",
+    reference.changeName,
+    reference.archived === true,
+    reference.artifact ?? "",
+    reference.capability ?? "",
+    reference.section ?? "",
+  ] as const;
+}
+
+export function useOpenSpecReference(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  reference: OpenSpecReferenceQuery | null,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: openspecReferenceKey(
+      baseUrl,
+      workspaceId,
+      projectId,
+      reference ?? {
+        changeName: "",
+        archived: false,
+      },
+    ),
+    queryFn:
+      enabled && reference
+        ? async ({ signal }) => {
+            const query: {
+              change: string;
+              archived?: boolean;
+              artifact?: ResolverArtifact;
+              capability?: string;
+              section?: string;
+            } = { change: reference.changeName };
+            if (reference.archived === true) query.archived = true;
+            if (reference.artifact) query.artifact = reference.artifact;
+            if (reference.capability) query.capability = reference.capability;
+            if (reference.section) query.section = reference.section;
+            const result = await api.GET(`${openspecPath}/resolve`, {
+              params: {
+                path: path(workspaceId, projectId),
+                query,
+              },
+              signal,
+            });
+            if (!result.data)
+              throw new ApiError(result.response.status, result.error);
+            return result.data;
+          }
+        : skipToken,
+    refetchOnMount: "always",
+  });
 }
 
 function path(workspaceId: string, projectId: string) {

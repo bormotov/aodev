@@ -16,6 +16,13 @@
     },
     "text": {
       "type": "string"
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/openspec_section.json"
+      },
+      "description": "Level-two Tasks headings in source order. Present on Tasks reads with reference support."
     }
   },
   "additionalProperties": false

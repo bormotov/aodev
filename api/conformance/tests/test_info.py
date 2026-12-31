@@ -76,6 +76,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "session-panel",
         "session-backend-errors",
         "openspec",
+        "openspec-artifact-references",
         "project-skill-catalog",
         "openrouter-backend",
         "integrations",
@@ -106,6 +107,8 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         assert "project-kanban-board" in body["capabilities"]
     if "project-board-session-summaries" in body["capabilities"]:
         assert {"project-board-runs", "project-kanban-board"} <= set(body["capabilities"])
+    if "openspec-artifact-references" in body["capabilities"]:
+        assert "openspec" in body["capabilities"]
 
 
 def test_core_capabilities_are_mandatory(base_url: str) -> None:

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -79,6 +82,7 @@ def test_capability_requires_a_probe(tmp_path) -> None:
         info = client.get("/v1/info").json()
         assert "projects" in info["capabilities"]
         assert "openspec" not in info["capabilities"]
+        assert "openspec-artifact-references" not in info["capabilities"]
         project = client.post(
             f"/v1/workspaces/{info['active_workspace_id']}/projects",
             json={"name": "No probe"},
@@ -96,6 +100,7 @@ async def test_enable_and_read_openspec(tmp_path) -> None:
         async with await _client(app) as client:
             info = (await client.get("/v1/info")).json()
             assert "openspec" in info["capabilities"]
+            assert "openspec-artifact-references" in info["capabilities"]
             workspace_id = info["active_workspace_id"]
             project = await _create_project(client, workspace_id, "openspec-fixture")
             path = f"/v1/workspaces/{workspace_id}/projects/{project['id']}"
@@ -238,6 +243,11 @@ async def test_unauthenticated_reads_are_refused(tmp_path) -> None:
                 f"/v1/workspaces/{project.workspace_id}/projects/{project.id}/openspec"
             )
             assert response.status_code == 401
+            resolver = await anonymous.get(
+                f"/v1/workspaces/{project.workspace_id}/projects/{project.id}/openspec/resolve",
+                params={"change": "add-greeting"},
+            )
+            assert (resolver.status_code, resolver.json()["code"]) == (401, "unauthorized")
 
 
 async def test_probe_rechecks_when_stale(tmp_path) -> None:
@@ -283,6 +293,15 @@ async def test_probe_rechecks_when_stale(tmp_path) -> None:
             assert "1.16.1" in downgraded.json()["detail"]
             assert ">=2.5.0 <2.6.0" in downgraded.json()["detail"]
             assert INSTALL_LOCATION not in downgraded.text
+            resolver = await client.get(
+                f"{path}/openspec/resolve",
+                params={"change": "add-greeting", "lookup_archive": True},
+            )
+            assert (resolver.status_code, resolver.json()["code"]) == (
+                409,
+                "openspec_version_unsupported",
+            )
+            assert "archive_candidates" not in resolver.json()
             project_response = await client.get(path)
             assert project_response.json()["openspec_enabled"] is True
             assert INSTALL_LOCATION not in project_response.text
@@ -396,6 +415,113 @@ async def test_task_markers_match_summary_detail_and_archive(tmp_path) -> None:
                 "Archived nested unknown": False,
                 "Archived padded": True,
             }
+
+
+async def test_resolver_is_read_only_and_preserves_exact_selectors(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    project_root = _seed_project(workspace)
+    changes = project_root / "openspec" / "changes"
+    name, capability = "greeting #1", "welcome β"
+    change = changes / name
+    delta = change / "specs" / capability / "spec.md"
+    delta.parent.mkdir(parents=True)
+    delta.write_text("# Welcome\n")
+    (change / "tasks.md").write_text("## 1. First\n- [x] Done\n\n## 1. Second\n")
+    for directory, created in (
+        ("2026-01-01-greeting #1", "2025-12-31"),
+        ("2026-01-02-greeting #1", None),
+    ):
+        entry = changes / "archive" / directory
+        entry.mkdir()
+        if created is not None:
+            (entry / ".openspec.yaml").write_text(f"created: {created}\n")
+
+    database = tmp_path / "sessions.db"
+    store = SqliteSessionStore(database)
+    app = _build_app(store=store, workspace_root=workspace, openspec_probe=_probe())
+    async with app.router.lifespan_context(app):
+        async with await _client(app) as client:
+            workspace_id = (await client.get("/v1/info")).json()["active_workspace_id"]
+            project = await _create_project(client, workspace_id, project_root.name)
+            path = f"/v1/workspaces/{workspace_id}/projects/{project['id']}"
+            chat = await client.post(
+                "/v1/sessions", json={"backend_id": "stub", "project_id": project["id"]}
+            )
+            assert chat.status_code == 201, chat.text
+            session_id = chat.json()["id"]
+            assert (
+                await client.patch(
+                    path, json={"openspec_enabled": True}, headers={"Content-Type": MERGE}
+                )
+            ).status_code == 200
+            events = await store.list_session_feed_events(session_id, "viewer", after=0)
+            assert events and [event.type for event in events] == ["openspec.updated"]
+            before = {
+                file: (file.read_bytes(), file.stat().st_mtime_ns)
+                for file in changes.rglob("*")
+                if file.is_file()
+            }
+            endpoint = f"{path}/openspec/resolve"
+
+            with closing(sqlite3.connect(database)) as audit:
+                version = audit.execute("PRAGMA data_version").fetchone()
+                result = await client.get(
+                    endpoint, params={"change": name, "artifact": "specs", "capability": capability}
+                )
+                assert result.status_code == 200, result.text
+                assert result.json() == {
+                    "project_id": project["id"],
+                    "reference": {
+                        "change": name,
+                        "archived": False,
+                        "artifact": "specs",
+                        "capability": capability,
+                    },
+                    "created": None,
+                }
+                artifact = await client.get(
+                    f"{path}/openspec/changes/{quote(name)}/specs/{quote(capability)}"
+                )
+                assert artifact.status_code == 200, artifact.text
+                assert artifact.json()["text"] == "# Welcome\n"
+
+                archive = await client.get(
+                    endpoint, params={"change": name, "lookup_archive": True}
+                )
+                assert archive.status_code == 409
+                assert archive.headers["content-type"] == "application/problem+json"
+                assert archive.json()["code"] == "openspec_reference_ambiguous"
+                assert archive.json()["archive_candidates"] == [
+                    {"name": "2026-01-01-greeting #1", "created": "2025-12-31"},
+                    {"name": "2026-01-02-greeting #1"},
+                ]
+                sections = await client.get(
+                    endpoint, params={"change": name, "artifact": "tasks", "section": "1"}
+                )
+                assert sections.status_code == 409
+                assert sections.json()["code"] == "openspec_reference_ambiguous"
+                assert sections.json()["section_candidates"] == [
+                    {"key": "1", "heading": "1. First", "line": 1},
+                    {"key": "1", "heading": "1. Second", "line": 4},
+                ]
+                missing = await client.get(
+                    endpoint, params={"change": name, "artifact": "tasks", "section": "missing"}
+                )
+                assert (missing.status_code, missing.json()["code"]) == (
+                    404,
+                    "openspec_section_not_found",
+                )
+                invalid = await client.get(endpoint, params={"change": name, "section": "1"})
+                assert (invalid.status_code, invalid.json()["code"]) == (400, "validation_error")
+                assert invalid.json()["errors"] == ["section"]
+                assert audit.execute("PRAGMA data_version").fetchone() == version
+            assert await store.list_session_feed_events(session_id, "viewer", after=0) == events
+            assert {
+                file: (file.read_bytes(), file.stat().st_mtime_ns)
+                for file in changes.rglob("*")
+                if file.is_file()
+            } == before
 
 
 async def test_change_events_reach_sessions_and_replay(tmp_path) -> None:

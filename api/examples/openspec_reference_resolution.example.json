@@ -1,0 +1,15 @@
+{
+  "project_id": "project-1",
+  "reference": {
+    "change": "2026-12-20-add-greeting",
+    "archived": true,
+    "artifact": "tasks",
+    "section": "2"
+  },
+  "created": "2026-12-09",
+  "section": {
+    "key": "2",
+    "heading": "2. Verify greeting",
+    "line": 6
+  }
+}

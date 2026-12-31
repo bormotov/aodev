@@ -1,5 +1,7 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
+import type { Components } from "react-markdown";
 import { ApiError } from "../../api/client";
+import type { components } from "../../api/schema";
 import { SafeMarkdown } from "../../components/MarkdownText";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { ProblemNotice } from "../../components/ProblemNotice";
@@ -9,9 +11,103 @@ import type { OpenSpecView } from "./useOpenSpecView";
 
 type State = NonNullable<OpenSpecView["state"]["data"]>;
 type Detail = NonNullable<OpenSpecView["selectedChange"]["data"]>;
+type Problem = components["schemas"]["Problem"];
+type Section = components["schemas"]["OpenSpecSection"];
 
 function problemOf(error: unknown) {
   return error instanceof ApiError ? error.problem : undefined;
+}
+
+function targetSelection(
+  target: { changeName: string; archived: boolean },
+  extra?: {
+    artifact?: "proposal" | "design" | "tasks" | "specs";
+    capability?: string;
+    section?: string;
+  },
+) {
+  return {
+    changeName: target.changeName,
+    ...(target.archived ? { archived: true } : {}),
+    ...extra,
+  };
+}
+
+export function OpenSpecReferenceIssue({
+  view,
+  problem,
+  message,
+  recovery,
+  sectionCandidates,
+}: {
+  view: OpenSpecView;
+  problem?: Problem;
+  message?: string;
+  recovery?: { href: string; label: string };
+  sectionCandidates?: Section[];
+}) {
+  const archiveCandidates = problem?.archive_candidates ?? [];
+  const candidates = problem?.section_candidates ?? sectionCandidates ?? [];
+  return (
+    <div className="openspec-reference-issue">
+      <ProblemNotice problem={problem} message={message} />
+      {problem && message && <p>{message}</p>}
+      {recovery && (
+        <p>
+          <a href={recovery.href}>{recovery.label}</a>
+        </p>
+      )}
+      {archiveCandidates.length > 0 && (
+        <ul className="openspec-candidate-list">
+          {archiveCandidates.map((candidate) => (
+            <li key={candidate.name}>
+              <a
+                href={view.selectionHref({
+                  changeName: candidate.name,
+                  archived: true,
+                })}
+              >
+                {ui.openspecChangeHint(
+                  candidate.name,
+                  candidate.created ?? null,
+                )}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      {candidates.length > 0 && (
+        <ul className="openspec-candidate-list">
+          {candidates.map((candidate) => (
+            <li key={`${candidate.line}:${candidate.heading}`}>
+              {ui.openspecSectionCandidate(candidate.heading, candidate.line)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function OpenSpecBlockingReferenceNotice({
+  view,
+}: {
+  view: OpenSpecView;
+}) {
+  if (!view.referenceError) return null;
+  return (
+    <OpenSpecReferenceIssue
+      view={view}
+      problem={view.referenceProblem}
+      message={
+        view.referenceProblem ? undefined : ui.openspecReferenceLoadError
+      }
+      recovery={{
+        href: view.selectionHref(null),
+        label: ui.openspecBackToChanges,
+      }}
+    />
+  );
 }
 
 export function OpenSpecStateBoundary({
@@ -95,6 +191,17 @@ export function normalizeTaskMarkdown(
     .join("\n");
 }
 
+const taskMarkdownComponents: Components = {
+  h2: ({ node, children, ...props }) => {
+    const line = node?.position?.start.line;
+    return (
+      <h2 {...props} data-openspec-line={line}>
+        {children}
+      </h2>
+    );
+  },
+};
+
 export function OpenSpecArtifactView({
   view,
   item,
@@ -109,11 +216,53 @@ export function OpenSpecArtifactView({
     setCapability,
     artifactText,
     delta,
+    target,
+    sections,
+    activeSection,
+    sectionIssue,
   } = view;
   const idPrefix = useId();
+  const readerRef = useRef<HTMLDivElement>(null);
   const selectedEntry = item.artifacts.find((entry) => entry.id === artifact);
   const selectedStatus = selectedEntry?.status ?? "pending";
   const selectedPresent = selectedEntry?.present ?? false;
+
+  const listHref = view.selectionHref(null);
+  const changeHref = target
+    ? view.selectionHref(targetSelection(target))
+    : listHref;
+  const tasksHref = target
+    ? view.selectionHref(targetSelection(target, { artifact: "tasks" }))
+    : listHref;
+  const specsHref = target
+    ? view.selectionHref(targetSelection(target, { artifact: "specs" }))
+    : listHref;
+
+  const navigationKey = `${target?.archived ? "archive" : "change"}:${
+    target?.changeName ?? ""
+  }:${artifact}:${view.section ?? ""}:${capability ?? ""}`;
+  const previousNavigation = useRef<string | null>(null);
+  const pendingScroll = useRef(false);
+  useEffect(() => {
+    if (previousNavigation.current === navigationKey) return;
+    previousNavigation.current = navigationKey;
+    pendingScroll.current =
+      view.references && artifact === "tasks" && !!view.section;
+  }, [navigationKey, view.references, artifact, view.section]);
+  useEffect(() => {
+    if (!pendingScroll.current) return;
+    if (sectionIssue) {
+      pendingScroll.current = false;
+      return;
+    }
+    if (!activeSection) return;
+    const targetHeading = readerRef.current?.querySelector<HTMLElement>(
+      `[data-openspec-line="${activeSection.line}"]`,
+    );
+    if (!targetHeading) return;
+    targetHeading.scrollIntoView({ block: "start" });
+    pendingScroll.current = false;
+  }, [activeSection, sectionIssue]);
 
   const tabs = (
     <div
@@ -165,12 +314,63 @@ export function OpenSpecArtifactView({
     </div>
   );
 
+  const sectionNavigation =
+    artifact === "tasks" && view.references && sections.length > 0 && target ? (
+      <nav className="openspec-sections" aria-label={ui.openspecSections}>
+        <h3>{ui.openspecSections}</h3>
+        <ul>
+          {sections.map((section) => (
+            <li key={`${section.line}:${section.key}:${section.heading}`}>
+              <a
+                href={view.selectionHref(
+                  targetSelection(target, {
+                    artifact: "tasks",
+                    section: section.key,
+                  }),
+                )}
+                aria-current={
+                  activeSection?.key === section.key &&
+                  activeSection.line === section.line
+                    ? "location"
+                    : undefined
+                }
+              >
+                {section.heading}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+    ) : null;
+
   const body = (() => {
+    if (
+      artifact !== "specs" &&
+      (view.documentProblem || view.explicitArtifactUnavailable)
+    ) {
+      return (
+        <OpenSpecReferenceIssue
+          view={view}
+          problem={view.documentProblem}
+          message={
+            view.documentProblem
+              ? undefined
+              : ui.openspecArtifactUnavailable(
+                  ui.openspecArtifactLabel(artifact),
+                )
+          }
+          recovery={{ href: changeHref, label: ui.openspecOpenChange }}
+        />
+      );
+    }
     if (artifact === "specs") {
       if (item.skip_specs || selectedStatus === "skipped")
         return <p>{ui.openspecArtifactStatus("skipped")}</p>;
       if (!item.delta_capabilities.length)
         return <p>{ui.openspecNoDeltaSpecs}</p>;
+      const specsUnavailable =
+        view.documentProblem !== undefined ||
+        view.explicitCapabilityUnavailable;
       return (
         <>
           <fieldset
@@ -190,7 +390,14 @@ export function OpenSpecArtifactView({
               </Button>
             ))}
           </fieldset>
-          {delta.isError ? (
+          {specsUnavailable ? (
+            <OpenSpecReferenceIssue
+              view={view}
+              problem={view.documentProblem}
+              message={ui.openspecDeltaUnavailable(capability ?? "")}
+              recovery={{ href: specsHref, label: ui.openspecOpenSpecs }}
+            />
+          ) : delta.isError ? (
             <ProblemNotice
               problem={problemOf(delta.error)}
               message={ui.openspecChangeLoadError}
@@ -221,15 +428,37 @@ export function OpenSpecArtifactView({
     if (!artifactText.data) {
       return <output>{ui.loadingOpenSpecChange}</output>;
     }
+    if (artifact === "tasks") {
+      return (
+        <>
+          {sectionNavigation}
+          {sectionIssue && (
+            <OpenSpecReferenceIssue
+              view={view}
+              problem={sectionIssue.problem}
+              message={
+                sectionIssue.kind === "ambiguous"
+                  ? ui.openspecSectionAmbiguous(view.section ?? "")
+                  : ui.openspecSectionUnavailable(view.section ?? "")
+              }
+              recovery={{ href: tasksHref, label: ui.openspecOpenTasks }}
+              sectionCandidates={
+                sectionIssue.problem ? undefined : sectionIssue.candidates
+              }
+            />
+          )}
+          <div className="openspec-reader" ref={readerRef}>
+            <SafeMarkdown
+              value={normalizeTaskMarkdown(artifactText.data.text, item.tasks)}
+              components={taskMarkdownComponents}
+            />
+          </div>
+        </>
+      );
+    }
     return (
       <div className="openspec-reader">
-        <SafeMarkdown
-          value={
-            artifact === "tasks"
-              ? normalizeTaskMarkdown(artifactText.data.text, item.tasks)
-              : artifactText.data.text
-          }
-        />
+        <SafeMarkdown value={artifactText.data.text} />
       </div>
     );
   })();

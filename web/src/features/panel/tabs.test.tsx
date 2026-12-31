@@ -56,6 +56,10 @@ function context(overrides: Partial<PanelTabContext> = {}): PanelTabContext {
     cardHref: (id) => `#/cards/${id}`,
     boardHref: "#/board",
     changeHref: (name) => `#/changes/${name}`,
+    selectionHref: (selection) =>
+      selection
+        ? `#/changes/${encodeURIComponent(selection.changeName)}`
+        : "#/openspec",
     openspecHref: "#/openspec",
     submitText: vi.fn(),
     onUnauthorized: vi.fn(),

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/openspec_reference_resolution.json",
+  "title": "OpenSpecReferenceResolution",
+  "type": "object",
+  "required": [
+    "project_id",
+    "reference"
+  ],
+  "properties": {
+    "project_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "reference": {
+      "$ref": "https://aodev.dev/schemas/openspec_reference.json"
+    },
+    "created": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date",
+      "description": "Declared creation date, or null when unknown."
+    },
+    "section": {
+      "$ref": "https://aodev.dev/schemas/openspec_section.json"
+    }
+  },
+  "additionalProperties": false
+}

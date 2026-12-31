@@ -663,7 +663,12 @@ def _seed_openspec_fixtures(workspace_root: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    tasks = "- [x] First step\n- [x] Second step\n- [ ] Third step\n- Plain note\n"
+    tasks = (
+        "## 1. Implement\n"
+        "- [x] First step\n- [x] Second step\n"
+        "## Проверка\n"
+        "- [ ] Third step\n- Plain note\n"
+    )
     for name in ("openspec-fixture", "openspec-fixture-unsupported", "openspec-fixture-no-cli"):
         project = workspace_root / name
         change = project / "openspec" / "changes" / "add-greeting"
@@ -694,6 +699,22 @@ def _seed_openspec_fixtures(workspace_root: Path) -> None:
         write(archived / ".openspec.yaml", 'schema: "spec-driven"\ncreated: 2026-12-09\n')
         write(archived / "proposal.md", "# Old proposal\n")
         write(archived / "tasks.md", "- [x] Done\n")
+        archive = archived.parent
+        first = archive / "2026-12-20-add-greeting"
+        later = archive / "2026-12-22-add-greeting"
+        write(first / ".openspec.yaml", "created: 2026-12-05\n")
+        write(first / "proposal.md", "# First greeting proposal\n")
+        write(first / "specs" / "greeting" / "spec.md", "# Greeting delta\n")
+        write(first / "specs" / "welcome" / "spec.md", "# Welcome delta\n")
+        write(
+            first / "tasks.md",
+            "## 2. Verify greeting\n- [x] Verify\n\n"
+            "```md\n## Example\n```\n\n"
+            "## 3. Review\n## 3. Repeat review\n",
+        )
+        write(later / ".openspec.yaml", "created: 2026-12-07\n")
+        write(later / "design.md", "# Later greeting design\n")
+        write(archive / "2026-12-24-missing-date" / "proposal.md", "# Undated archive\n")
 
 
 def _serve_authenticated() -> None:

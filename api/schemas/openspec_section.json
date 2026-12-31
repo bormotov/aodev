@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/openspec_section.json",
+  "title": "OpenSpecSection",
+  "type": "object",
+  "required": [
+    "key",
+    "heading",
+    "line"
+  ],
+  "properties": {
+    "key": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "heading": {
+      "type": "string",
+      "minLength": 1
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "One-based source line in tasks.md."
+    }
+  },
+  "additionalProperties": false
+}

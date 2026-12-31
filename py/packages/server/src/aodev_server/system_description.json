@@ -755,6 +755,7 @@
         "scenario-runs-debate",
         "session-panel",
         "openspec",
+        "openspec-artifact-references",
         "project-skill-catalog",
         "memory",
         "built-in-documentation",

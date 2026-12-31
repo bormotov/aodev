@@ -8,6 +8,24 @@
 
 export const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
+export type OpenSpecArtifact = "proposal" | "design" | "tasks" | "specs";
+
+export interface OpenSpecSelection {
+  changeName: string;
+  archived?: boolean;
+  artifact?: OpenSpecArtifact;
+  capability?: string;
+  section?: string;
+}
+
+export type OpenSpecRouteFields = {
+  changeName?: string;
+  archived?: boolean;
+  artifact?: OpenSpecArtifact;
+  capability?: string;
+  section?: string;
+};
+
 export type ProjectTab = "board" | "sessions" | "openspec";
 export type ProjectWorkspaceRoute = {
   name: "project-workspace";
@@ -16,20 +34,19 @@ export type ProjectWorkspaceRoute = {
   | { tab?: undefined }
   | { tab: "sessions" }
   | { tab: "board"; cardId?: string }
-  | { tab: "openspec"; changeName?: string }
+  | ({ tab: "openspec" } & OpenSpecRouteFields)
 );
 
 export type Route =
   | { name: "landing" }
   | { name: "new"; projectId?: string }
-  | {
+  | ({
       name: "session";
       sessionId: string;
       panelTab?: string;
       cardId?: string;
       cardProjectId?: string;
-      changeName?: string;
-    }
+    } & OpenSpecRouteFields)
   | { name: "agents" }
   | { name: "agent"; agentId: string }
   | { name: "roles"; roleId?: string }
@@ -76,41 +93,148 @@ function decodeName(raw: string): string | null {
   } catch {
     return null;
   }
-  if (!name || name.length > 128 || /[/\\]/.test(name)) return null;
+  if (
+    !name ||
+    name.length > 128 ||
+    /[/\\]/.test(name) ||
+    [...name].some((character) => {
+      const code = character.codePointAt(0) ?? 0;
+      return code <= 0x1f || code === 0x7f;
+    }) ||
+    name === "." ||
+    name === ".."
+  )
+    return null;
   return name;
 }
 
+const OPEN_SPEC_ARTIFACTS: readonly OpenSpecArtifact[] = [
+  "proposal",
+  "design",
+  "tasks",
+  "specs",
+];
+
+function isOpenSpecArtifact(value: string): value is OpenSpecArtifact {
+  return (OPEN_SPEC_ARTIFACTS as readonly string[]).includes(value);
+}
+
+function decodeSection(raw: string): string | null {
+  let section: string;
+  try {
+    section = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  if (!section.trim() || section.length > 512) return null;
+  return section;
+}
+
+/**
+ * Parse the shared suffix grammar after an OpenSpec panel or project tab:
+ * `/changes/{name}` or `/archive/{full-name}`, optionally followed by an
+ * artifact, a Tasks section key or a Specs capability.
+ */
+function parseOpenSpecSuffix(segments: string[]): OpenSpecRouteFields | null {
+  if (segments.length < 2 || segments.length > 4) return null;
+  const [namespace, rawName, rawArtifact, rawSelector] = segments;
+  let archived: boolean;
+  if (namespace === "changes") archived = false;
+  else if (namespace === "archive") archived = true;
+  else return null;
+  const changeName = decodeName(rawName);
+  if (changeName === null) return null;
+  const fields: OpenSpecRouteFields = { changeName };
+  if (archived) fields.archived = true;
+  if (rawArtifact === undefined) return fields;
+  if (!isOpenSpecArtifact(rawArtifact)) return null;
+  if (rawArtifact === "tasks") {
+    fields.artifact = "tasks";
+    if (rawSelector !== undefined) {
+      const section = decodeSection(rawSelector);
+      if (section === null) return null;
+      fields.section = section;
+    }
+    return fields;
+  }
+  if (rawArtifact === "specs") {
+    fields.artifact = "specs";
+    if (rawSelector !== undefined) {
+      const capability = decodeName(rawSelector);
+      if (capability === null) return null;
+      fields.capability = capability;
+    }
+    return fields;
+  }
+  if (rawSelector !== undefined) return null;
+  fields.artifact = rawArtifact;
+  return fields;
+}
+
+/** Extract an OpenSpec selection from route fields. */
+export function routeOpenSpecSelection(route: {
+  changeName?: string;
+  archived?: boolean;
+  artifact?: OpenSpecArtifact;
+  capability?: string;
+  section?: string;
+}): OpenSpecSelection | null {
+  if (!route.changeName) return null;
+  const selection: OpenSpecSelection = { changeName: route.changeName };
+  if (route.archived) selection.archived = true;
+  if (route.artifact) selection.artifact = route.artifact;
+  if (route.capability) selection.capability = route.capability;
+  if (route.section) selection.section = route.section;
+  return selection;
+}
+
 function sessionRoute(path: string): Route | null {
-  const match =
-    /^\/sessions\/([^/]+)(?:\/panel\/([^/]+))?(?:(?:\/projects\/([^/]+)\/cards\/([^/]+))|(?:\/cards\/([^/]+))|(?:\/changes\/([^/]+)))?$/.exec(
-      path,
-    );
-  if (!match) return null;
-  const sessionId = decodeId(match[1]);
+  if (!path.startsWith("/sessions/")) return null;
+  const segments = path.slice("/sessions/".length).split("/");
+  const sessionId = segments[0] ? decodeId(segments[0]) : null;
   if (sessionId === null) return null;
-  const route: Route = { name: "session", sessionId };
-  if (match[2] !== undefined) {
-    const panelTab = decodeId(match[2]);
+  const route: Extract<Route, { name: "session" }> = {
+    name: "session",
+    sessionId,
+  };
+  let index = 1;
+  if (segments[index] === "panel") {
+    const panelTab = segments[index + 1] ? decodeId(segments[index + 1]) : null;
     if (panelTab === null) return null;
     route.panelTab = panelTab;
+    index += 2;
   }
-  if (match[3] !== undefined) {
-    const cardProjectId = decodeId(match[3]);
-    if (cardProjectId === null) return null;
+  const rest = segments.slice(index);
+  if (rest.length === 0) return route;
+  if (rest[0] === "projects" && rest.length === 4 && rest[2] === "cards") {
+    const cardProjectId = decodeId(rest[1]);
+    const cardId = decodeId(rest[3]);
+    if (cardProjectId === null || cardId === null) return null;
     route.cardProjectId = cardProjectId;
+    route.cardId = cardId;
+    return route;
   }
-  const rawCard = match[4] ?? match[5];
-  if (rawCard !== undefined) {
-    const cardId = decodeId(rawCard);
+  if (rest[0] === "cards" && rest.length === 2) {
+    const cardId = decodeId(rest[1]);
     if (cardId === null) return null;
     route.cardId = cardId;
+    return route;
   }
-  if (match[6] !== undefined) {
-    const changeName = decodeName(match[6]);
-    if (changeName === null) return null;
-    route.changeName = changeName;
+  if (rest[0] === "changes" || rest[0] === "archive") {
+    if (route.panelTab !== undefined && route.panelTab !== "openspec")
+      return null;
+    const selection = parseOpenSpecSuffix(rest);
+    if (!selection) return null;
+    // Detail selectors belong to the OpenSpec panel. A bare active change
+    // suffix remains accepted for links created before the panel existed.
+    if (
+      route.panelTab === undefined &&
+      (selection.archived || selection.artifact)
+    )
+      return null;
+    return { ...route, ...selection };
   }
-  return route;
+  return null;
 }
 
 function agentRoute(path: string): Route | null {
@@ -167,11 +291,11 @@ function settingsRoute(path: string): Route | null {
 
 function projectWorkspaceRoute(path: string): ProjectWorkspaceRoute | null {
   const match =
-    /^\/projects\/([^/]+)\/(workspace|sessions|board|openspec)(?:\/(cards|changes)\/([^/]+))?$/.exec(
+    /^\/projects\/([^/]+)\/(workspace|sessions|board|openspec)(?:\/(.+))?$/.exec(
       path,
     );
   if (!match) return null;
-  const [, rawProject, tab, detail, rawDetail] = match;
+  const [, rawProject, tab, detail] = match;
   const projectId = decodeId(rawProject);
   if (!projectId) return null;
   const project = { name: "project-workspace", projectId } as const;
@@ -180,13 +304,14 @@ function projectWorkspaceRoute(path: string): ProjectWorkspaceRoute | null {
       return { ...project, tab };
     return project;
   }
-  if (tab === "board" && detail === "cards") {
-    const cardId = decodeId(rawDetail);
+  const segments = detail.split("/");
+  if (tab === "board" && segments.length === 2 && segments[0] === "cards") {
+    const cardId = decodeId(segments[1]);
     return cardId ? { ...project, tab, cardId } : null;
   }
-  if (tab === "openspec" && detail === "changes") {
-    const changeName = decodeName(rawDetail);
-    return changeName ? { ...project, tab, changeName } : null;
+  if (tab === "openspec") {
+    const selection = parseOpenSpecSuffix(segments);
+    return selection ? { ...project, tab, ...selection } : null;
   }
   return null;
 }
@@ -287,6 +412,20 @@ export function resolveRoute(hash: string): Route {
   return { name: "not-found", path };
 }
 
+function openSpecSuffix(fields: OpenSpecRouteFields): string {
+  if (!fields.changeName) return "";
+  const namespace = fields.archived ? "archive" : "changes";
+  let suffix = `/${namespace}/${encodeURIComponent(fields.changeName)}`;
+  if (fields.artifact) {
+    suffix += `/${fields.artifact}`;
+    if (fields.artifact === "tasks" && fields.section)
+      suffix += `/${encodeURIComponent(fields.section)}`;
+    if (fields.artifact === "specs" && fields.capability)
+      suffix += `/${encodeURIComponent(fields.capability)}`;
+  }
+  return suffix;
+}
+
 /** Build the hash href for a route. */
 export function routeHref(route: Route): string {
   switch (route.name) {
@@ -305,8 +444,7 @@ export function routeHref(route: Route): string {
           ? `/projects/${encodeURIComponent(route.cardProjectId)}/cards/${encodeURIComponent(route.cardId)}`
           : `/cards/${encodeURIComponent(route.cardId)}`;
       }
-      if (route.changeName)
-        href += `/changes/${encodeURIComponent(route.changeName)}`;
+      if (route.changeName) href += openSpecSuffix(route);
       return href;
     }
     case "agents":
@@ -330,7 +468,7 @@ export function routeHref(route: Route): string {
       if (route.tab === "board" && route.cardId)
         return `${href}/cards/${encodeURIComponent(route.cardId)}`;
       if (route.tab === "openspec" && route.changeName)
-        return `${href}/changes/${encodeURIComponent(route.changeName)}`;
+        return `${href}${openSpecSuffix(route)}`;
       return href;
     }
     case "change-plans":

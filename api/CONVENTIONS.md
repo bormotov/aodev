@@ -113,6 +113,8 @@ Errors use `application/problem+json` (RFC 9457) with an extra machine-readable
 | `openspec_unavailable` | 404 | The selected project has not enabled OpenSpec support |
 | `openspec_change_not_found` | 404 | The requested OpenSpec change does not exist |
 | `openspec_file_not_found` | 404 | The requested artifact or delta spec file does not exist |
+| `openspec_section_not_found` | 404 | The Tasks document has no heading for the requested section key |
+| `openspec_reference_ambiguous` | 409 | Multiple archives or Tasks headings match the reference |
 | `openspec_cli_unavailable` | 409 | The OpenSpec CLI cannot be launched or its version read |
 | `openspec_version_unsupported` | 409 | The reported OpenSpec CLI version is outside the supported range |
 | `events_expired` | 410 | Requested event stream events are no longer retained |
@@ -326,6 +328,7 @@ Reads live under `/openspec` on the project URL and require the opt-in:
 | GET | `/openspec/archive/{change_name}` | One archived change in the active change shape |
 | GET | `/openspec/archive/{change_name}/artifacts/{artifact}` | Archived proposal, design or tasks text |
 | GET | `/openspec/archive/{change_name}/specs/{capability}` | One archived delta spec text |
+| GET | `/openspec/resolve` | Canonical change or artifact reference and optional Tasks section metadata |
 
 A read of a disabled project returns `404 openspec_unavailable`. An unknown
 change or file returns `404 openspec_change_not_found` or
@@ -339,6 +342,28 @@ calendar date (YYYY-MM-DD). Missing or invalid dates are unknown. The separate
 Markdown list item carrying a checkbox, and only `x` or `X` marks it complete.
 Artifact workflow status is derived only for `spec-driven`; other schemas
 report `unknown` status and still list the files. Reads are bounded in size.
+
+The resolver requires the `openspec-artifact-references` capability in
+addition to `openspec`. Use `?change=add-greeting` for an exact current change
+or `?change=2026-12-20-add-greeting&archived=true` for an exact archive entry.
+Set `artifact` to `proposal`, `design`, `tasks` or `specs` to address an
+artifact. With `specs`, the optional `capability` names one exact delta. A
+bare `specs` selection includes the empty or skipped state. With `tasks`,
+the optional `section` names one heading. Query fields are single-valued.
+
+For a former active name, use `?change=add-greeting&lookup_archive=true`.
+This searches only the archive, comparing full names and names after one
+valid YYYY-MM-DD prefix. A `created=2026-12-09` hint excludes conflicting
+declared creation dates and retains unknown dates. An ambiguous match returns
+`archive_candidates` ordered by full name. The resolver checks the artifact
+after choosing the archive. The canonical response contains the project ID,
+the exact reference, and the declared creation date when known.
+
+Tasks text reads on reference-capable servers also return `sections` in
+source order. Each descriptor exposes the key, heading text and one-based
+source line for a level-two ATX heading outside fenced code. A heading like
+`2. Verify greeting` has key `2`. Other headings use their trimmed text.
+An ambiguous section returns `section_candidates` in source order.
 
 The `openspec` state lists actions with their `command` (a project command
 template such as `/opsx-apply`), `available` and, when unavailable, the
@@ -727,6 +752,12 @@ stays HTTP-only:
   and absent creation dates. `openspec/changes/archive/2026-12-20-old-change`
   contains a proposal and a tasks file and declares a creation date of
   `2026-12-09`. The probe reports `2.5.0` here.
+- The archive also contains `2026-12-20-add-greeting` and
+  `2026-12-22-add-greeting`, declaring creation dates `2026-12-05` and
+  `2026-12-07` respectively. The first has `greeting` and `welcome` deltas
+  and Tasks with section keys `2`, `3` and `3`. The second has a design.
+  `2026-12-24-missing-date` contains a proposal and has no creation metadata.
+  The active `add-greeting` Tasks document has keys `1` and `Проверка`.
 - `openspec-fixture-unsupported` has the same layout, and its probe reports
   `1.16.1`.
 - `openspec-fixture-no-cli` has the same layout, and its probe is unavailable.

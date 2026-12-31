@@ -1228,6 +1228,100 @@ const openspecChange = {
   total_tasks: 4,
   delta_capabilities: ["openspec"],
 };
+const archivedOpenSpecChange = {
+  ...openspecArchive.changes[0],
+  goal: "Keep archived plans readable",
+  skip_specs: false,
+  tasks: [
+    { text: "Keep the archive entry readable", completed: true, line: 4 },
+    { text: "Confirm the copied link", completed: true, line: 17 },
+  ],
+  delta_capabilities: [],
+};
+const archivedTaskLines = [
+  "# Tasks",
+  "",
+  "## 1. Review",
+  "- [x] Keep the archive entry readable",
+  "",
+  "## 2. Check the reader",
+  "Reference: https://example.test/openspec/changes/add-openspec-panel-and-documentation-for-the-project-view-navigator-and-artifact-reader",
+  "",
+  "| Surface | Expected behavior |",
+  "| --- | --- |",
+  "| Archive reference | The full archive directory name always selects the same archived change in either OpenSpec view. |",
+  "",
+  "~~~text",
+  "openspec status --change add-openspec-panel --json # this command line scrolls inside the reader",
+  "~~~",
+  "",
+  "- [x] Confirm the copied link",
+  "",
+  "## 1. Review follow-up",
+];
+const archivedOpenSpecTasks = {
+  path: "tasks.md",
+  text: archivedTaskLines.join("\n"),
+  sections: archivedTaskLines.flatMap((line, index) => {
+    const heading = /^## (\d+)\. (.+)$/.exec(line);
+    return heading
+      ? [{ key: heading[1], heading: line.slice(3), line: index + 1 }]
+      : [];
+  }),
+};
+
+function openspecReferenceFixture(query) {
+  const archived = query.get("archived") === "true";
+  const detail = archived ? archivedOpenSpecChange : openspecChange;
+  const artifact = query.get("artifact");
+  const capability = query.get("capability");
+  const section = query.get("section");
+  const problem = (status, code, title, extra = {}) => ({
+    type: `https://aodev.dev/problems/${code.replaceAll("_", "-")}`,
+    status,
+    code,
+    title,
+    ...extra,
+  });
+  if (detail.name !== query.get("change"))
+    return problem(
+      404,
+      "openspec_change_not_found",
+      "OpenSpec change not found",
+    );
+  if (capability && !detail.delta_capabilities.includes(capability))
+    return problem(404, "openspec_file_not_found", "OpenSpec file not found");
+  const sections = archived
+    ? archivedOpenSpecTasks.sections.filter((entry) => entry.key === section)
+    : [];
+  if (sections.length > 1)
+    return problem(
+      409,
+      "openspec_reference_ambiguous",
+      "Ambiguous OpenSpec reference",
+      {
+        section_candidates: sections,
+      },
+    );
+  if (section && !sections.length)
+    return problem(
+      404,
+      "openspec_section_not_found",
+      "OpenSpec section not found",
+    );
+  return {
+    project_id: project.id,
+    created: detail.created,
+    reference: {
+      change: detail.name,
+      archived,
+      ...(artifact ? { artifact } : {}),
+      ...(capability ? { capability } : {}),
+      ...(section ? { section } : {}),
+    },
+    ...(sections.length === 1 ? { section: sections[0] } : {}),
+  };
+}
 
 let currentShot = "";
 
@@ -1266,7 +1360,14 @@ function fixtures(url) {
   )
     return { items: linkedSessionDetails, next_cursor: null };
   if (path === openspecPath) return openspecState;
+  if (path === `${openspecPath}/resolve`)
+    return openspecReferenceFixture(url.searchParams);
   if (path === `${openspecPath}/archive`) return openspecArchive;
+  const archivedPath = `${openspecPath}/archive/${archivedOpenSpecChange.name}`;
+  if (path === archivedPath) return archivedOpenSpecChange;
+  if (path === `${archivedPath}/artifacts/proposal`)
+    return { path: "proposal.md", text: "# Keep archived plans readable\n" };
+  if (path === `${archivedPath}/artifacts/tasks`) return archivedOpenSpecTasks;
   if (path === `${openspecPath}/changes/add-openspec-panel`)
     return openspecChange;
   if (path === `${openspecPath}/changes/add-openspec-panel/artifacts/proposal`)
@@ -1471,6 +1572,47 @@ const SUBJECTS = [
     viewport: { width: 1280, height: 800 },
     waitSelector: ".openspec-nav-list",
   },
+  ...[
+    {
+      prefix: "project-openspec-reference",
+      base: "#/projects/release-plan/openspec",
+      projectOpenSpec: true,
+      errorTarget: "/changes/add-openspec-panel/specs/removed-capability",
+      errorSelector: ".openspec-reference-issue a[href$='/specs']",
+    },
+    {
+      prefix: "session-panel-openspec-reference",
+      base: "#/sessions/sess-conv/panel/openspec",
+      projectBoard: true,
+      errorTarget: `/archive/${archivedOpenSpecChange.name}/tasks/1`,
+      errorSelector: ".openspec-reference-issue .openspec-candidate-list",
+    },
+  ].flatMap(({ prefix, base, errorTarget, errorSelector, ...flags }) =>
+    [
+      { width: 1280, height: 980 },
+      { width: 390, height: 844 },
+    ].flatMap((viewport) => {
+      const size = viewport.width === 390 ? "narrow" : "wide";
+      return [
+        {
+          ...flags,
+          name: `${prefix}-tasks-${size}`,
+          hash: `${base}/archive/${archivedOpenSpecChange.name}/tasks/2`,
+          viewport,
+          openspecReferences: true,
+          waitSelector: ".openspec-sections a[aria-current='location']",
+        },
+        {
+          ...flags,
+          name: `${prefix}-error-${size}`,
+          hash: `${base}${errorTarget}`,
+          viewport,
+          openspecReferences: true,
+          waitSelector: errorSelector,
+        },
+      ];
+    }),
+  ),
   {
     name: "conversation",
     hash: "#/sessions/sess-conv",
@@ -1857,6 +1999,7 @@ async function main() {
             "task-session-links",
             "session-panel",
             "openspec",
+            "openspec-artifact-references",
             "agent-roles",
           ].includes(capability),
       );
@@ -1888,6 +2031,8 @@ async function main() {
       else if (subject.projectOpenSpec)
         info.capabilities.push("projects", "openspec");
       else if (subject.projectSettings) info.capabilities.push("projects");
+      if (subject.openspecReferences)
+        info.capabilities.push("openspec-artifact-references");
       if (subject.projectNavigation)
         info.capabilities.push(
           "projects",
@@ -1920,6 +2065,15 @@ async function main() {
             const body = fixtures(url);
             if (body === null)
               return route.fulfill({ status: 404, body: "{}" });
+            if (
+              url.pathname === `${openspecPath}/resolve` &&
+              body.status >= 400
+            )
+              return route.fulfill({
+                status: body.status,
+                contentType: "application/problem+json",
+                body: JSON.stringify(body),
+              });
             return route.fulfill({
               status: 200,
               contentType: "application/json",

@@ -176,8 +176,19 @@ export function ProjectWorkspace({
           workspaceId={workspaceId}
           projectId={projectId}
           changeName={route.changeName}
+          archived={route.archived}
+          artifact={route.artifact}
+          capability={route.capability}
+          section={route.section}
           changeHref={(changeName) =>
             routeHref({ ...destination, tab: "openspec", changeName })
+          }
+          selectionHref={(selection) =>
+            routeHref({
+              ...destination,
+              tab: "openspec",
+              ...(selection ?? {}),
+            })
           }
           openspecHref={routeHref({ ...destination, tab: "openspec" })}
           onUnauthorized={onUnauthorized}

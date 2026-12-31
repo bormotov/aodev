@@ -326,3 +326,268 @@ it.each([
 ])("rejects a malformed project destination %s", (hash) => {
   expect(resolveRoute(hash).name).toBe("not-found");
 });
+
+it.each([
+  [
+    "#/projects/p/openspec/changes/add-greeting",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "add-greeting",
+    },
+  ],
+  [
+    "#/projects/p/openspec/changes/add-greeting/proposal",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "add-greeting",
+      artifact: "proposal",
+    },
+  ],
+  [
+    "#/projects/p/openspec/changes/add-greeting/design",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "add-greeting",
+      artifact: "design",
+    },
+  ],
+  [
+    "#/projects/p/openspec/changes/add-greeting/tasks",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "add-greeting",
+      artifact: "tasks",
+    },
+  ],
+  [
+    "#/projects/p/openspec/changes/add-greeting/tasks/2",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "add-greeting",
+      artifact: "tasks",
+      section: "2",
+    },
+  ],
+  [
+    "#/projects/p/openspec/changes/add-greeting/specs/openspec",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "add-greeting",
+      artifact: "specs",
+      capability: "openspec",
+    },
+  ],
+  [
+    "#/projects/p/openspec/archive/2026-12-20-add-greeting",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "2026-12-20-add-greeting",
+      archived: true,
+    },
+  ],
+  [
+    "#/projects/p/openspec/archive/2026-12-20-add-greeting/tasks/%D0%9F%D1%80%D0%BE%D0%B2%D0%B5%D1%80%D0%BA%D0%B0",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "2026-12-20-add-greeting",
+      archived: true,
+      artifact: "tasks",
+      section: "Проверка",
+    },
+  ],
+  [
+    "#/projects/p/openspec/archive/2026-12-20-add-greeting/design",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "2026-12-20-add-greeting",
+      archived: true,
+      artifact: "design",
+    },
+  ],
+  [
+    "#/projects/p/openspec/archive/2026-12-20-add-greeting/specs/core",
+    {
+      name: "project-workspace",
+      projectId: "p",
+      tab: "openspec",
+      changeName: "2026-12-20-add-greeting",
+      archived: true,
+      artifact: "specs",
+      capability: "core",
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/changes/add-greeting",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "add-greeting",
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/changes/add-greeting/proposal",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "add-greeting",
+      artifact: "proposal",
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/changes/add-greeting/design",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "add-greeting",
+      artifact: "design",
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/changes/add-greeting/tasks",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "add-greeting",
+      artifact: "tasks",
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/changes/add-greeting/tasks/2",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "add-greeting",
+      artifact: "tasks",
+      section: "2",
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/changes/add-greeting/specs/openspec",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "add-greeting",
+      artifact: "specs",
+      capability: "openspec",
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/archive/2026-12-20-add-greeting",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "2026-12-20-add-greeting",
+      archived: true,
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/archive/2026-12-20-add-greeting/specs/core",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "2026-12-20-add-greeting",
+      archived: true,
+      artifact: "specs",
+      capability: "core",
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/archive/2026-12-20-add-greeting/tasks/2",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "2026-12-20-add-greeting",
+      archived: true,
+      artifact: "tasks",
+      section: "2",
+    },
+  ],
+  [
+    "#/sessions/s/panel/openspec/archive/2026-12-20-add-greeting/design",
+    {
+      name: "session",
+      sessionId: "s",
+      panelTab: "openspec",
+      changeName: "2026-12-20-add-greeting",
+      archived: true,
+      artifact: "design",
+    },
+  ],
+] as const)("round trips OpenSpec selector route %s", (hash, route) => {
+  expect(resolveRoute(hash)).toEqual(route);
+  expect(routeHref(route)).toBe(hash);
+});
+
+it("encodes each OpenSpec segment once", () => {
+  const archiveCapability = {
+    name: "project-workspace",
+    projectId: "p-1",
+    tab: "openspec",
+    changeName: "change #1 %",
+    archived: true,
+    artifact: "specs",
+    capability: "core api",
+  } as const;
+  expect(routeHref(archiveCapability)).toBe(
+    "#/projects/p-1/openspec/archive/change%20%231%20%25/specs/core%20api",
+  );
+  expect(resolveRoute(routeHref(archiveCapability))).toEqual(archiveCapability);
+
+  const sessionSection = {
+    name: "session",
+    sessionId: "s-1",
+    panelTab: "openspec",
+    changeName: "add greeting #1 %",
+    artifact: "tasks",
+    section: "Проверка / 2",
+  } as const;
+  const href = routeHref(sessionSection);
+  expect(href).toBe(
+    "#/sessions/s-1/panel/openspec/changes/add%20greeting%20%231%20%25/tasks/%D0%9F%D1%80%D0%BE%D0%B2%D0%B5%D1%80%D0%BA%D0%B0%20%2F%202",
+  );
+  expect(resolveRoute(href)).toEqual(sessionSection);
+});
+
+it.each([
+  "#/projects/p/openspec/changes/",
+  "#/projects/p/openspec/changes/a/proposal/extra",
+  "#/projects/p/openspec/changes/a/design/2",
+  "#/projects/p/openspec/changes/a/tasks/%20",
+  "#/projects/p/openspec/changes/a/specs/%2E%2E",
+  "#/projects/p/openspec/changes/a/unknown",
+  "#/sessions/s/panel/openspec/changes/",
+  "#/sessions/s/panel/openspec/changes/a/proposal/extra",
+  "#/sessions/s/panel/openspec/changes/a/design/2",
+  "#/sessions/s/panel/openspec/changes/a/tasks/%20",
+  "#/sessions/s/panel/openspec/archive/%2E",
+  "#/sessions/s/panel/board/archive/a",
+])("rejects a malformed OpenSpec destination %s", (hash) => {
+  expect(resolveRoute(hash).name).toBe("not-found");
+});

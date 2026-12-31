@@ -28,6 +28,7 @@ from aodev_core.openspec import (
     is_supported_openspec_version,
 )
 from aodev_core.protocols import ProjectManagementStore, ProjectStore, SessionStore
+from markdown_it import MarkdownIt
 
 MAX_OPENSPEC_TEXT_BYTES = 1024 * 1024
 DEFAULT_PROBE_TIMEOUT_SECONDS = 5.0
@@ -40,7 +41,11 @@ _SAFE_ENVIRONMENT = frozenset(
 )
 _TASK = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([^\]]*)\]\s*(.*?)\s*$")
 _CALENDAR_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_REFERENCE_NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,128}")
+_NUMBERED_SECTION = re.compile(r"([0-9]*[1-9][0-9]*)\.\s")
 _KNOWN_SCHEMA = "spec-driven"
+_ARTIFACT_FILES = {"proposal": "proposal.md", "design": "design.md", "tasks": "tasks.md"}
+_TASK_MARKDOWN = MarkdownIt("commonmark")
 
 # The OpenSpec action catalog exposed by the state read. The command names match
 # the project's OpenCode command templates.
@@ -67,6 +72,26 @@ class OpenSpecChangeNotFound(OpenSpecError):
 
 class OpenSpecFileNotFound(OpenSpecError):
     """The requested artifact or delta spec does not exist."""
+
+
+class OpenSpecArchiveAmbiguous(OpenSpecError):
+    """Several archive entries match the former name and date evidence."""
+
+    def __init__(self, candidates: list[dict[str, Any]]) -> None:
+        self.candidates = candidates
+        super().__init__("Several archive entries match this reference.")
+
+
+class OpenSpecSectionNotFound(OpenSpecError):
+    """The Tasks document has no matching heading."""
+
+
+class OpenSpecSectionAmbiguous(OpenSpecError):
+    """Several Tasks headings have the same section key."""
+
+    def __init__(self, candidates: list[dict[str, Any]]) -> None:
+        self.candidates = candidates
+        super().__init__("Several Tasks headings match this reference.")
 
 
 class OpenSpecCliUnavailable(OpenSpecError):
@@ -321,8 +346,12 @@ def action_payloads(templates: Mapping[str, object], *, exec_enabled: bool) -> l
     return actions
 
 
+def is_openspec_reference_name(name: str) -> bool:
+    return name not in {".", ".."} and _REFERENCE_NAME.fullmatch(name) is not None
+
+
 def _is_safe_entry(parent: Path, name: str) -> Path | None:
-    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+    if not name or name in {".", ".."} or "/" in name or "\\" in name or "\x00" in name:
         return None
     path = parent / name
     try:
@@ -365,7 +394,7 @@ def _read_text(path: Path) -> str:
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
-        raise OpenSpecFileNotFound(str(path)) from exc
+        raise OpenSpecFileNotFound(path.name) from exc
     try:
         data = os.read(descriptor, MAX_OPENSPEC_TEXT_BYTES + 1)
     finally:
@@ -459,6 +488,26 @@ def _task_items(change_dir: Path) -> tuple[list[dict[str, Any]], int, int]:
     return tasks, completed, len(tasks)
 
 
+def _task_sections(text: str) -> list[dict[str, Any]]:
+    sections: list[dict[str, Any]] = []
+    tokens = _TASK_MARKDOWN.parse(text)
+    for index, token in enumerate(tokens):
+        if token.type != "heading_open" or token.markup != "##" or token.level != 0:
+            continue
+        heading = tokens[index + 1].content.strip()
+        if not heading or token.map is None:
+            continue
+        number = _NUMBERED_SECTION.match(heading)
+        sections.append(
+            {
+                "key": number[1] if number is not None else heading,
+                "heading": heading,
+                "line": token.map[0] + 1,
+            }
+        )
+    return sections
+
+
 def _delta_capabilities(change_dir: Path) -> list[str]:
     specs = _safe_directory(change_dir, "specs")
     if specs is None:
@@ -474,6 +523,34 @@ def _delta_capabilities(change_dir: Path) -> list[str]:
             continue
         capabilities.append(entry.name)
     return capabilities
+
+
+def _artifact_path(change_dir: Path, artifact: str) -> Path:
+    filename = _ARTIFACT_FILES.get(artifact)
+    path = _safe_file(change_dir, filename) if filename is not None else None
+    if path is None:
+        raise OpenSpecFileNotFound(artifact)
+    return path
+
+
+def _delta_path(change_dir: Path, capability: str, *, exact: bool = False) -> Path:
+    specs = _safe_directory(change_dir, "specs")
+    directory = _safe_directory(specs, capability) if specs is not None else None
+    if directory is not None and exact and not _has_exact_name(directory):
+        raise OpenSpecFileNotFound(capability)
+    path = _safe_file(directory, "spec.md") if directory is not None else None
+    if path is None:
+        raise OpenSpecFileNotFound(capability)
+    return path
+
+
+def _has_exact_name(path: Path) -> bool:
+    # A case-insensitive filesystem can find a differently spelled directory.
+    try:
+        with os.scandir(path.parent) as entries:
+            return any(entry.name == path.name for entry in entries)
+    except OSError:
+        return False
 
 
 def _artifact_payloads(
@@ -539,6 +616,32 @@ class OpenSpecReader:
         if change is None:
             raise OpenSpecChangeNotFound(name)
         return change
+
+    def _lookup_archive(self, name: str, created: date | None) -> tuple[Path, date | None]:
+        archive = self._archive_base()
+        if archive is None:
+            raise OpenSpecChangeNotFound(name)
+        matches: list[tuple[Path, date | None]] = []
+        for candidate in _change_names(archive):
+            if not is_openspec_reference_name(candidate):
+                continue
+            if candidate != name and (
+                candidate[10:] != f"-{name}" or _creation_date(candidate[:10]) is None
+            ):
+                continue
+            change_dir = _safe_directory(archive, candidate)
+            if change_dir is None:
+                continue
+            declared = _creation_date(_metadata(change_dir).get("created"))
+            if created is None or declared is None or declared == created:
+                matches.append((change_dir, declared))
+        if len(matches) > 1:
+            raise OpenSpecArchiveAmbiguous(
+                [{"name": directory.name, "created": declared} for directory, declared in matches]
+            )
+        if not matches:
+            raise OpenSpecChangeNotFound(name)
+        return matches[0]
 
     def summary(self, change_dir: Path) -> dict[str, Any]:
         metadata = _metadata(change_dir)
@@ -608,23 +711,64 @@ class OpenSpecReader:
 
     def read_artifact(self, name: str, artifact: str, *, archived: bool = False) -> dict[str, Any]:
         change_dir = self._change_dir(name, archived=archived)
-        filenames = {"proposal": "proposal.md", "design": "design.md", "tasks": "tasks.md"}
-        filename = filenames.get(artifact)
-        path = _safe_file(change_dir, filename) if filename is not None else None
-        if path is None:
-            raise OpenSpecFileNotFound(artifact)
-        return {"path": filename, "text": _read_text(path)}
+        path = _artifact_path(change_dir, artifact)
+        text = _read_text(path)
+        result: dict[str, Any] = {"path": path.name, "text": text}
+        if artifact == "tasks":
+            result["sections"] = _task_sections(text)
+        return result
 
     def read_delta_spec(
         self, name: str, capability: str, *, archived: bool = False
     ) -> dict[str, Any]:
         change_dir = self._change_dir(name, archived=archived)
-        specs = _safe_directory(change_dir, "specs")
-        directory = _safe_directory(specs, capability) if specs is not None else None
-        path = _safe_file(directory, "spec.md") if directory is not None else None
-        if path is None:
-            raise OpenSpecFileNotFound(capability)
+        path = _delta_path(change_dir, capability)
         return {"path": f"specs/{capability}/spec.md", "text": _read_text(path)}
+
+    def resolve_reference(
+        self,
+        name: str,
+        *,
+        archived: bool = False,
+        artifact: str | None = None,
+        capability: str | None = None,
+        section: str | None = None,
+        lookup_archive: bool = False,
+        created: date | None = None,
+    ) -> dict[str, Any]:
+        """Select a change, then check its target using the bounded artifact reads."""
+        if not is_openspec_reference_name(name):
+            raise OpenSpecChangeNotFound(name)
+        if lookup_archive:
+            change_dir, declared = self._lookup_archive(name, created)
+            archived = True
+        else:
+            if not archived and name == "archive":
+                raise OpenSpecChangeNotFound(name)
+            change_dir = self._change_dir(name, archived=archived)
+            if not _has_exact_name(change_dir):
+                raise OpenSpecChangeNotFound(name)
+            declared = _creation_date(_metadata(change_dir).get("created"))
+        reference: dict[str, Any] = {"change": change_dir.name, "archived": archived}
+        result = {"reference": reference, "created": declared}
+        if artifact is not None:
+            reference["artifact"] = artifact
+            if artifact != "specs":
+                text = _read_text(_artifact_path(change_dir, artifact))
+                if section is not None:
+                    matches = [item for item in _task_sections(text) if item["key"] == section]
+                    if not matches:
+                        raise OpenSpecSectionNotFound("No Tasks heading matches this section key.")
+                    if len(matches) > 1:
+                        raise OpenSpecSectionAmbiguous(matches)
+                    reference["section"] = section
+                    result["section"] = matches[0]
+            elif capability is not None:
+                if not is_openspec_reference_name(capability):
+                    raise OpenSpecFileNotFound(capability)
+                _read_text(_delta_path(change_dir, capability, exact=True))
+                reference["capability"] = capability
+        return result
 
 
 def openspec_fingerprint(project_root: Path) -> str | None:

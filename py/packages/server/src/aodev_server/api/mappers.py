@@ -530,6 +530,8 @@ def problem_dto(
     blocking_session_ids: tuple[str, ...] = (),
     blockers: tuple[dict[str, str], ...] = (),
     cycle: tuple[dict[str, str], ...] = (),
+    archive_candidates: list[dict[str, Any]] | None = None,
+    section_candidates: list[dict[str, Any]] | None = None,
 ) -> problem_models.Problem:
     return problem_models.Problem(
         type=typ,
@@ -549,6 +551,17 @@ def problem_dto(
             [problem_models.BoardRelationCycleCard(**item) for item in cycle]
         )
         if cycle
+        else None,
+        archive_candidates=[
+            problem_models.OpenspecArchiveCandidate.model_validate(item)
+            for item in archive_candidates
+        ]
+        if archive_candidates is not None
+        else None,
+        section_candidates=[
+            problem_models.OpenspecSection.model_validate(item) for item in section_candidates
+        ]
+        if section_candidates is not None
         else None,
     )
 

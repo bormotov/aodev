@@ -38,6 +38,7 @@ class Capability(Enum):
     scenario_runs_debate = "scenario-runs-debate"
     session_panel = "session-panel"
     openspec = "openspec"
+    openspec_artifact_references = "openspec-artifact-references"
     project_skill_catalog = "project-skill-catalog"
     memory = "memory"
     built_in_documentation = "built-in-documentation"
@@ -149,7 +150,11 @@ class Info(BaseModel):
             "story requires project-kanban-bo"
             "ard and enables active workers, "
             "task result history and v2 workf"
-            "low writes."
+            "low writes. Openspec-artifact-re"
+            "ferences enables project-scoped "
+            "reference resolution and Tasks s"
+            "ection metadata and requires ope"
+            "nspec."
         ),
     )
     active_workspace_id: str | None = Field(

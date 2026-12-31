@@ -69,7 +69,10 @@ test("opens an empty project with all three tabs and restores its last visit", a
 
   await tabs.getByRole("link", { name: "OpenSpec" }).click();
   const main = page.getByRole("main");
-  await main.getByRole("link", { name: "add-greeting" }).click();
+  const currentChange = main
+    .getByRole("region", { name: "Current" })
+    .getByRole("link", { name: "add-greeting", exact: true });
+  await currentChange.click();
   await expect(page).toHaveURL(
     new RegExp(`${base}/openspec/changes/add-greeting$`),
   );
@@ -87,18 +90,25 @@ test("opens an empty project with all three tabs and restores its last visit", a
   await expect(
     main.getByRole("heading", { name: "add-greeting" }),
   ).toBeVisible();
-  await main.getByRole("button", { name: /old-change/ }).click();
+  await expect(main.getByText("Greet on startup.")).toBeVisible();
+  await main.getByRole("link", { name: "old-change", exact: true }).click();
+  const archived = new RegExp(
+    `${base}/openspec/archive/2026-12-20-old-change$`,
+  );
+  await expect(page).toHaveURL(archived);
   await expect(
     main.getByRole("heading", { name: "Old proposal" }),
   ).toBeVisible();
   await expect(main.getByRole("heading", { name: "Actions" })).toHaveCount(0);
-  await main.getByRole("link", { name: /add-greeting/ }).click();
+  await currentChange.click();
   await expect(
     main.getByRole("heading", { name: "add-greeting" }),
   ).toBeVisible();
   await page.goBack();
-  await expect(page).toHaveURL(new RegExp(`${base}/openspec$`));
-  await expect(main.getByRole("link", { name: /add-greeting/ })).toBeVisible();
+  await expect(page).toHaveURL(archived);
+  await expect(
+    main.getByRole("heading", { name: "Old proposal" }),
+  ).toBeVisible();
   await page.goForward();
   await expect(
     main.getByRole("heading", { name: "add-greeting" }),
@@ -127,7 +137,7 @@ test("opens an empty project with all three tabs and restores its last visit", a
     }),
   );
   await page.setViewportSize({ width: 390, height: 840 });
-  await main.getByRole("link", { name: /add-greeting/ }).click();
+  await currentChange.click();
   const heading = main.getByRole("heading", { name: "Long artifact" });
   await expect(heading).toBeVisible();
   const reader = heading.locator(

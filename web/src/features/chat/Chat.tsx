@@ -30,7 +30,13 @@ import { ApiError, createApi, type Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { streamTurn } from "../../api/stream";
 import { Page } from "../../app/Page";
-import { pushRoute, replaceRoute, routeHref } from "../../app/routes";
+import {
+  type OpenSpecArtifact,
+  type OpenSpecSelection,
+  pushRoute,
+  replaceRoute,
+  routeHref,
+} from "../../app/routes";
 import { ActionButton, FormActions } from "../../components/actions";
 import { MarkdownText } from "../../components/MarkdownText";
 import {
@@ -1175,6 +1181,10 @@ export function Chat({
   cardId,
   cardProjectId,
   changeName,
+  archived,
+  artifact,
+  capability,
+  section,
   onUnauthorized,
   onMissing,
 }: {
@@ -1184,6 +1194,10 @@ export function Chat({
   cardId?: string;
   cardProjectId?: string;
   changeName?: string;
+  archived?: boolean;
+  artifact?: OpenSpecArtifact;
+  capability?: string;
+  section?: string;
   onUnauthorized: () => void;
   onMissing?: (id: string) => void;
 }) {
@@ -2040,12 +2054,23 @@ export function Chat({
           panelTab: "board",
         }),
         changeName,
+        archived,
+        artifact,
+        capability,
+        section,
         changeHref: (name: string) =>
           routeHref({
             name: "session",
             sessionId,
             panelTab: "openspec",
             changeName: name,
+          }),
+        selectionHref: (selection: OpenSpecSelection | null) =>
+          routeHref({
+            name: "session",
+            sessionId,
+            panelTab: "openspec",
+            ...(selection ?? {}),
           }),
         openspecHref: routeHref({
           name: "session",

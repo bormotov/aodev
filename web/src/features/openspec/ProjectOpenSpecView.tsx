@@ -7,7 +7,11 @@ import { EmptyState, IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import { parseArchiveName } from "./archive";
 import { orderChanges } from "./changeOrder";
-import { OpenSpecArtifactView, OpenSpecChangeMeta } from "./OpenSpecContent";
+import {
+  OpenSpecArtifactView,
+  OpenSpecBlockingReferenceNotice,
+  OpenSpecChangeMeta,
+} from "./OpenSpecContent";
 import { OpenSpecLayout } from "./OpenSpecLayout";
 import { OPENSPEC_SYMBOLS } from "./symbols";
 import type { OpenSpecViewProps } from "./useOpenSpecView";
@@ -89,13 +93,7 @@ function NavigatorGroup({
   );
 }
 
-function OpenSpecNavigator({
-  view,
-  changeHref,
-}: {
-  view: OpenSpecView;
-  changeHref: (name: string) => string;
-}) {
+function OpenSpecNavigator({ view }: { view: OpenSpecView }) {
   const id = useId();
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState({
@@ -156,7 +154,7 @@ function OpenSpecNavigator({
                 <li key={item.name}>
                   <a
                     className="openspec-nav-open"
-                    href={changeHref(item.name)}
+                    href={view.selectionHref({ changeName: item.name })}
                     aria-label={item.name}
                     aria-current={
                       !view.isArchived && item.name === view.changeName
@@ -164,7 +162,9 @@ function OpenSpecNavigator({
                         : undefined
                     }
                     title={ui.openspecChangeHint(item.name, item.created)}
-                    onClick={() => view.setArchivedName(null)}
+                    onClick={() => {
+                      if (!view.references) view.setArchivedName(null);
+                    }}
                   >
                     <NavigatorRowContent item={item} displayName={item.name} />
                   </a>
@@ -198,27 +198,49 @@ function OpenSpecNavigator({
             renderEmpty(ui.noOpenSpecMatches)
           ) : (
             <ul className="openspec-nav-list">
-              {archivedVisible.map((item) => (
-                <li key={item.name}>
-                  <button
-                    type="button"
-                    className="openspec-nav-open"
-                    aria-label={parseArchiveName(item.name).name}
-                    aria-current={
-                      view.isArchived && item.name === view.archivedName
-                        ? "true"
-                        : undefined
-                    }
-                    title={ui.openspecChangeHint(item.name, item.created)}
-                    onClick={() => view.setArchivedName(item.name)}
-                  >
-                    <NavigatorRowContent
-                      item={item}
-                      displayName={parseArchiveName(item.name).name}
-                    />
-                  </button>
-                </li>
-              ))}
+              {archivedVisible.map((item) => {
+                const displayName = parseArchiveName(item.name).name;
+                const current =
+                  view.isArchived && item.name === view.archivedName
+                    ? "true"
+                    : undefined;
+                const title = ui.openspecChangeHint(item.name, item.created);
+                return (
+                  <li key={item.name}>
+                    {view.references ? (
+                      <a
+                        className="openspec-nav-open"
+                        href={view.selectionHref({
+                          changeName: item.name,
+                          archived: true,
+                        })}
+                        aria-label={displayName}
+                        aria-current={current}
+                        title={title}
+                      >
+                        <NavigatorRowContent
+                          item={item}
+                          displayName={displayName}
+                        />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        className="openspec-nav-open"
+                        aria-label={displayName}
+                        aria-current={current}
+                        title={title}
+                        onClick={() => view.setArchivedName(item.name)}
+                      >
+                        <NavigatorRowContent
+                          item={item}
+                          displayName={displayName}
+                        />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </NavigatorGroup>
@@ -253,7 +275,7 @@ function ProjectChangeDetail({ view }: { view: OpenSpecView }) {
         <IconButton label={ui.openspecRefresh} onClick={view.refresh}>
           <MaterialSymbol name={OPENSPEC_SYMBOLS.refresh} />
         </IconButton>
-        {view.hasSelection && !view.isArchived && item && (
+        {view.hasSelection && item && (view.references || !view.isArchived) && (
           <IconButton
             label={ui.copyOpenSpecLink}
             onClick={() => void view.copyLink(item.name)}
@@ -281,13 +303,20 @@ function ProjectChangeDetail({ view }: { view: OpenSpecView }) {
     ) : (
       <EmptyState title={ui.openspecSelectChange} />
     );
+  } else if (view.referenceError) {
+    content = <OpenSpecBlockingReferenceNotice view={view} />;
   } else if (view.selectedChange.isError) {
     content = (
-      <ProblemNotice
-        problem={problemOf(view.selectedChange.error)}
-        message={ui.openspecChangeLoadError}
-        onRetry={() => void view.selectedChange.refetch()}
-      />
+      <>
+        <ProblemNotice
+          problem={problemOf(view.selectedChange.error)}
+          message={ui.openspecChangeLoadError}
+          onRetry={() => void view.selectedChange.refetch()}
+        />
+        <p>
+          <a href={view.selectionHref(null)}>{ui.openspecBackToChanges}</a>
+        </p>
+      </>
     );
   } else if (!item) {
     content = <output>{ui.loadingOpenSpecChange}</output>;
@@ -321,9 +350,7 @@ export function ProjectOpenSpecView(props: OpenSpecViewProps) {
   }
 
   return (
-    <OpenSpecLayout
-      list={<OpenSpecNavigator view={view} changeHref={props.changeHref} />}
-    >
+    <OpenSpecLayout list={<OpenSpecNavigator view={view} />}>
       <ProjectChangeDetail view={view} />
     </OpenSpecLayout>
   );

@@ -3430,6 +3430,31 @@ details[open] > .transcript-disclosure .transcript-chevron {
 .openspec-reader :not(pre) > code {
   overflow-wrap: anywhere;
 }
+.openspec-sections {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.openspec-sections h3 {
+  margin: 0;
+  font-size: var(--text-secondary);
+}
+.openspec-sections ul,
+.openspec-candidate-list {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0;
+  padding-left: 1.1rem;
+  overflow-wrap: anywhere;
+}
+.openspec-sections a[aria-current] {
+  font-weight: var(--weight-title);
+}
+.openspec-reference-issue {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
 @media (max-width: 700px) {
   .project-workspace > .page-content:has(.openspec-layout) {
     overflow-y: auto;
