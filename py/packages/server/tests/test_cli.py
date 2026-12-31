@@ -1811,6 +1811,59 @@ def test_chat_continues_existing_session(tmp_path):
     assert result.exit_code == 0
 
 
+def test_cli_continuation_reuses_the_current_body_of_a_loaded_skill(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from aodev_core.domain import Done, Skill, TextDelta, ToolCallChunk
+    from aodev_store import SqliteSessionStore
+
+    db = tmp_path / "sessions.db"
+    skill = Skill("plan", "planner", "Make a plan", "Original planning guidance.")
+
+    async def seed():
+        store = SqliteSessionStore(db)
+        await store.create_skill(skill)
+        await store.create_agent(
+            Agent("agent", "Agent", skill_ids=(skill.id,), memory_save_on_events=False)
+        )
+        session = await store.create_for_agent("agent")
+        await store.aclose()
+        return session.id
+
+    session_id = asyncio.run(seed())
+    requests = []
+
+    async def stream(self, request):
+        requests.append(request)
+        if len(requests) == 1:
+            yield ToolCallChunk(ToolCall("load", "load_skill", {"skill_id": skill.name}))
+        else:
+            yield TextDelta("Paused for review.")
+        yield Done()
+
+    monkeypatch.setattr(StubInferenceBackend, "stream", stream)
+    options = ["--session", session_id, "--log-file", str(tmp_path / "aodev.log")]
+    env = _aodev_db_env(tmp_path, db)
+    first = runner.invoke(cli.app, ["run", "Make a plan.", *options], env=env)
+    assert first.exit_code == 0, first.output
+    assert requests[-1].messages[-1].text == skill.body
+
+    updated = "Stop once the plan is ready for review."
+
+    async def update():
+        store = SqliteSessionStore(db)
+        await store.patch_skill(skill.id, lambda current: replace(current, body=updated))
+        await store.aclose()
+
+    asyncio.run(update())
+    result = runner.invoke(cli.app, ["chat", *options], input="продолжай\n\n", env=env)
+    assert result.exit_code == 0, result.output
+    assert len(requests) == 3
+    prompt = requests[-1].messages
+    assert sum(message.text.count(updated) for message in prompt) == 1
+    assert all(skill.body not in message.text for message in prompt)
+
+
 def _aodev_db_env(tmp_path, db):
     env = dict(os.environ)
     env["AODEV_DATA_DIR"] = str(tmp_path / "data")

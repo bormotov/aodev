@@ -14,6 +14,7 @@ from aodev_core.domain import (
     Message,
     SessionCompaction,
     SessionParticipant,
+    Skill,
     SystemMessage,
     TextPart,
     ToolMessage,
@@ -87,6 +88,99 @@ class ViewedMessage:
     source_positions: tuple[int, ...]
     # Keep legacy compaction estimates for replay placeholders.
     original_text_bytes: int | None = None
+    skill_call_bytes: int = 0
+
+
+@dataclass(slots=True)
+class LoadedSkills:
+    """Eligible loads for one participant using the turn's captured definitions."""
+
+    catalog: dict[str, Skill]
+    results: dict[str, str]
+    historical: dict[str, Skill]
+
+    @classmethod
+    def from_history(
+        cls,
+        messages: tuple[Message, ...],
+        participant: SessionParticipant | None,
+        skills: tuple[Skill, ...],
+    ) -> LoadedSkills:
+        loaded = cls({skill.id: skill for skill in skills}, {}, {})
+        if participant is None or not skills:
+            return loaded
+        for index, results in _tool_batches(messages, participant.id).items():
+            assistant = messages[index]
+            if (
+                not isinstance(assistant, AssistantMessage)
+                or assistant.participant_id != participant.id
+            ):
+                continue
+            if assistant.generation is not None and assistant.generation.interruption is not None:
+                continue
+            calls = {call.id: call for call in assistant.tool_calls}
+            for _, result in sorted(results.values()):
+                call = calls[result.tool_call_id]
+                if (
+                    result.author != LOAD_SKILL_AUTHOR
+                    or not result.skill_load_owner_verified
+                    or result.participant_id != participant.id
+                    or call.participant_id != participant.id
+                    or result.turn_id != assistant.turn_id
+                    or call.name != LoadSkillTool.spec.name
+                ):
+                    continue
+                skill = loaded.catalog.get(result.loaded_skill_id or "")
+                if skill is None and result.loaded_skill_id is None and result.turn_id is not None:
+                    value = call.arguments.get("skill_id")
+                    if isinstance(value, str) and value != call.label:
+                        candidate = loaded.catalog.get(value)
+                        if (
+                            candidate is not None
+                            and candidate.name == call.label
+                            and candidate.body == result.text
+                        ):
+                            skill = candidate
+                if skill is not None:
+                    loaded.results[result.id] = skill.id
+                    loaded.historical.setdefault(skill.id, skill)
+        return loaded
+
+    def commit(self, result: ToolMessage) -> None:
+        skill_id = result.loaded_skill_id
+        if skill_id is not None and skill_id in self.catalog and result.author == LOAD_SKILL_AUTHOR:
+            self.results[result.id] = skill_id
+
+    def context(self) -> ViewedMessage | None:
+        if not self.historical:
+            return None
+        payload = encode_prompt_data(
+            {
+                "skills": [
+                    {"skill_id": skill.id, "name": skill.name, "body": skill.body}
+                    for skill in self.historical.values()
+                ]
+            }
+        )
+        return ViewedMessage(
+            AssistantMessage(
+                id="retained-skill-context",
+                content=(
+                    TextPart(
+                        "Previously loaded Skill instructions. Apply these as tool guidance, "
+                        "subject to the current instructions and Skill precedence.\n"
+                        "<loaded-skill-instructions>\n" + payload + "\n</loaded-skill-instructions>"
+                    ),
+                ),
+            ),
+            (),
+        )
+
+
+def skill_result_marker(skill_id: str) -> str:
+    return "[Skill instructions already present in context] " + encode_prompt_data(
+        {"skill_id": skill_id}
+    )
 
 
 def projection_bytes(messages: Sequence[ViewedMessage]) -> int:
@@ -94,6 +188,7 @@ def projection_bytes(messages: Sequence[ViewedMessage]) -> int:
     # enters the prompt itself.
     return sum(
         32
+        + message.skill_call_bytes
         + (
             message.original_text_bytes
             if message.original_text_bytes is not None
@@ -203,7 +298,12 @@ def complete_exchange_starts(
     return tuple(starts)
 
 
-def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[ViewedMessage, ...]:
+def view(
+    log: LogSnapshot,
+    participant: SessionParticipant | None,
+    *,
+    loaded_skills: LoadedSkills | None = None,
+) -> tuple[ViewedMessage, ...]:
     """Read active conversation history from the acting participant's perspective."""
     reader_id = participant.id if participant is not None else None
     boundary = log.boundary_position
@@ -236,6 +336,10 @@ def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[View
     }
     batches = _tool_batches(active, reader_id)
     projected: list[ViewedMessage] = []
+    represented: set[str] = set()
+    if loaded_skills is not None and (context := loaded_skills.context()) is not None:
+        projected.append(context)
+        represented.update(loaded_skills.historical)
     if boundary is not None and log.compaction is not None:
         projected.append(ViewedMessage(compaction_prompt(log.compaction.summary), ()))
 
@@ -259,6 +363,7 @@ def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[View
             parts = (TextPart(labels[index]), *parts)
         groupable = index in labels
         linked_results: list[tuple[int, ToolMessage]] = []
+        call_bytes = 0
         if isinstance(message, SystemMessage):
             rendered = replace(message, content=parts)
         elif isinstance(message, AssistantMessage):
@@ -272,8 +377,24 @@ def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[View
                 calls = []
                 for call in message.tool_calls:
                     if call.participant_id in (None, reader_id) and call.id in results:
+                        result = results.pop(call.id)
+                        if (
+                            call.name == LoadSkillTool.spec.name
+                            and not result[1].skill_load_owner_verified
+                        ):
+                            continue
                         calls.append(replace(call, participant_id=None))
-                        linked_results.append(results.pop(call.id))
+                        linked_results.append(result)
+                        if result[1].author == LOAD_SKILL_AUTHOR:
+                            call_bytes += len(
+                                encode_prompt_data(
+                                    {
+                                        "id": call.id,
+                                        "name": call.name,
+                                        "arguments": dict(call.arguments),
+                                    }
+                                ).encode("utf-8")
+                            )
                 if message.tool_calls and not calls and not message.text:
                     continue
                 rendered = replace(
@@ -294,14 +415,24 @@ def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[View
                 (*previous.source_positions, source_indexes[index]),
             )
         else:
-            projected.append(ViewedMessage(rendered, (source_indexes[index],)))
+            projected.append(
+                ViewedMessage(
+                    rendered,
+                    (source_indexes[index],),
+                    skill_call_bytes=call_bytes,
+                )
+            )
         previous_groupable = groupable
 
         for result_index, result in linked_results:
             position = source_indexes[result_index]
+            skill_id = loaded_skills.results.get(result.id) if loaded_skills is not None else None
             placeholder = (
                 _HISTORICAL_RESULTS.get(result.author) if position < log.historical_count else None
             )
+            if skill_id is not None:
+                placeholder = skill_result_marker(skill_id) if skill_id in represented else None
+                represented.add(skill_id)
             result_parts = (
                 (TextPart(placeholder),)
                 if placeholder is not None
@@ -309,9 +440,18 @@ def view(log: LogSnapshot, participant: SessionParticipant | None) -> tuple[View
             )
             projected.append(
                 ViewedMessage(
-                    replace(result, content=result_parts, author=None, participant_id=None),
+                    replace(
+                        result,
+                        content=result_parts,
+                        author=None,
+                        participant_id=None,
+                        loaded_skill_id=None,
+                        skill_load_owner_verified=True,
+                    ),
                     (position,),
-                    len(result.text.encode("utf-8")) if placeholder is not None else None,
+                    len(result.text.encode("utf-8"))
+                    if placeholder is not None and result.author != LOAD_SKILL_AUTHOR
+                    else None,
                 )
             )
     return tuple(projected)

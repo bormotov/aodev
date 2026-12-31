@@ -25,6 +25,7 @@ from aodev_core.domain import (
     MemoryRecord,
     Page,
     Session,
+    Skill,
     Turn,
 )
 from aodev_core.error_reporting import report_server_error, server_error_context
@@ -136,6 +137,8 @@ class SessionCommands:
         workers: CommandWorkers | None = None,
         settle_memory_saves: Callable[[str], Awaitable[None]] | None = None,
         compaction_summary_budget_bytes: int = DEFAULT_SUMMARY_BUDGET_BYTES,
+        resolve_compaction_skills: Callable[[Session, str | None], Awaitable[tuple[Skill, ...]]]
+        | None = None,
     ) -> None:
         self._store = store
         self._can_access_session = can_access_session
@@ -154,6 +157,7 @@ class SessionCommands:
             ids,
             summary_budget_bytes=compaction_summary_budget_bytes,
             settle_memory_saves=settle_memory_saves,
+            resolve_skills=resolve_compaction_skills,
         )
 
     async def _authorized_session(self, session_id: str, actor: Author) -> Session:

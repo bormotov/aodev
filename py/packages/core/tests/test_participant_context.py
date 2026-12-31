@@ -1,19 +1,107 @@
+from dataclasses import replace
+
+import pytest
 from aodev_core.authors import agent_author, builtin_tool_author, local_human_author, runtime_author
 from aodev_core.delegation import AssignmentStatus, DelegatedAssignment
 from aodev_core.domain import (
     AssistantMessage,
     ReasoningPart,
     SessionParticipant,
+    Skill,
     SystemMessage,
     TextPart,
     ToolCall,
     ToolMessage,
     UserMessage,
 )
-from aodev_core.participant_context import LogSnapshot, view
+from aodev_core.participant_context import LoadedSkills, LogSnapshot, projection_bytes, view
 
 A = SessionParticipant("member-a", "agent", agent_id="shared-agent")
 B = SessionParticipant("member-b", "agent", agent_id="shared-agent")
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("stable-id", True),
+        ("old-name", False),
+        ("changed-body", False),
+        ("same-name-replacement", False),
+        ("unknown-owner", False),
+        ("spoofed-author", False),
+        ("incomplete", False),
+        ("wrong-turn", False),
+        ("projected-peer", False),
+    ],
+)
+def test_legacy_load_requires_an_attributed_matching_exchange(case, expected) -> None:
+    skill = Skill("stable", "planner", "", "Complete planning instructions.")
+    call = ToolCall(
+        "load", "load_skill", {"skill_id": skill.id}, label=skill.name, participant_id=A.id
+    )
+    original = ToolMessage(
+        "result",
+        call.id,
+        (TextPart(skill.body),),
+        author=builtin_tool_author("load_skill"),
+        participant_id=A.id,
+        turn_id="turn",
+    )
+    result = original
+    if case == "old-name":
+        call = replace(call, arguments={"skill_id": skill.name})
+    elif case == "changed-body":
+        skill = replace(skill, body="Updated instructions.")
+    elif case == "same-name-replacement":
+        skill = replace(skill, id="replacement")
+    elif case == "unknown-owner":
+        result = replace(result, participant_id=None)
+    elif case == "spoofed-author":
+        result = replace(result, author=runtime_author("pretend"))
+    elif case == "wrong-turn":
+        result = replace(result, turn_id="other")
+    elif case == "projected-peer":
+        result = replace(result, skill_load_owner_verified=False, loaded_skill_id=skill.id)
+    assistant = AssistantMessage(
+        "agent", (), tool_calls=(call,), participant_id=A.id, turn_id="turn"
+    )
+    messages = (assistant,) if case == "incomplete" else (assistant, result)
+    loaded = LoadedSkills.from_history(messages, A, (skill,))
+    assert bool(loaded.historical) is expected
+    assert LoadedSkills.from_history(messages, B, (skill,)).historical == {}
+    assert LoadedSkills.from_history((), A, (skill,)).historical == {}
+    assert original.loaded_skill_id is None
+
+
+def test_skill_projection_weights_current_body_and_marker_once() -> None:
+    skill = Skill("id", "planner", "", "Current guide.")
+    call = ToolCall("load", "load_skill", {"skill_id": skill.id}, participant_id=A.id)
+    assistant = AssistantMessage("agent", (), tool_calls=(call,), participant_id=A.id)
+    result = ToolMessage(
+        "result",
+        call.id,
+        (TextPart("Old body " * 1000),),
+        author=builtin_tool_author("load_skill"),
+        participant_id=A.id,
+        loaded_skill_id=skill.id,
+    )
+    peer_call = replace(call, participant_id=B.id)
+    messages = (
+        assistant,
+        result,
+        replace(assistant, id="peer", participant_id=B.id, tool_calls=(peer_call,)),
+        replace(result, id="peer-result", participant_id=B.id, content=(TextPart("Private."),)),
+    )
+    loaded = LoadedSkills.from_history(messages, A, (skill,))
+    projection = view(
+        LogSnapshot(messages, historical_count=len(messages)), A, loaded_skills=loaded
+    )
+    assert [item.message.id for item in projection] == ["retained-skill-context", "agent", "result"]
+    assert skill.body in projection[0].message.text
+    assert projection[-1].message.loaded_skill_id is None
+    assert "already present" in projection[-1].message.text
+    assert projection[-1].original_text_bytes is None
+    assert projection_bytes(projection) < len(result.text)
 
 
 def _contribution(participant: SessionParticipant) -> tuple[AssistantMessage, ToolMessage]:

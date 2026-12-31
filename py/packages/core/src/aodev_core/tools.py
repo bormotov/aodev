@@ -76,7 +76,7 @@ class LoadSkillTool:
         skill = self._resolve(skill_id)
         if skill is None:
             raise ToolArgumentError("requested skill is not attached to this session")
-        return ToolResult(tool_call_id=call.id, content=skill.body)
+        return ToolResult(tool_call_id=call.id, content=skill.body, loaded_skill_id=skill.id)
 
 
 class ToolRegistry:
@@ -172,6 +172,7 @@ class NativeToolExecutor:
         resolved: tuple[Tool, Author] | Exception,
         *,
         reviewed_result: ToolResult | None = None,
+        release: bool = True,
     ) -> ToolResult:
         """Run the resolved tool (or return a lookup diagnostic) and release its caller."""
         if reviewed_result is not None:
@@ -184,8 +185,14 @@ class NativeToolExecutor:
                 result = replace(await tool.invoke(call), author=author)
             except Exception as exc:  # noqa: BLE001 - tool failures become error text
                 result = tool_failure_result(call, exc, native_executor_author())
-        self._release(call.id, result)
+        if release:
+            self.release_result(call.id, result)
         return result
+
+    def release_result(self, call_id: str, result: ToolResult) -> None:
+        if result.loaded_skill_id is not None:
+            result = replace(result, loaded_skill_id=None)
+        self._release(call_id, result)
 
     def reject(self, call: ToolCall, detail: str) -> None:
         """Release a caller without executing its call."""

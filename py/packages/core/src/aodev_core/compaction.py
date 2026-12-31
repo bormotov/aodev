@@ -21,12 +21,16 @@ from aodev_core.domain import (
     Session,
     SessionCompaction,
     SessionParticipant,
+    Skill,
+    ToolMessage,
     UserMessage,
 )
 from aodev_core.error_reporting import report_server_error
 from aodev_core.memory import MemoryService, MemoryWriteContext
 from aodev_core.memory_redaction import redact_memory_text
 from aodev_core.participant_context import (
+    LOAD_SKILL_AUTHOR,
+    LoadedSkills,
     LogSnapshot,
     ViewedMessage,
     compaction_prompt,
@@ -159,6 +163,7 @@ def plan_compaction(
     group_participants: tuple[SessionParticipant, ...] = (),
     mentions_enabled: bool = False,
     summary_budget_bytes: int = DEFAULT_SUMMARY_BUDGET_BYTES,
+    skills: tuple[Skill, ...] = (),
 ) -> CompactionPlan | None:
     """Select an older prefix and build a smaller prompt projection."""
     log = LogSnapshot(
@@ -210,7 +215,8 @@ def plan_compaction(
         return None
 
     boundary = removed[-1]
-    before = projection_bytes(view(log, participant))
+    loaded = LoadedSkills.from_history(log.messages, participant, skills)
+    before = projection_bytes(view(log, participant, loaded_skills=loaded))
     suffix = view(
         LogSnapshot(
             retained,
@@ -220,6 +226,7 @@ def plan_compaction(
             mentions_enabled=mentions_enabled,
         ),
         participant,
+        loaded_skills=loaded,
     )
     after = projection_bytes((ViewedMessage(compaction_prompt(summary), ()), *suffix))
     if after >= before:
@@ -273,6 +280,9 @@ class CompactionService:
     summary_budget_bytes: int = DEFAULT_SUMMARY_BUDGET_BYTES
     stale_reservation_seconds: int = _DEFAULT_STALE_RESERVATION_SECONDS
     settle_memory_saves: Callable[[str], Awaitable[None]] | None = field(default=None)
+    resolve_skills: Callable[[Session, str | None], Awaitable[tuple[Skill, ...]]] | None = field(
+        default=None
+    )
 
     def __post_init__(self) -> None:
         if self.summary_budget_bytes <= 0:
@@ -295,6 +305,18 @@ class CompactionService:
 
         session = await self.sessions.get(session_id)
         participant = session.agent_participant
+        skills = ()
+        if (
+            self.resolve_skills is not None
+            and participant is not None
+            and any(
+                isinstance(message, ToolMessage)
+                and message.participant_id == participant.id
+                and message.author == LOAD_SKILL_AUTHOR
+                for message in session.messages
+            )
+        ):
+            skills = await self.resolve_skills(session, user_id)
         checkpoint = session.compaction
         if participant is not None and isinstance(self.sessions, ParticipantStateStore):
             checkpoint = (
@@ -308,6 +330,7 @@ class CompactionService:
             group_participants=session.agent_participants,
             mentions_enabled=session.mentions_enabled,
             summary_budget_bytes=self.summary_budget_bytes,
+            skills=skills,
         )
         if plan is None:
             return _result(

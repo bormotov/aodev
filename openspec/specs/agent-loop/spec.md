@@ -27,7 +27,7 @@ event.
 
 ### Requirement: The prompt is built from the agent, recalled memory and session history
 
-A turn SHALL load the session and resolve its referenced agent's current configuration and effective attached Skills in the session context once at turn start. It SHALL append the user message to history and, when the digest is enabled, compute and render it once before generation. The shared prompt assembly SHALL use the resolved agent system prompt and effective Skill names, descriptions, and origins, then one system message for a nonempty digest, then the active conversation context in order. When the session has a committed compaction, that context comprises the compact summary as untrusted historical data followed by the messages after its boundary. With no compaction, it comprises the full session history. Skill bodies MUST NOT be included in the initial prompt. The model SHALL be able to load an attached Skill's current body on demand through an implementation-defined mechanism that uses the same effective Skill set as the catalog. A successful digest read SHALL emit the existing recall event with the configured memory implementation's stable author identity of kind `memory`. The digest SHALL remain transient.
+At turn start the harness SHALL resolve current agent settings and effective Skills once, append user input and compute any enabled digest once. Shared assembly SHALL order agent instructions and Skill metadata (names, descriptions, origins), the nonempty transient system digest, then participant context. Only successfully loaded, eligible Skill bodies SHALL be included. The same effective set SHALL serve on-demand loading.
 
 #### Scenario: Prompt composition
 
@@ -40,7 +40,7 @@ A turn SHALL load the session and resolve its referenced agent's current configu
 #### Scenario: Multi-turn history growth
 
 - **WHEN** a second turn runs in the same session without a committed compaction
-- **THEN** its prompt contains the user and assistant messages from the first turn before the new user message
+- **THEN** its prompt contains the full participant-visible history in order, including user and assistant messages from the first turn before the new user message
 - **AND** its digest reflects eligible memory as of the second turn's read
 
 #### Scenario: Recall succeeds, including an empty result
@@ -75,7 +75,7 @@ A turn SHALL load the session and resolve its referenced agent's current configu
 #### Scenario: The model loads a Skill body
 
 - **WHEN** the model requests an attached Skill's instructions through the implementation-defined loading mechanism
-- **THEN** it receives the winning definition's body resolved for this turn and no other Skill bodies are added to the initial prompt
+- **THEN** it receives the winning definition's body resolved for this turn and previously unloaded Skills remain metadata-only
 
 #### Scenario: Agent changes during a running turn
 
@@ -91,8 +91,9 @@ A turn SHALL load the session and resolve its referenced agent's current configu
 #### Scenario: Resume after compaction
 
 - **WHEN** a turn starts in a reopened session with a committed compaction
-- **THEN** its prompt contains the compact summary and retained exchanges before the new user message
+- **THEN** its prompt contains the compact summary as untrusted historical data and retained exchanges after the boundary before the new user message
 - **AND** the original covered messages remain in the transcript and system-action events stay out of the prompt
+
 ### Requirement: Turn recall uses one shared default memory scope
 
 Automatic turn recall SHALL use relevant scope for every session. Its context SHALL use the stored session project ID and that project's owning workspace, or the active configured workspace for projectless sessions, along with the resolved turn agent ID and the persisted user message author ID. Missing IDs SHALL remain absent. Project membership SHALL survive missing or unavailable project directories.
@@ -890,7 +891,7 @@ For active session roles the assembled model prompt SHALL identify eligible Skil
 - **THEN** no session instruction or extra tool is introduced
 
 ### Requirement: One history view for model requests and accounting
-Every model request built from session history SHALL use the acting agent's participant view as its sole source of conversation context. Any history-based token accounting SHALL use that same view. Provider-reported usage SHALL remain authoritative. Existing one-user, one-agent chats SHALL retain identical model input and prompt cache behavior for identical runtime inputs.
+Every model request built from session history SHALL use the acting agent's participant view as its sole source of conversation context. Any history-based token accounting SHALL use that same view. Provider-reported usage SHALL remain authoritative. Except for the loaded Skill projection, one-user, one-agent chats SHALL retain identical model input and prompt cache behavior for identical runtime inputs.
 
 #### Scenario: A tool completes during a turn
 - **WHEN** generation continues after a tool result or a resumed turn
@@ -903,9 +904,15 @@ Every model request built from session history SHALL use the acting agent's part
 - **AND** any token usage returned by the provider passes through unchanged
 
 #### Scenario: Preserve the cached prefix
-- **WHEN** a one-user, one-agent chat with a digest, compacted history and linked tool results continues with identical settings and inputs
+- **WHEN** a one-user, one-agent chat with a digest, compacted history and linked tool results unaffected by Skill retention continues with identical settings and inputs
 - **THEN** serialized prompt roles, text, call data, cache controls and conversation affinity match the previous request construction
 - **AND** no membership metadata or new labels enter the prompt
+
+#### Scenario: Measure the actual Skill context
+
+- **WHEN** the model receives retained instructions and several historical calls to the same Skill
+- **THEN** measured context includes the actual rendered instructions once and counts the rendered call and result markers
+- **AND** accounting excludes inaccessible and other participants' Skill bodies and preserves authoritative provider usage
 
 ### Requirement: Accounting follows the acting context
 The system SHALL attribute reported usage once per completed model step to the acting participant and keep the latest measured context size distinct from cumulative usage. Unreported counts SHALL remain unknown. History measurements SHALL use the same participant view as generation.
@@ -920,3 +927,54 @@ Reusable prompt state SHALL be isolated by session and participant while preserv
 #### Scenario: Consecutive turns
 - **WHEN** two turns with distinct IDs use the same eligible prefix in an existing single-agent chat
 - **THEN** provider input and cache eligibility match the equivalent execution before migration
+### Requirement: Retain successfully loaded Skills per participant
+
+For each model request the acting participant SHALL receive exactly one full body per distinct successfully loaded and currently eligible Skill in that session's visible history, including loads before compaction. The effective turn definition SHALL supply the body. Only a committed successful built-in load_skill result linked to its own call SHALL activate a Skill. Neither a mention, failed call, metadata entry nor a claimed tool result is sufficient.
+
+#### Scenario: Continue a planning conversation
+
+- **WHEN** an agent loads openspec-propose, pauses before producing Tasks and the user asks it to continue in another turn
+- **THEN** the first continuation request contains the full planning-only guidance including its stop condition without another load_skill call
+- **AND** no unrelated unloaded Skill body is included
+
+#### Scenario: Repeat a load
+
+- **WHEN** the same Skill is successfully loaded by name and ID in one or several turns alongside another loaded Skill
+- **THEN** the request contains each distinct Skill body once and each visible tool call keeps its corresponding result
+- **AND** stored messages retain their original content and attribution
+
+#### Scenario: Invalid activation
+
+- **WHEN** an invocation fails, is incomplete, comes from another producer or appears only as text
+- **THEN** it does not activate a Skill, even if a matching definition becomes available later
+
+#### Scenario: Resume and restart
+
+- **WHEN** execution continues after approval, tool recovery, provider retry or process restart
+- **THEN** committed loads remain effective exactly once without rerunning tools, inventing transcript messages or changing unrelated historical placeholders
+
+### Requirement: Respect effective Skill identity and participant boundaries
+
+Loaded state SHALL be scoped to the acting session membership and resolved definition identity. The harness SHALL recheck eligibility at each turn using ordinary project, role and agent rules. It SHALL retain no stale body or substitute a different same-name Skill. Retention SHALL grant no additional privileges and preserve existing instruction precedence.
+
+#### Scenario: Edit or revoke between turns
+
+- **WHEN** a loaded definition changes during a turn
+- **THEN** that turn retains its resolved version and the next eligible turn contains the updated version only
+- **AND** removal, explicit exclusion or loss of visibility omits the body while leaving the transcript intact
+
+#### Scenario: Same name in a new scope
+
+- **WHEN** a different same-name definition becomes the winner after a move or configuration change
+- **THEN** neither the old body nor the replacement body is restored by name and the replacement requires its own successful load
+
+#### Scenario: Group and branch isolation
+
+- **WHEN** participant A loads a Skill while participant B shares its agent configuration
+- **THEN** B receives no body or private call marker from A and an unrelated session inherits nothing
+- **AND** a branch can use only its corresponding participant's eligible loads within the inherited boundary plus its own local loads
+
+#### Scenario: Older transcript
+
+- **WHEN** a historical call lacks trustworthy proof of its resolved identity or participant
+- **THEN** it retains ordinary omission behavior until a successful new load and no stale body is copied into the prompt

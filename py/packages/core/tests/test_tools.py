@@ -29,7 +29,9 @@ async def test_load_skill_accepts_attached_names_and_builtin_refs_only() -> None
     for value in ("disk-id", "understanding-aodev", "/!/understanding-aodev"):
         call = ToolCall(id="call", name="load_skill", arguments={"skill_id": value})
         assert tool.call_label(call) == skill.name
-        assert (await tool.invoke(call)).content == "instructions"
+        result = await tool.invoke(call)
+        assert result.content == "instructions"
+        assert result.loaded_skill_id == skill.id
     with pytest.raises(ToolArgumentError):
         await tool.invoke(
             ToolCall(id="call", name="load_skill", arguments={"skill_id": "/!/other"})

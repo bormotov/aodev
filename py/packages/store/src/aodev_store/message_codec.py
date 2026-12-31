@@ -201,5 +201,9 @@ def row_to_message(row) -> Message:
         tool_kwargs = dict(kwargs)
         tool_kwargs.pop("addressed_participant_ids")
         tool_kwargs.pop("mentions_applied")
-        return ToolMessage(**tool_kwargs, tool_call_id=row["tool_call_id"])
+        return ToolMessage(
+            **tool_kwargs,
+            tool_call_id=row["tool_call_id"],
+            loaded_skill_id=row["loaded_skill_id"] if "loaded_skill_id" in row.keys() else None,
+        )
     raise ValueError(f"unsupported stored message role: {row['role']}")

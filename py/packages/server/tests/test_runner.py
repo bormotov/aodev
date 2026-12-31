@@ -1972,7 +1972,11 @@ async def test_running_turn_keeps_resolved_agent_and_skill_until_next_turn():
     assert (await _wait_for_terminal(runner, second.id)).status == "finished"
     assert "Edited prompt" in backend.requests[2].messages[0].text
     assert "Edited description" in backend.requests[2].messages[0].text
-    assert backend.requests[3].messages[-1].text == "Edited body"
+    for request in backend.requests[2:4]:
+        prompt = " ".join(message.text for message in request.messages)
+        assert prompt.count("Edited body") == 1
+        assert "Initial body" not in prompt
+    assert "already present" in backend.requests[3].messages[-1].text
 
 
 @pytest.mark.asyncio
@@ -2025,6 +2029,8 @@ async def test_disk_skill_is_turn_scoped_and_reloaded_on_next_turn(tmp_path, mon
     second = await runner.start_turn(session.id, _user_message("second", "disk-user-2"))
     assert (await _wait_for_terminal(runner, second.id)).status == "finished"
     assert "Second description" in backend.requests[2].messages[0].text
+    assert sum(message.text.count("Second body") for message in backend.requests[2].messages) == 1
+    assert all("First body" not in message.text for message in backend.requests[2].messages)
     second_history = (await store.get(session.id)).messages
     assert any(
         isinstance(message, ToolMessage) and message.content[0].text == "Second body"

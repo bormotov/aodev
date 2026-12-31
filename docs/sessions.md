@@ -13,6 +13,27 @@
   `load_skill` calls are resolved from the session's current Skill context when history is read,
   without rewriting stored rows. Regular servers advertise `tool-call-labels`.
 
+## Loaded Skill instructions
+
+Each turn starts with Skill names, descriptions and origins. A successful
+`load_skill` call makes that definition's instructions available to the
+calling participant in later turns of the same session. The current eligible
+body appears once in model context even after compaction or restart. The
+transcript keeps the original tool result.
+
+Each new turn checks Skill eligibility again. Edits apply at the next turn.
+Detaching or excluding a Skill, or moving the session outside its scope, omits
+its instructions. If the same definition becomes eligible again, its prior
+load can apply again. A same-name definition from another scope needs its own
+load. Branches inherit eligible loads within their captured history for the
+corresponding member. Other members and sessions have separate loaded state.
+
+A board Run that requests a Skill adds that request to the opening message.
+The participant still has to load the Skill before its instructions can be
+retained. Older results whose identity or ownership cannot be verified need
+an explicit reload. Retained instructions count toward context size and stay
+outside compaction summaries and saved memory.
+
 ## Viewer identity
 
 - Viewer identity: `GET /v1/me` (operation id `getMe`) returns the current viewer as a participant.

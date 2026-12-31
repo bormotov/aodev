@@ -383,6 +383,9 @@ class ToolMessage(_MessageText):
     participant_id: str | None = None
     allow_unknown: InitVar[bool] = False
     turn_id: str | None = None
+    loaded_skill_id: str | None = field(default=None, repr=False)
+    # Inherited public attribution can map a same-agent peer to the branch owner.
+    skill_load_owner_verified: bool = field(default=True, repr=False)
     role: Literal["tool"] = field(default="tool", init=False)
 
     def __post_init__(self, allow_unknown: bool) -> None:
@@ -452,6 +455,7 @@ class ToolResult:
     content: str
     author: Author | None = None
     assignment_disposition: AssignmentDisposition | None = None
+    loaded_skill_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

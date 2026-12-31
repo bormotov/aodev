@@ -85,7 +85,14 @@ from aodev_core.memory import (
 )
 from aodev_core.memory_tools import session_memory_tools
 from aodev_core.mentions import has_user_mention
-from aodev_core.participant_context import LOAD_SKILL_AUTHOR, LogSnapshot, projection_bytes, view
+from aodev_core.participant_context import (
+    LOAD_SKILL_AUTHOR,
+    LoadedSkills,
+    LogSnapshot,
+    projection_bytes,
+    skill_result_marker,
+    view,
+)
 from aodev_core.protocols import (
     BoardEditApprovalHandler,
     BoardEditReviewTool,
@@ -587,6 +594,10 @@ class AgentLoop:
             if skills and (allowed is None or allowed(LoadSkillTool.spec.name))
             else None
         )
+        eligible_skills = skills if skill_loader is not None else ()
+        loaded_skills = LoadedSkills.from_history(
+            session.messages, actor_participant, eligible_skills
+        )
         if skill_loader is not None:
             tool_specs = tuple(spec for spec in tool_specs if spec.name != skill_loader.spec.name)
             tool_specs += (skill_loader.spec,)
@@ -785,6 +796,7 @@ class AgentLoop:
                         return
 
                 result_author = tool_author
+                loaded_skill_id = None
                 try:
                     if isinstance(resolved, Exception):
                         raise resolved
@@ -792,6 +804,12 @@ class AgentLoop:
                     result = (
                         reviewed_result if reviewed_result is not None else await tool.invoke(call)
                     )
+                    if (
+                        tool is skill_loader
+                        and reviewed_result is None
+                        and result.tool_call_id == call.id
+                    ):
+                        loaded_skill_id = result.loaded_skill_id
                 except Exception as exc:
                     result_author = client_executor_author()
                     result = tool_failure_result(call, exc, result_author)
@@ -803,6 +821,7 @@ class AgentLoop:
                         author=result_author,
                         participant_id=agent_participant_id,
                         turn_id=turn_id,
+                        loaded_skill_id=loaded_skill_id,
                     )
                 ]
                 if result.assignment_disposition is not None:
@@ -846,6 +865,8 @@ class AgentLoop:
                     yield TurnFinished(message=stored_tool[0])
                     return
                 messages.append(stored_tool[0])
+                if isinstance(stored_tool[0], ToolMessage):
+                    loaded_skills.commit(stored_tool[0])
                 expected_count += 1
 
             if steps >= agent.max_steps:
@@ -868,6 +889,7 @@ class AgentLoop:
                     session.mentions_enabled,
                 ),
                 actor_participant,
+                loaded_skills=loaded_skills,
             )
             turn_prompt = system_prompt
             if task_context is not None and (context := await task_context()) is not None:
@@ -918,6 +940,7 @@ class AgentLoop:
                     context_size_bytes=context_size_bytes,
                     tool_specs=tool_specs,
                     skill_loader=skill_loader,
+                    loaded_skills=loaded_skills,
                     memory_tools=memory_tools,
                     ask_user_tool=ask_user_tool,
                     steps=steps,
@@ -941,6 +964,9 @@ class AgentLoop:
                     latest = await self._sessions.get(session_id)
                     messages = list(latest.messages)
                     historical_count = expected_count = len(messages)
+                    loaded_skills = LoadedSkills.from_history(
+                        latest.messages, actor_participant, eligible_skills
+                    )
                     compaction = latest.compaction
                     if agent_participant_id is not None and isinstance(
                         self._sessions, ParticipantStateStore
@@ -1186,6 +1212,7 @@ class AgentLoop:
         context_size_bytes: int,
         tool_specs: tuple[ToolSpec, ...],
         skill_loader: LoadSkillTool | None,
+        loaded_skills: LoadedSkills,
         memory_tools: ToolRegistry,
         ask_user_tool: AskUserTool | None,
         steps: int,
@@ -1215,6 +1242,7 @@ class AgentLoop:
             )
 
         executor = NativeToolExecutor()
+        represented_skills = set(loaded_skills.results.values())
         done: Done | None = None
         segment: list[TextPart | ReasoningPart] = []
         detector = self._new_detector()
@@ -1426,8 +1454,14 @@ class AgentLoop:
                             participant_id=labeled_call.participant_id,
                         )
                         log.info("tool called name={} call_id={}", call.name, call.id)
+                        is_skill_load = (
+                            not isinstance(resolved, Exception) and resolved[0] is skill_loader
+                        )
                         result = await executor.execute(
-                            call, resolved, reviewed_result=reviewed_result
+                            call,
+                            resolved,
+                            reviewed_result=reviewed_result,
+                            release=not is_skill_load,
                         )
                         tool_message = ToolMessage(
                             id=self._ids.new_id(),
@@ -1436,10 +1470,26 @@ class AgentLoop:
                             author=result.author,
                             participant_id=participant_id,
                             turn_id=message_turn_id,
+                            loaded_skill_id=(
+                                result.loaded_skill_id
+                                if is_skill_load
+                                and reviewed_result is None
+                                and result.tool_call_id == call.id
+                                else None
+                            ),
                         )
                         stored_tool = await self._sessions.append(
                             session_id, [tool_message], expected_count=expected_count
                         )
+                        if is_skill_load:
+                            projected_result = result
+                            if (skill_id := tool_message.loaded_skill_id) is not None:
+                                if skill_id in represented_skills:
+                                    projected_result = replace(
+                                        result, content=skill_result_marker(skill_id)
+                                    )
+                                represented_skills.add(skill_id)
+                            executor.release_result(call.id, projected_result)
                         expected_count += 1
                         yield ToolReturned(result=result, message=stored_tool[0])
                         log.info("tool returned name={} call_id={}", call.name, call.id)

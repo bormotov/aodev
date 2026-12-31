@@ -335,7 +335,8 @@ BOARD_RESULT_SCHEMA_VERSION = 51
 BOARD_WORK_SCHEMA_VERSION = 52
 BOARD_RELATIONS_SCHEMA_VERSION = 53
 BOARD_RUN_SKILL_SCHEMA_VERSION = 54
-SCHEMA_VERSION = BOARD_RUN_SKILL_SCHEMA_VERSION
+LOADED_SKILL_SCHEMA_VERSION = 55
+SCHEMA_VERSION = LOADED_SKILL_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT *
@@ -2221,6 +2222,13 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             );
         """,
     ),
+    (
+        LOADED_SKILL_SCHEMA_VERSION,
+        """
+        ALTER TABLE messages ADD COLUMN loaded_skill_id TEXT
+            CHECK (loaded_skill_id IS NULL OR (role = 'tool' AND length(loaded_skill_id) > 0));
+        """,
+    ),
 )
 
 # Child rows use composed sequence positions, so the same cursor works across
@@ -2262,7 +2270,8 @@ _BRANCH_PARTICIPANTS = """
         SELECT edge.parent_session_id
         FROM ancestry JOIN session_lineage AS edge ON edge.session_id = ancestry.id
     )
-    SELECT participant.session_id, participant.id, participant.kind, participant.agent_id
+    SELECT participant.session_id, participant.id, participant.kind, participant.agent_id,
+           participant.position
     FROM ancestry JOIN session_participants AS participant
       ON participant.session_id = ancestry.id
 """
@@ -9532,7 +9541,7 @@ class SqliteSessionStore:
 
     async def _participant_projection(
         self, conn: aiosqlite.Connection, session_id: str
-    ) -> dict[tuple[str, str], str]:
+    ) -> tuple[dict[tuple[str, str], str], frozenset[tuple[str, str]]]:
         """Map inherited membership references into the reading branch.
 
         A source participant resolves to the local participant of the same
@@ -9540,7 +9549,7 @@ class SqliteSessionStore:
         untouched; references without a local counterpart project to nothing.
         """
         if SCHEMA_VERSION < SESSION_PARTICIPANTS_SCHEMA_VERSION:
-            return {}
+            return {}, frozenset()
         rows = await (await conn.execute(_BRANCH_PARTICIPANTS, (session_id,))).fetchall()
 
         def key(row) -> tuple[str, str | None]:
@@ -9550,22 +9559,29 @@ class SqliteSessionStore:
         # can share an agent, so matching by agent would merge their histories.
         local = {key(row): row["id"] for row in rows if row["session_id"] == session_id}
         projection = {}
+        peer_memberships = set()
         for row in rows:
             source = (row["session_id"], row["id"])
             if row["session_id"] == session_id:
                 projection[source] = row["id"]
             elif key(row) in local:
                 projection[source] = local[key(row)]
-        return projection
+                # A branch carries the source's primary member. Public replay
+                # also maps same-agent peers, which cannot establish ownership
+                # of a private load for that primary member.
+                if row["kind"] == "agent" and row["position"] != 1:
+                    peer_memberships.add(source)
+        return projection, frozenset(peer_memberships)
 
     @staticmethod
     def _project_participant(
         message: Message,
         source_session_id: str,
-        projection: dict[tuple[str, str], str],
+        attribution: tuple[dict[tuple[str, str], str], frozenset[tuple[str, str]]],
     ) -> Message:
         """Replace a source membership reference with its local projection."""
         participant_id = getattr(message, "participant_id", None)
+        projection, peer_memberships = attribution
 
         def project(value: str | None) -> str | None:
             return projection.get((source_session_id, value)) if value is not None else None
@@ -9579,9 +9595,15 @@ class SqliteSessionStore:
                 else call
                 for call in message.tool_calls
             )
-        if projected == participant_id and calls is None:
+        peer_result = (
+            isinstance(message, ToolMessage)
+            and (source_session_id, participant_id) in peer_memberships
+        )
+        if projected == participant_id and calls is None and not peer_result:
             return message
         changes: dict = {"participant_id": projected}
+        if peer_result:
+            changes["skill_load_owner_verified"] = False
         if calls is not None:
             changes["tool_calls"] = calls
         if hasattr(message, "allow_unknown"):
@@ -10502,6 +10524,9 @@ class SqliteSessionStore:
                     and message.needs_user_attention is not None
                     else None,
                 )
+            if SCHEMA_VERSION >= LOADED_SKILL_SCHEMA_VERSION and isinstance(message, ToolMessage):
+                columns += ", loaded_skill_id"
+                values += (message.loaded_skill_id,)
             placeholders = ", ".join("?" for _ in values)
             await conn.execute(f"INSERT INTO messages ({columns}) VALUES ({placeholders})", values)
             if isinstance(message, UserMessage) and message.delegation is not None:
@@ -10686,6 +10711,8 @@ class SqliteSessionStore:
             columns += ", turn_id"
         if SCHEMA_VERSION >= GROUP_MENTIONS_SCHEMA_VERSION:
             columns += ", addressed_participant_ids_json, mentions_applied, needs_user_attention"
+        if SCHEMA_VERSION >= LOADED_SKILL_SCHEMA_VERSION:
+            columns += ", loaded_skill_id"
         return columns
 
     async def begin_command_invocation(self, invocation: CommandInvocation, owner: str) -> None:

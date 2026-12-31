@@ -1,5 +1,6 @@
 """Deterministic context reduction and prompt projection."""
 
+import pytest
 from aodev_core.authors import agent_author, builtin_tool_author, local_human_author
 from aodev_core.compaction import build_summary, plan_compaction, uncovered_ranges
 from aodev_core.domain import (
@@ -8,12 +9,13 @@ from aodev_core.domain import (
     SaveCoverage,
     SessionCompaction,
     SessionParticipant,
+    Skill,
     TextPart,
     ToolCall,
     ToolMessage,
     UserMessage,
 )
-from aodev_core.participant_context import LogSnapshot, compaction_prompt, view
+from aodev_core.participant_context import LoadedSkills, LogSnapshot, compaction_prompt, view
 
 
 def exchange(index: int, text: str | None = None) -> tuple[UserMessage, AssistantMessage]:
@@ -21,6 +23,85 @@ def exchange(index: int, text: str | None = None) -> tuple[UserMessage, Assistan
         UserMessage(f"u{index}", (TextPart(text or f"question {index} " + "q" * 256),)),
         AssistantMessage(f"a{index}", (TextPart(f"answer {index} " + "a" * 256),)),
     )
+
+
+@pytest.mark.parametrize("positions", [(1,), (4,), (1, 4)])
+def test_compaction_retains_one_current_body_on_either_side_of_boundary(positions):
+    participant = SessionParticipant("member", "agent", agent_id="agent")
+    skill = Skill("skill", "planning", "", "Private current instructions. " * 250)
+    messages = []
+    for index in range(1, 5):
+        messages.extend(exchange(index))
+        if index in positions:
+            call = ToolCall(
+                f"load-{index}",
+                "load_skill",
+                {"skill_id": skill.id},
+                participant_id=participant.id,
+            )
+            messages.extend(
+                (
+                    AssistantMessage(
+                        f"calls-{index}", (), tool_calls=(call,), participant_id=participant.id
+                    ),
+                    ToolMessage(
+                        f"result-{index}",
+                        call.id,
+                        (TextPart("Original body"),),
+                        author=builtin_tool_author("load_skill"),
+                        participant_id=participant.id,
+                        loaded_skill_id=skill.id,
+                    ),
+                )
+            )
+    plan = plan_compaction(messages, None, participant=participant, skills=(skill,))
+    assert plan is not None
+    assert plan.boundary_message_id == "a2"
+    assert plan.removed_positions == tuple(range(len(plan.removed_messages)))
+    assert (
+        "Original body" not in plan.summary and "Private current instructions" not in plan.summary
+    )
+    snapshot = LogSnapshot(
+        tuple(messages),
+        SessionCompaction(plan.summary, plan.boundary_message_id, "2026-12-05"),
+        historical_count=len(messages),
+    )
+    loaded = LoadedSkills.from_history(snapshot.messages, participant, (skill,))
+    projected = view(snapshot, participant, loaded_skills=loaded)
+    assert sum(item.message.text.count(skill.body) for item in projected) == 1
+    assert [
+        item.message.tool_call_id for item in projected if isinstance(item.message, ToolMessage)
+    ] == [f"load-{position}" for position in positions if position > 2]
+    assert (
+        plan_compaction(
+            messages,
+            SessionCompaction("unresolved", "missing", "2026-12-05"),
+            participant=participant,
+            skills=(skill,),
+        )
+        is None
+    )
+
+
+def test_a_large_legacy_skill_result_cannot_make_a_short_context_reducible():
+    participant = SessionParticipant("member", "agent", agent_id="agent")
+    skill = Skill("skill", "planning", "", "Current private instructions.")
+    call = ToolCall("load", "load_skill", {"skill_id": skill.id}, participant_id=participant.id)
+    messages = (
+        UserMessage("u1", (TextPart("x"),)),
+        AssistantMessage("calls", (), tool_calls=(call,), participant_id=participant.id),
+        ToolMessage(
+            "result",
+            call.id,
+            (TextPart("Previous version. " * 1000),),
+            author=builtin_tool_author("load_skill"),
+            participant_id=participant.id,
+            loaded_skill_id=skill.id,
+        ),
+        *exchange(2, "x"),
+        *exchange(3, "x"),
+    )
+    assert plan_compaction(messages, None, participant=participant, skills=(skill,)) is None
 
 
 def test_plan_keeps_recent_exchanges_and_complete_tool_linkage():

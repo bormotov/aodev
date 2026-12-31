@@ -492,3 +492,15 @@ verified `<database>.bak-53` with matching version 53 code. For an upgrade
 crossing multiple versions, restore the original-version backup and matching
 code. Restoration discards subsequent session database writes. The separate
 memory database is unaffected.
+
+## Session database version 55
+
+Version 55 adds a nullable private Skill identity to tool result messages.
+The identity commits with a successful built-in Skill load. Existing rows
+start with no recorded identity. Original messages, participant and turn
+links, branch boundaries and compaction checkpoints keep their stored values.
+
+For a 54 → 55 rollback, stop the server and restore the verified
+`<database>.bak-54` with version 54 code. If the upgrade crossed multiple
+versions, use the original-version backup and matching code. Restoration
+discards later session database writes. The memory database is unaffected.

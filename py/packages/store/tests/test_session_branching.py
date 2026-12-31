@@ -5,10 +5,20 @@ import shutil
 import sqlite3
 
 import pytest
-from aodev_core.authors import local_human_author
+from aodev_core.authors import builtin_tool_author, local_human_author
 from aodev_core.command_history import CommandEvent, CommandInvocation, CommandResult
-from aodev_core.domain import AgentConfig, TextPart, UserMessage
+from aodev_core.domain import (
+    AgentConfig,
+    AssistantMessage,
+    SessionAgentMemberConfig,
+    Skill,
+    TextPart,
+    ToolCall,
+    ToolMessage,
+    UserMessage,
+)
 from aodev_core.errors import SessionBranchError, SessionNotFound
+from aodev_core.participant_context import LoadedSkills, LogSnapshot, view
 from aodev_store import sqlite as sqlite_store
 from aodev_store.sqlite import SqliteSessionStore
 
@@ -28,6 +38,67 @@ async def text_branch(store, source_id, operation, *, boundary=None):
         workspace_id=None,
         backend_ids=frozenset({"stub"}),
     )
+
+
+async def test_nested_branches_inherit_loads_from_the_primary_membership_only(tmp_path):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    agent = AgentConfig("agent", "Agent")
+    await store.create(agent)
+    root = await store.create_group_for_agents(
+        (SessionAgentMemberConfig(agent.id, "Primary"), SessionAgentMemberConfig(agent.id, "Peer"))
+    )
+    primary, peer = root.agent_participants
+    skills = tuple(
+        Skill(key, key, "", f"instructions for {key}")
+        for key in ("primary", "peer", "child", "late-root", "late-child")
+    )
+
+    async def load(session_id, member, skill):
+        call = ToolCall(
+            f"{skill.id}-call", "load_skill", {"skill_id": skill.id}, participant_id=member.id
+        )
+        return await store.append(
+            session_id,
+            [
+                AssistantMessage(
+                    f"{skill.id}-assistant", (), tool_calls=(call,), participant_id=member.id
+                ),
+                ToolMessage(
+                    f"{skill.id}-result",
+                    call.id,
+                    (TextPart(skill.body),),
+                    author=builtin_tool_author("load_skill"),
+                    participant_id=member.id,
+                    loaded_skill_id=skill.id,
+                ),
+            ],
+        )
+
+    await load(root.id, primary, skills[0])
+    await load(root.id, peer, skills[1])
+    child_turn = await text_branch(store, root.id, "child")
+    await store.finish_turn(child_turn.id, status="finished")
+    child = await store.get(child_turn.session_id)
+    await load(root.id, primary, skills[3])
+    await load(child.id, child.agent_participant, skills[2])
+    nested_turn = await text_branch(store, child.id, "nested")
+    await load(child.id, child.agent_participant, skills[4])
+    await store.aclose()
+
+    reopened = SqliteSessionStore(store.db_path)
+    nested = await reopened.get(nested_turn.session_id)
+    loaded = LoadedSkills.from_history(nested.messages, nested.agent_participant, skills)
+    assert list(loaded.historical) == ["primary", "child"]
+    page = await reopened.list_messages(nested.id, 50)
+    assert tuple(page.items) == nested.messages
+    peer_result = next(message for message in nested.messages if message.id == "peer-result")
+    assert peer_result.text == skills[1].body and peer_result.loaded_skill_id == skills[1].id
+    rendered = view(
+        LogSnapshot(nested.messages, historical_count=len(nested.messages)),
+        nested.agent_participant,
+        loaded_skills=loaded,
+    )
+    assert not any(item.message.id.startswith(("peer-", "late-")) for item in rendered)
 
 
 async def test_upgrade_from_27_and_restore_verified_backup(tmp_path, monkeypatch):

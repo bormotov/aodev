@@ -725,6 +725,7 @@ class TurnRunner:
             can_read_resource=can_read_resource,
             workers=self._command_workers,
             settle_memory_saves=self._settle_memory_save,
+            resolve_compaction_skills=self._resolve_compaction_skills,
         )
 
     async def _start_text_turn(
@@ -1784,6 +1785,88 @@ class TurnRunner:
             ),
         )
 
+    async def _resolve_compaction_skills(
+        self, session: Session, user_id: str | None
+    ) -> tuple[Skill, ...]:
+        actor = session.agent_participant
+        if actor is None or session.agent is None:
+            return ()
+        agent = session.agent
+        backend = self._backends.get(agent.backend_id)
+        if backend is None or backend.capabilities.tool_mode is ToolMode.none:
+            return ()
+        roots = await self._plan_workspace_roots()
+        context = await session_skill_context(self._store, session, self._skill_context, roots)
+        agent, _ = await self._capture_membership_roles(agent, actor.role_ids, roots)
+        if self._board_edits_enabled and session.assignment is None and user_id is not None:
+            review_user = Author(HUMAN_KIND, user_id)
+        else:
+            review_user = None
+        tools = (
+            self._tools
+            if self._tools is not None
+            else build_tools(
+                backend,
+                self._workspace_root,
+                self._exec_enabled,
+                self._edit_enabled,
+                self._write_enabled,
+            )
+        )
+        effective, _ = await self._resolve_session_capabilities(
+            session, agent, context, backend, tools, actor.id, review_user=review_user
+        )
+        allowed = AgentLoop._allowed_tools(effective)
+        return effective.skills if allowed is None or allowed(LoadSkillTool.spec.name) else ()
+
+    async def _resolve_session_capabilities(
+        self,
+        session: Session,
+        agent: AgentConfig,
+        context: SkillContext,
+        backend: InferenceBackend,
+        tools: ToolRegistry,
+        participant_id: str,
+        *,
+        turn_id: str | None = None,
+        review_user: Author | None = None,
+    ) -> tuple[AgentConfig, ToolRegistry]:
+        return await resolve_turn_capabilities(
+            agent,
+            context,
+            backend,
+            tools,
+            self._integrations,
+            self._built_in_skill_roots,
+            memory_tools_service=self._memory_tools_service,
+            board_tools=await board_tools_for_turn(
+                self._store,
+                session,
+                backend.capabilities.tool_mode,
+                agent.id,
+                turn_id=turn_id,
+                task_types=self._board_types,
+                review_available=review_user is not None,
+                review_user=review_user,
+                history_enabled=self._board_history_enabled,
+                participant_id=participant_id,
+            ),
+            ask_user_eligible=(
+                self._user_input_guide_enabled
+                and self._user_input_store() is not None
+                and ask_user_available(
+                    None if session.assignment is not None else _HUMAN_INPUT,
+                    backend.capabilities.tool_mode,
+                )
+            ),
+            system_information_eligible=(
+                self._system_information_factory is not None
+                and agent.system_information_enabled
+                and backend.capabilities.tool_mode is not ToolMode.none
+            ),
+            session_id=session.id,
+        )
+
     async def _run_turn(
         self,
         state: _TurnState,
@@ -1883,37 +1966,15 @@ class TurnRunner:
                     self._write_enabled,
                     workspace=workspace,
                 )
-            agent, tools = await resolve_turn_capabilities(
+            agent, tools = await self._resolve_session_capabilities(
+                session,
                 agent,
                 context,
                 backend,
                 tools,
-                self._integrations,
-                self._built_in_skill_roots,
-                memory_tools_service=self._memory_tools_service,
-                board_tools=await board_tools_for_turn(
-                    self._store,
-                    session,
-                    backend.capabilities.tool_mode,
-                    agent.id,
-                    turn_id=state.turn.id,
-                    task_types=self._board_types,
-                    review_available=state.board_edit_user is not None,
-                    review_user=state.board_edit_user,
-                    history_enabled=self._board_history_enabled,
-                    participant_id=actor.id,
-                ),
-                ask_user_eligible=(
-                    self._user_input_guide_enabled
-                    and self._user_input_store() is not None
-                    and ask_user_available(human_input, backend.capabilities.tool_mode)
-                ),
-                system_information_eligible=(
-                    self._system_information_factory is not None
-                    and agent.system_information_enabled
-                    and backend.capabilities.tool_mode is not ToolMode.none
-                ),
-                session_id=session.id,
+                actor.id,
+                turn_id=state.turn.id,
+                review_user=state.board_edit_user,
             )
             turn_tools = None
             if (

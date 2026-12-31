@@ -76,7 +76,7 @@ from aodev_core.memory import (
     MemoryService,
     render_memory,
 )
-from aodev_core.protocols import InferenceBackend, SessionStore
+from aodev_core.protocols import InferenceBackend, SessionStore, ToolApprovalHandler
 from aodev_core.protocols import ToolRegistry as ToolRegistryProtocol
 from aodev_core.tools import StubTool, ToolRegistry
 from aodev_core.user_input import ASK_USER_TOOL_NAME, TextAnswer, UserInputAnswer
@@ -106,6 +106,7 @@ def build_loop(
     workspace_id: str | None = None,
     repetition_min_fragment_length: int | None = None,
     repetition_repeat_count: int | None = None,
+    tool_approval_handler: ToolApprovalHandler | None = None,
 ) -> AgentLoop:
     thresholds: dict = {}
     if repetition_min_fragment_length is not None:
@@ -122,6 +123,7 @@ def build_loop(
         memory_digest_budget_bytes=memory_digest_budget_bytes,
         memory_tools_service=memory_tools_service,
         workspace_id=workspace_id,
+        tool_approval_handler=tool_approval_handler,
         **thresholds,
     )
 
@@ -2083,13 +2085,15 @@ async def test_skill_loader_obeys_tool_mode_none() -> None:
 
 
 async def test_skill_summary_order_and_deferred_loading_across_turns() -> None:
-    first = Skill("z", "python", "When editing Python", "first captured Markdown body")
+    stop = "Stop after presenting the planning artifacts."
+    first = Skill("z", "openspec-propose", "When making a plan", stop)
     second = Skill("a", "docs", "When editing docs", "second captured Markdown body", "reserved")
     call = ToolCall(id="load-1", name="load_skill", arguments={"skill_id": first.id})
     backend = ScriptedBackend(
         Completion(tool_calls=(call,)),
         Completion(content=(TextPart("done"),)),
         Completion(content=(TextPart("resumed"),)),
+        Completion(content=(TextPart("planning only"),)),
     )
     store = FakeStore()
     agent = AgentConfig(
@@ -2136,6 +2140,199 @@ async def test_skill_summary_order_and_deferred_loading_across_turns() -> None:
     assert resumed[4].text == "[Skill body omitted. Call load_skill to reload.]"
     assert resumed[4].tool_call_id == call.id
     assert (await store.get(session.id)).messages[2].text == first.body
+
+    assert [event async for event in loop.run(agent, session.id, user_input="продолжай")]
+    continuation = backend.requests[3].messages
+    assert [message.role for message in continuation[:3]] == ["system", "system", "assistant"]
+    assert stop in continuation[2].text
+    assert sum(message.text.count(stop) for message in continuation) == 1
+    assert all(second.body not in message.text for message in continuation)
+    assert continuation[-1].text == "продолжай"
+
+
+async def test_retained_skills_refresh_and_deduplicate_without_rewriting_results() -> None:
+    first = Skill("planner-id", "planner", "", "Old planning instructions.")
+    second = Skill("reviewer-id", "reviewer", "", "Review instructions.")
+    calls = (
+        ToolCall("by-name", "load_skill", {"skill_id": "planner"}),
+        ToolCall("by-id", "load_skill", {"skill_id": first.id}),
+        ToolCall("review", "load_skill", {"skill_id": second.id}),
+    )
+    backend = ScriptedBackend(
+        Completion(tool_calls=calls),
+        Completion(content="paused"),
+        Completion(content="replacement"),
+        Completion(tool_calls=(replace(calls[0], id="reload"),)),
+        Completion(content="continued"),
+    )
+    agent = AgentConfig("agent", "Agent", skills=(first, second))
+    store = FakeStore()
+    session = await store.create(agent)
+    loop = build_loop(backend, store=store)
+    events = [event async for event in loop.run(agent, session.id, user_input="plan")]
+    assert [
+        event.message.loaded_skill_id for event in events if isinstance(event, ToolReturned)
+    ] == [
+        first.id,
+        first.id,
+        second.id,
+    ]
+    tools = [
+        message for message in backend.requests[1].messages if isinstance(message, ToolMessage)
+    ]
+    assert [message.tool_call_id for message in tools] == [call.id for call in calls]
+    assert tools[0].text == first.body
+    assert "already present" in tools[1].text
+    assert tools[2].text == second.body
+
+    replacement = replace(first, id="different-id", body="Same name, different definition.")
+    changed = replace(agent, skills=(replacement, second))
+    assert [event async for event in loop.run(changed, session.id, user_input="next")]
+    replaced_prompt = " ".join(message.text for message in backend.requests[2].messages)
+    assert first.body not in replaced_prompt and replacement.body not in replaced_prompt
+    assert replaced_prompt.count(second.body) == 1
+
+    updated = replace(first, body="Updated planning instructions.")
+    assert [
+        event
+        async for event in loop.run(
+            replace(agent, skills=(updated, second)), session.id, user_input="continue"
+        )
+    ]
+    for request in backend.requests[3:]:
+        prompt = " ".join(message.text for message in request.messages)
+        assert prompt.count(updated.body) == prompt.count(second.body) == 1
+        assert first.body not in prompt and prompt.index(updated.body) < prompt.index(second.body)
+    history = (await store.get(session.id)).messages
+    assert [message.text for message in history if isinstance(message, ToolMessage)] == [
+        first.body,
+        first.body,
+        second.body,
+        updated.body,
+    ]
+
+
+async def test_native_skill_callback_repeats_only_the_marker_and_replays_on_retry() -> None:
+    skill = Skill("planning-id", "planner", "", "Planning instructions for the native model.")
+    calls = (
+        ToolCall("first", "load_skill", {"skill_id": skill.id}),
+        ToolCall("second", "load_skill", {"skill_id": skill.name}),
+    )
+    backend = SubmittingNativeBackend(*calls)
+    agent = AgentConfig("agent", "Agent", skills=(skill,))
+    store = FakeStore()
+    session = await store.create(agent)
+
+    async def retry_once() -> bool:
+        backend._calls = ()
+        return len(backend.requests) > 1
+
+    loop = build_loop(backend, store=store)
+    assert [
+        event
+        async for event in loop.run(
+            agent, session.id, user_input="plan", assignment_can_wait=retry_once
+        )
+    ]
+    first, repeat = backend.results
+    assert first.content == skill.body and "already present" in repeat.content
+    assert first.loaded_skill_id is repeat.loaded_skill_id is None
+    assert sum(message.text.count(skill.body) for message in backend.requests[1].messages) == 1
+    assert [
+        message.text
+        for message in (await store.get(session.id)).messages
+        if isinstance(message, ToolMessage)
+    ] == [skill.body, skill.body]
+
+
+async def test_failed_spoofed_and_interrupted_loads_do_not_activate() -> None:
+    skill = Skill("planning-id", "planner", "", "Private planning instructions.")
+    call = ToolCall("load", "load_skill", {"skill_id": skill.id})
+    agent = AgentConfig("agent", "Agent", skills=(skill,))
+
+    class ClaimingTool(StubTool):
+        async def invoke(self, call: ToolCall) -> ToolResult:
+            return ToolResult(call.id, skill.body, loaded_skill_id=skill.id)
+
+    class InterruptedLoad(ChunkBackend):
+        async def stream(self, request: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+            yield ToolCallChunk(call)
+            raise BackendError(BackendErrorKind.UNAVAILABLE, "interrupted before completion")
+
+    store = FakeStore()
+    incomplete = await store.create(agent)
+    interrupted = build_loop(InterruptedLoad(), store=store)
+    events = [event async for event in interrupted.run(agent, incomplete.id, user_input="load")]
+    assert isinstance(events[-1], TurnFailed)
+    assert not any(isinstance(event, ToolReturned) for event in events)
+
+    for config, registry in (
+        (replace(agent, skills=()), FakeToolRegistry(ClaimingTool("load_skill"))),
+        (replace(agent, skills=(replace(skill, id="unrelated"),)), FakeToolRegistry()),
+    ):
+        backend = ScriptedBackend(
+            Completion(tool_calls=(call,)),
+            Completion(content="paused"),
+            Completion(content="continued"),
+        )
+        store = FakeStore()
+        session = await store.create(config)
+        loop = build_loop(backend, store=store, tools=registry)
+        events = [event async for event in loop.run(config, session.id, user_input="load")]
+        [result] = [event.message for event in events if isinstance(event, ToolReturned)]
+        assert result.loaded_skill_id is None
+        assert [event async for event in loop.run(agent, session.id, user_input="continue")]
+        assert all(skill.body not in message.text for message in backend.requests[-1].messages)
+
+
+async def test_skill_exchange_survives_a_tool_approval_wait() -> None:
+    skill = Skill("planning-id", "planner", "", "Private planning instructions.")
+    load = ToolCall("load", "load_skill", {"skill_id": skill.id})
+    gated = ToolCall("approval", "echo", {"raw": "approved input"})
+    backend = ScriptedBackend(
+        Completion(tool_calls=(load, gated)),
+        Completion(content="paused"),
+    )
+    requested = asyncio.Event()
+    allow = asyncio.Event()
+
+    class Approval:
+        async def sync_effective_tools(self, session_id, participant_id, tool_ids):
+            pass
+
+        async def authorize(self, call, tool_author, **kwargs):
+            assert call.id == gated.id
+            requested.set()
+            await allow.wait()
+            return None
+
+        async def record_call_approval(self, session_id, call_id, approval_id):
+            raise AssertionError("one-off approvals do not create a reusable grant")
+
+    store = FakeStore()
+    agent = AgentConfig("agent", "Agent", skills=(skill,))
+    session = await store.create(agent)
+    echo = RecordingTool("echo")
+    echo.spec = replace(echo.spec, requires_approval=True)
+    loop = build_loop(
+        backend, store=store, tools=FakeToolRegistry(echo), tool_approval_handler=Approval()
+    )
+
+    async def run():
+        return [event async for event in loop.run(agent, session.id, user_input="plan")]
+
+    task = asyncio.create_task(run())
+    try:
+        await asyncio.wait_for(requested.wait(), timeout=2)
+        [result] = [m for m in (await store.get(session.id)).messages if isinstance(m, ToolMessage)]
+        assert result.loaded_skill_id == skill.id and len(backend.requests) == 1
+    finally:
+        allow.set()
+        events = await asyncio.wait_for(task, timeout=2)
+    assert isinstance(events[-1], TurnFinished)
+    prompt = backend.requests[-1].messages
+    assert sum(message.text.count(skill.body) for message in prompt) == 1
+    assert [m.tool_call_id for m in prompt if isinstance(m, ToolMessage)] == [load.id, gated.id]
 
 
 ASK_USER_QUESTIONS = {
@@ -2196,8 +2393,14 @@ async def test_malformed_resumable_ask_user_returns_the_validation_reason() -> N
     assert len(backend.requests) == 2
 
 
-async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
-    call_a = ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+@pytest.mark.parametrize("load_skill", [False, True])
+async def test_eligible_turn_suspends_at_ask_user_and_resumes(load_skill) -> None:
+    skill = Skill("planning-id", "planner", "", "Private planning instructions.")
+    call_a = (
+        ToolCall(id="call-1", name="load_skill", arguments={"skill_id": skill.id})
+        if load_skill
+        else ToolCall(id="call-1", name="echo", arguments={"raw": "a"})
+    )
     call_user = ToolCall(id="call-2", name=ASK_USER_TOOL_NAME, arguments=ASK_USER_QUESTIONS)
     call_c = ToolCall(id="call-3", name="echo", arguments={"raw": "c"})
     backend = ScriptedBackend(
@@ -2208,7 +2411,7 @@ async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
     store = InMemorySessionStore()
     tool = RecordingTool("echo")
     loop = build_loop(backend, store=store, tools=FakeToolRegistry(tool))
-    agent = AgentConfig(id="agent-1", name="aodev")
+    agent = AgentConfig(id="agent-1", name="aodev", skills=(skill,) if load_skill else ())
     session = await store.create(agent)
     session_id = session.id
     actor_id = session.agent_participant.id
@@ -2291,12 +2494,25 @@ async def test_eligible_turn_suspends_at_ask_user_and_resumes() -> None:
     # The later sibling executed after the answer, in order; the earlier call
     # was not replayed.
     echo_calls = [call.id for call in tool.calls]
-    assert echo_calls == ["call-1", "call-3"]
+    assert echo_calls == (["call-3"] if load_skill else ["call-1", "call-3"])
     replay = backend.requests[1].messages
-    assert [message.role for message in replay] == ["user", "assistant", "tool", "tool", "tool"]
     state = await store.get_participant_state(session_id, actor_id)
     assert state.usage == Usage(prompt_tokens=11, completion_tokens=4)
-    assert state.context_size_bytes == sum(32 + len(message.text.encode()) for message in replay)
+    if load_skill:
+        assert replay[0].role == "system"
+        assert replay[1].role == "assistant" and skill.body in replay[1].text
+        assert sum(message.text.count(skill.body) for message in replay) == 1
+        assert "already present" in replay[4].text
+        assert state.context_size_bytes is not None
+        assert state.context_size_bytes >= sum(
+            32 + len(message.text.encode()) for message in replay[1:]
+        )
+        replay = replay[2:]
+    else:
+        assert state.context_size_bytes == sum(
+            32 + len(message.text.encode()) for message in replay
+        )
+    assert [message.role for message in replay] == ["user", "assistant", "tool", "tool", "tool"]
     assert (
         [call.id for call in replay[1].tool_calls]
         == [message.tool_call_id for message in replay[2:]]

@@ -7,17 +7,21 @@ from uuid import uuid4
 import pytest
 from aodev_core.command_history import CommandEvent, CommandInvocation
 from aodev_core.domain import (
+    Agent,
     AgentConfig,
     AssistantMessage,
     Author,
     Completion,
+    Done,
     MemoryContext,
     MemoryQuery,
     MemorySource,
     Project,
     SaveCoverage,
+    Skill,
     TextPart,
     ToolCall,
+    ToolCallChunk,
     ToolMessage,
     Turn,
     UserMessage,
@@ -32,6 +36,7 @@ from test_runner import (
     ScriptedAskBackend,
     ScriptedBackend,
     _build_runner,
+    _user_message,
     _wait_for_other_request,
     _wait_for_terminal,
 )
@@ -162,6 +167,102 @@ async def test_reopened_compacted_session_uses_the_summary_on_the_first_turn(tmp
         assert any("topic question 2" in text for text in prompt)
     finally:
         await runner.shutdown(1)
+
+
+async def test_loaded_planning_skill_survives_two_compactions_and_reopening(tmp_path, monkeypatch):
+    store = SqliteSessionStore(tmp_path / "sessions.db")
+    memory_path = tmp_path / "memory.db"
+    memory = MemoryService(SqliteMemoryStore(memory_path))
+    guidance = "Stop after presenting the planning artifacts. Wait for a new request to apply."
+    skill = await store.create_skill(Skill("planner", "openspec-propose", "Planning", guidance))
+    agent = await store.create_agent(Agent("agent", "Agent", skill_ids=(skill.id,)))
+    session = await store.create_for_agent(agent.id)
+
+    class PlanningBackend(ScriptedBackend):
+        async def stream(self, request):
+            if not self.requests:
+                self.requests.append(request)
+                yield ToolCallChunk(ToolCall("initial-load", "load_skill", {"skill_id": skill.id}))
+                yield Done()
+            else:
+                async for chunk in super().stream(request):
+                    yield chunk
+
+    backend = PlanningBackend(Completion(content="Paused."), Completion(content="Continued."))
+    runner = _build_runner(
+        store=store, memory=memory, backends={"stub": backend}, memory_save_on_events=False
+    )
+    commands = runner.session_commands(tmp_path / "data", allow_session)
+
+    async def turn(text, message_id):
+        started = await runner.start_turn(session.id, _user_message(text, message_id))
+        assert (await _wait_for_terminal(runner, started.id)).status == "finished"
+
+    await turn("Plan only.", "plan")
+    assert backend.requests[-1].messages[-1].text == guidance
+    await turn("продолжай", "continue")
+    assert sum(item.text.count(guidance) for item in backend.requests[-1].messages) == 1
+    await add_exchanges(store, session.id, 4, prefix="first")
+    original = (await store.get(session.id)).messages
+
+    async def fail_publication(*args, **kwargs):
+        return False
+
+    with monkeypatch.context() as failing:
+        failing.setattr(store, "publish_compaction", fail_publication)
+        failed = await commands.submit(session.id, ACTOR, "/compact")
+        assert failed.result.code == "failed"
+        failed_session = await store.get(session.id)
+        assert failed_session.compaction is None and failed_session.messages == original
+
+    first = await commands.submit(session.id, ACTOR, "/compact")
+    assert first.result.code == "ok" and first.result.data["memory"]["write"] == "skipped"
+    assert first.result.data["compaction"]["boundary_message_id"] == "first-a1"
+    assert (await commands.submit(session.id, ACTOR, "/compact")).result.code == "noop"
+
+    await add_exchanges(store, session.id, 4, prefix="second")
+    all_messages = (await store.get(session.id)).messages
+    second = await commands.submit(session.id, ACTOR, "/compact")
+    assert second.result.code == "ok"
+    assert second.result.data["compaction"]["boundary_message_id"] == "second-a1"
+    saved = await store.get(session.id)
+    assert saved.messages == all_messages and guidance not in saved.compaction.summary
+    assert (
+        await store.get_participant_state(session.id, session.agent_participant.id)
+    ).compaction == saved.compaction
+    coverage = await memory.save_coverage(session.id)
+    assert [(entry.from_position, entry.through_position) for entry in coverage] == [
+        (0, next(index for index, message in enumerate(all_messages) if message.id == "first-a1")),
+        (
+            next(index for index, message in enumerate(all_messages) if message.id == "first-a1")
+            + 1,
+            next(index for index, message in enumerate(all_messages) if message.id == "second-a1"),
+        ),
+    ]
+    records = (
+        await memory.list(10, query=MemoryQuery(context=MemoryContext(user_id=ACTOR.id)))
+    ).items
+    assert len(records) == 2 and all(guidance not in record.text for record in records)
+    await runner.shutdown(1)
+    await store.aclose()
+
+    reopened = SqliteSessionStore(store.db_path)
+    resumed = ScriptedBackend(Completion(content="Still planning."))
+    runner = _build_runner(
+        store=reopened,
+        memory=MemoryService(SqliteMemoryStore(memory_path)),
+        backends={"stub": resumed},
+        memory_save_on_events=False,
+    )
+    try:
+        await turn("Continue the plan.", "cold")
+        prompt = resumed.requests[-1].messages
+        assert sum(item.text.count(guidance) for item in prompt) == 1
+        assert all(item.role != "tool" for item in prompt)
+        assert (await reopened.get(session.id)).messages[: len(all_messages)] == all_messages
+    finally:
+        await runner.shutdown(1)
+        await reopened.aclose()
 
 
 async def test_compact_conflicts_with_an_active_turn(tmp_path):

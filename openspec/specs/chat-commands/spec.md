@@ -250,7 +250,7 @@ New template turns SHALL persist the command line and display annotations with t
 - **AND** command invocation history, command events, and invocation receipts continue to omit raw command arguments and the original template command line
 
 ### Requirement: Compact the acting participant's context
-Explicit compaction SHALL use the same participant view as generation for summary input and before-and-after context size comparisons. It SHALL preserve complete exchanges and keep boundary IDs and memory coverage positions tied to the original committed transcript. Existing single-agent compaction outcomes SHALL remain unchanged.
+Explicit compaction SHALL use the same participant view as generation for summary input and before-and-after context size comparisons. It SHALL preserve complete exchanges and keep boundary IDs and memory coverage positions tied to the original committed transcript. Eligible loaded Skills SHALL survive independently of summary text. Count them once on both sides. Unaffected single-agent outcomes SHALL remain unchanged.
 
 #### Scenario: Summarize a projected prefix
 - **WHEN** an older prefix includes a user's input and another agent's visible reply, reasoning and private tool activity
@@ -261,6 +261,23 @@ Explicit compaction SHALL use the same participant view as generation for summar
 - **WHEN** filtering or grouping changes the number of messages in the view
 - **THEN** a successful compaction records the original last covered message ID and source positions
 - **AND** replay shows the summary once followed by the retained view without splitting a tool exchange
+
+#### Scenario: Load before the boundary
+
+- **WHEN** a successful load falls entirely inside the removed prefix and the same participant continues after two successive compactions and restart
+- **THEN** the next request contains the full eligible current body exactly once even if the summary never mentions it
+- **AND** the removed exchange stays outside replay and the retained body is not inserted into the summary or persistent memory
+
+#### Scenario: Load on both sides
+
+- **WHEN** a Skill was loaded before the boundary and loaded again in the retained suffix
+- **THEN** the projected request contains one copy, complete suffix exchanges and no invented tool results
+- **AND** the participant's retained instructions remain independent of other participants' checkpoints
+
+#### Scenario: No real reduction
+
+- **WHEN** the candidate context including retained instructions is no smaller than the current projection
+- **THEN** compaction remains a no-op and does not drop instructions to make the candidate fit
 
 ### Requirement: Participant checkpoint publication
 Explicit compaction SHALL read and replace only the acting participant's summary and boundary, committing them with the success event. It SHALL retain the session reservation rules, original transcript, memory coverage and single-agent outcomes.

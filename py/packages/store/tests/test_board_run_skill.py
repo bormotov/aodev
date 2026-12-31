@@ -135,9 +135,9 @@ async def test_v53_run_upgrade_preserves_fingerprint_and_verified_backup(tmp_pat
         broken.setattr(
             sqlite_store,
             "MIGRATIONS",
-            (
-                *sqlite_store.MIGRATIONS[:-1],
-                (54, sqlite_store.MIGRATIONS[-1][1] + " SELECT no_such_column;"),
+            tuple(
+                (version, sql + " SELECT no_such_column;" if version == 54 else sql)
+                for version, sql in sqlite_store.MIGRATIONS
             ),
         )
         with pytest.raises(sqlite3.OperationalError, match="no_such_column"):
@@ -166,7 +166,7 @@ async def test_v53_run_upgrade_preserves_fingerprint_and_verified_backup(tmp_pat
         assert (await reopened.list_card_results(*SCOPE, card.id)).items == (result.result,)
     assert backup.read_bytes() == backup_bytes
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (54,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (sqlite_store.SCHEMA_VERSION,)
         assert conn.execute("SELECT skill_ref, skill_name FROM project_board_runs").fetchone() == (
             None,
             None,
@@ -174,6 +174,6 @@ async def test_v53_run_upgrade_preserves_fingerprint_and_verified_backup(tmp_pat
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("UPDATE project_board_runs SET skill_ref = '/first'")
         conn.rollback()
-        conn.execute("PRAGMA user_version = 55")
+        conn.execute(f"PRAGMA user_version = {sqlite_store.SCHEMA_VERSION + 1}")
     with pytest.raises(StorageError, match="newer"):
         await SqliteSessionStore(path).get(launched.session_id)
