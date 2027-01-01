@@ -263,6 +263,17 @@ def test_admitted_skill_stays_an_ordinary_message_across_compaction_and_restart(
         } == {"Shared": "workspace", "Second": "global"}
         assert after_load.messages[-1].role == "tool"
         assert after_load.messages[-1].text == PLANNING_GUIDANCE
+        live_marker = "Current project task assignments (quoted data):\n"
+        for request in (follow_up_request, after_load):
+            [assignment] = next(
+                json.JSONDecoder().raw_decode(item.text.split(live_marker, 1)[1])[0]
+                for item in request.messages
+                if item.role == "system" and live_marker in item.text
+            )
+            assert assignment["card_id"] == card.id
+            assert assignment["worker_id"] == run["worker_id"]
+            assert assignment["assigned_to_you"] and not assignment["admitted_for_input"]
+            assert not any(marker in item.text for item in request.messages)
         assert PLANNING_GUIDANCE in events and "loaded_skill_id" not in events
         history = client.get(session + "/messages").json()["items"]
         [result] = [item for item in history if item["role"] == "tool"]

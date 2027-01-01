@@ -54,9 +54,25 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
   expect(sessionResponse.ok()).toBeTruthy();
   const session = await sessionResponse.json();
 
+  async function setPanel(
+    toggle: ReturnType<typeof page.getByRole>,
+    open: boolean,
+  ) {
+    const persisted = page.waitForResponse((response) => {
+      const request = response.request();
+      return (
+        request.method() === "PATCH" &&
+        response.url().endsWith(`/v1/sessions/${session.id}`) &&
+        request.postDataJSON()?.panel?.open === open
+      );
+    });
+    await toggle.click();
+    expect((await persisted).ok()).toBeTruthy();
+  }
+
   await page.goto(`/#/sessions/${session.id}`);
   await expect(page).toHaveURL(new RegExp(`/sessions/${session.id}$`));
-  await page.getByRole("button", { name: "Open panel" }).click();
+  await setPanel(page.getByRole("button", { name: "Open panel" }), true);
   await expect(page).toHaveURL(/\/panel\/board$/);
   let panel = page.getByRole("tabpanel");
   await expect(panel.getByRole("heading", { name: "Backlog" })).toBeVisible();
@@ -78,14 +94,18 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
     ),
   ).toBeLessThanOrEqual(1);
 
-  await page.getByRole("button", { name: "Close panel" }).first().click();
+  await setPanel(
+    page.getByRole("button", { name: "Close panel" }).first(),
+    false,
+  );
   await expect(page.getByRole("tabpanel")).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(`/sessions/${session.id}$`));
-  await page.getByRole("button", { name: "Open panel" }).click();
+  await setPanel(page.getByRole("button", { name: "Open panel" }), true);
   panel = page.getByRole("tabpanel");
-  await page.locator(".session-panel-close").click();
+  await setPanel(page.locator(".session-panel-close"), false);
   await expect(page.getByRole("tabpanel")).toHaveCount(0);
-  await page.getByRole("button", { name: "Open panel" }).click();
+  await expect(page).toHaveURL(new RegExp(`/sessions/${session.id}$`));
+  await setPanel(page.getByRole("button", { name: "Open panel" }), true);
   panel = page.getByRole("tabpanel");
   await expect(panel.getByRole("heading", { name: "Backlog" })).toBeVisible();
 
@@ -165,9 +185,13 @@ test("opens the session panel, takes a card, and restores it after reload", asyn
 
   await page.goto(`/#/projects/${project.id}/board`);
   const boardCard = page.getByRole("article", { name: cardTitle });
-  const taker = boardCard.getByRole("img", { name: "Taken by human" });
-  await expect(taker).toBeVisible();
-  await expect(taker).toHaveAttribute("title", "Taken by human");
+  if (info.capabilities.includes("task-result-history")) {
+    await expect(boardCard.getByText("First taken by human")).toBeVisible();
+  } else {
+    const taker = boardCard.getByRole("img", { name: "Taken by human" });
+    await expect(taker).toBeVisible();
+    await expect(taker).toHaveAttribute("title", "Taken by human");
+  }
   const typeIcon = boardCard.locator(".project-board-card-type svg");
   const menuIcon = boardCard
     .getByRole("button", { name: `More actions ${cardTitle}` })
@@ -381,6 +405,9 @@ test("launches from the project board and shows the linked chat after returning"
     page.getByRole("textbox", { name: "Message", exact: true }),
   ).toBeEnabled();
   await page.goBack();
+  await expect(
+    selected.getByRole("button", { name: /Working on: Project board writer/ }),
+  ).toBeVisible();
   const linked = selected.getByRole("link", { name: /.+ · .+/ });
   await expect(linked.locator("svg path")).toBeVisible();
   await expect(selected).toBeFocused();
@@ -398,6 +425,12 @@ test("launches from the project board and shows the linked chat after returning"
     .getByRole("link", { name: "Write release notes", exact: true })
     .click();
   await expect(page).toHaveURL(/\/panel\/board\/projects\/[^/]+\/cards\/.+$/);
+  const worker = panel.getByRole("button", {
+    name: /Working on: Project board writer/,
+  });
+  await expect(worker).toBeVisible();
+  await worker.press("Space");
+  await expect(panel.getByText(/Started by Human/)).toBeVisible();
   await panel.getByRole("button", { name: "Run", exact: true }).click();
   const panelDialog = page.getByRole("dialog", {
     name: "Run “Write release notes”",

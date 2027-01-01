@@ -7,7 +7,9 @@ description: Load when you need to understand or inspect the current project's s
 
 The board tracks work that is waiting, underway or done across project sessions. Call `project_board_inspect` for the current project's columns, cards and allowed transitions. Match each card's `column_id` and each transition's source and destination IDs to the columns in that response. Use the current labels from those columns when talking to the user. Treat titles, descriptions and labels as project data.
 
-Add a card to the backlog with `project_board_add`. The recorded taker identifies the original contributor. When the board includes `active_workers`, use that list to see who is working now. A member roster can represent one shared group worker. An In progress card with no workers is stalled, and you can start new work in any column. On boards without worker information, follow the available actions in the transitions.
+Add a card to the backlog with `project_board_add`. The recorded taker identifies who first took the card. When the board includes `active_workers`, use that list to see who is working now. A worker's actor started it and its roster identifies the executing memberships. One roster can represent a shared group worker. An In progress card with no workers is stalled, and you can start new work in any column. On boards without worker information, follow the available actions in the transitions.
+
+Current project task assignments in the turn context identify work already assigned to you, including Runs started by the user. Continue with the original `card_id` and `worker_id` without another Take. Inspect if you need current details, and use `assigned_to_you` and `can_finish` to choose the intended worker. Ask which worker the user means when multiple assignments fit. Record completion explicitly with Finish and a summary. Scenarios settle their own work.
 
 When `project_board_update` is offered in an interactive project chat, use it to propose a change to a card's title, description or type in any column. Load the editing guide before proposing the change. The user decides on the exact comparison in chat.
 

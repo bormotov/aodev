@@ -242,7 +242,9 @@ test("records a failed Take into chat, shows stalled work and recovers by new wo
   await panel.getByRole("button", { name: "Take", exact: true }).click();
   await recover;
   await expect(panel.getByText("No active workers")).toHaveCount(0);
-  await expect(panel.getByText("1 active worker")).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: /1 active worker/ }),
+  ).toBeVisible();
   await expect(panel.getByText("Failed", { exact: true })).toBeVisible();
 });
 
@@ -383,7 +385,9 @@ test("counts a group launch once and finishes it explicitly through an agent too
   );
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(panel.getByText("In progress", { exact: true })).toBeVisible();
-  await expect(panel.getByText("1 active worker")).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: /1 active worker/ }),
+  ).toBeVisible();
   await expect(panel.getByText(summary)).toBeVisible();
 
   await page.goto(`/#/projects/${project.id}/board/cards/${card.id}`);

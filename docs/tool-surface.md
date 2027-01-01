@@ -128,3 +128,19 @@ when a call has no server label, so legacy calls remain visible.
 6. Update the devtools policy entries for added or removed tools and run `just api-lint`,
    `just py-lint`, `just py-test`, the WebUI checks when labels change and `just docs-memory` with
    `just docs-memory-check`.
+
+## Project board assignments
+
+Current project task assignments in model requests include the original card
+and worker IDs, the current card state, the initiator and the executing roster.
+The admission brief and its result snapshot stay fixed. Later turns carry the
+live assignment without repeating its result history. Call
+`project_board_inspect` for current card details or page an admitted worker's
+result snapshot using its worker ID.
+
+Continue assigned work with the original IDs. `project_board_take` reports
+`reused: true` for a sole matching ordinary assignment and reports candidate
+workers when several match. Use `assigned_to_you` and `can_finish` to identify
+eligible work. Clarify an ambiguous target before calling
+`project_board_finish` with the exact IDs and a nonblank summary. Ordinary
+replies leave work active, and scenarios complete through their own workflow.

@@ -418,6 +418,9 @@ export const text = {
   boardWorkerOriginTakeIntoChat: "Take into chat",
   boardWorkerOriginRun: "Run",
   boardWorkerScenario: "Scenario run",
+  boardWorkingOn: (executor: string) => `Working on: ${executor}`,
+  boardStartedBy: (initiator: string) => `Started by ${initiator}`,
+  boardWorkerReference: (id: string) => `Worker ${id}`,
   boardWorkerActor: (kind: string, id: string) =>
     kind === "human"
       ? `Human ${id}`
@@ -493,8 +496,8 @@ export const text = {
   boardResultFailed: "Failed",
   boardResultCancelled: "Cancelled",
   boardResultBy: (actor: string) => `By ${actor}`,
-  boardResultWorker: (actor: string, origin: string) =>
-    `Started by ${actor} · ${origin}`,
+  boardResultWorker: (executor: string, origin: string) =>
+    `Worked on by ${executor} · ${origin}`,
   boardResultDocument: (kind: string) =>
     kind === "review"
       ? "Review document"
@@ -676,6 +679,8 @@ export const text = {
   removeBoardRunAgent: "Remove agent",
   boardCardTaker: (kind: string, name?: string) =>
     name ? `Taken by ${kind} (${name})` : `Taken by ${kind}`,
+  boardCardFirstTaker: (kind: string, name?: string) =>
+    name ? `First taken by ${kind} (${name})` : `First taken by ${kind}`,
   renameBoardColumn: (label: string) => `Rename column “${label}”`,
   boardColumnLabel: "Column name",
   noBoardCards: "No cards.",

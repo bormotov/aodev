@@ -21,10 +21,14 @@ explicit Add and Remove controls and show the allowed member count. Explain a bl
 the disabled Run action. Keep retry errors and stale type conflicts beside the dialog controls;
 history links must identify unavailable chats without presenting dead links. Gate Ideas on
 `scenario-runs-ideas`, Review on `scenario-runs-review` and Debate on `scenario-runs-debate`;
-omit unsupported scenario controls and fields. With `task-result-history`, show active worker counts
-and expandable rosters separately from the historical taker, mark only zero-worker In progress cards
+omit unsupported scenario controls and fields. With `task-result-history`, show a sole executor
+on the collapsed card and count each group as one worker. Show the ordered roster, origin, start
+time, available chat and any distinct initiator in the expanded details. Keep the first taker
+secondary and label the result author separately. Mark only zero-worker In progress cards
 as **No active workers**, and use the shared Finish dialog with explicit target selection, a required
-summary, Finish before Cancel and conflict text preservation. Keep results newest first with textual
+summary, Finish before Cancel and conflict text preservation. Identify Finish choices by executor,
+origin and start time. Use a short distinguishing worker ID when those labels coincide.
+Keep results newest first with textual
 outcomes, attribution, summaries and separate accessible document and conversation access; load
 history only on expansion and preserve legacy direct Finish without inferring worker or history UI. For Review, keep the holder and round-limit
 controls beside the participant picker, require a holder after removals and keep the attachment

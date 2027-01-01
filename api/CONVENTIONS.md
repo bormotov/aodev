@@ -271,7 +271,13 @@ This also applies when `aodev run` or `aodev chat` continues a project session.
 Use `project_board_inspect` to get the current column labels, card IDs and
 transitions. Use `project_board_add` with a creation identifier and title,
 then `project_board_take` or `project_board_finish` with a card ID as the
-workflow allows. The taker on an agent tool call is the active agent. Eligible
+workflow allows. With `task-result-history`, an agent Take reuses the sole active
+ordinary worker assigned to its membership on that card in the same session.
+The result reports `reused`, and reuse preserves the worker, its original
+session origin and the board event sequence. Multiple matches return worker
+choices. Scenario-controlled assignments cannot be retaken or manually
+finished. A fresh Take records the acting agent, and an explicit human Take
+starts separate work. Eligible
 turns with the bundled Skills can load `working-with-project-board` and the
 individual add, take and finish guides through `load_skill`.
 

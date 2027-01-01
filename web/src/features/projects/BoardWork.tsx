@@ -12,7 +12,9 @@ import {
   type BoardWorker,
   boardActorLabel,
   boardWorkerIdentity,
+  boardWorkerInitiator,
   boardWorkerOriginLabel,
+  boardWorkerTime,
 } from "./boardPresentation";
 import { RequestedSkill } from "./RequestedSkill";
 import { ScenarioResultDisclosure } from "./ScenarioResult";
@@ -21,22 +23,18 @@ import { boardAccessError, useBoardCardResults } from "./useProjectBoard";
 const defaultSessionHref = (sessionId: string) =>
   routeHref({ name: "session", sessionId });
 
-function formatTime(value: string): string {
-  return new Date(value).toLocaleString();
-}
-
 function sessionAvailable(
   item: Pick<BoardCardResult | BoardWorker, "session_id" | "session_available">,
 ): boolean {
   return item.session_available !== false;
 }
 
-function WorkerSessionLink({
+export function WorkerSessionLink({
   worker,
-  sessionHref,
+  sessionHref = defaultSessionHref,
 }: {
   worker: BoardWorker;
-  sessionHref: (id: string) => string;
+  sessionHref?: (id: string) => string;
 }) {
   if (!worker.session_id) return null;
   if (!sessionAvailable(worker)) {
@@ -66,6 +64,10 @@ export function BoardWorkStatus({
     );
   }
   if (!workers?.length) return null;
+  const individual =
+    workers.length === 1 && (workers[0].roster?.length ?? 0) <= 1
+      ? boardWorkerIdentity(workers[0])
+      : undefined;
   return (
     <section className="board-workers" aria-label={ui.boardActiveWorkers}>
       <button
@@ -78,30 +80,35 @@ export function BoardWorkStatus({
         <MaterialSymbol name="pan_tool_alt" size={16} />
         <strong className="board-worker-count">{workers.length}</strong>{" "}
         <span>{ui.boardActiveWorkerUnit(workers.length)}</span>
+        {individual && <span>{ui.boardWorkingOn(individual)}</span>}
       </button>
       <div id={id} hidden={!open}>
         {open && (
           <ul className="board-worker-list">
-            {workers.map((worker) => (
-              <li key={worker.id} className="board-worker-item">
-                <div className="board-worker-summary">
-                  <strong>{boardWorkerIdentity(worker)}</strong>
-                  <span>{boardWorkerOriginLabel(worker.origin)}</span>
-                  {worker.scenario_controlled && (
-                    <Badge tone="info">{ui.boardWorkerScenario}</Badge>
-                  )}
-                </div>
-                <div className="board-worker-meta">
-                  <time dateTime={worker.started_at}>
-                    {formatTime(worker.started_at)}
-                  </time>
-                  <WorkerSessionLink
-                    worker={worker}
-                    sessionHref={sessionHref}
-                  />
-                </div>
-              </li>
-            ))}
+            {workers.map((worker) => {
+              const initiator = boardWorkerInitiator(worker);
+              return (
+                <li key={worker.id} className="board-worker-item">
+                  <div className="board-worker-summary">
+                    <strong>{boardWorkerIdentity(worker)}</strong>
+                    <span>{boardWorkerOriginLabel(worker.origin)}</span>
+                    {worker.scenario_controlled && (
+                      <Badge tone="info">{ui.boardWorkerScenario}</Badge>
+                    )}
+                  </div>
+                  <div className="board-worker-meta">
+                    <time dateTime={worker.started_at}>
+                      {boardWorkerTime(worker.started_at)}
+                    </time>
+                    {initiator && <span>{ui.boardStartedBy(initiator)}</span>}
+                    <WorkerSessionLink
+                      worker={worker}
+                      sessionHref={sessionHref}
+                    />
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -145,6 +152,7 @@ function BoardResultItem({
   cardHref: (id: string) => string;
   sessionHref: (id: string) => string;
 }) {
+  const initiator = result.worker && boardWorkerInitiator(result.worker);
   return (
     <li className="board-result-item" data-outcome={result.outcome}>
       <div className="board-result-heading">
@@ -152,7 +160,7 @@ function BoardResultItem({
           {resultOutcomeLabel(result.outcome)}
         </Badge>
         <time dateTime={result.created_at}>
-          {formatTime(result.created_at)}
+          {boardWorkerTime(result.created_at)}
         </time>
       </div>
       <div className="board-result-attribution">
@@ -167,6 +175,7 @@ function BoardResultItem({
             )}
           </span>
         )}
+        {initiator && <span>{ui.boardStartedBy(initiator)}</span>}
       </div>
       {(result.skill_name || result.skill_ref) && (
         <div className="board-result-skill">

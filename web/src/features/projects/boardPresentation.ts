@@ -46,13 +46,49 @@ export function boardActorLabel(author: { kind: string; id: string }): string {
 }
 
 export function boardWorkerIdentity(worker: BoardWorker): string {
-  const parts: string[] = [];
-  if (worker.actor) parts.push(boardActorLabel(worker.actor));
   if (worker.roster?.length)
-    parts.push(
-      ui.boardWorkerRoster(worker.roster.map((member) => member.name)),
+    return ui.boardWorkerRoster(worker.roster.map((member) => member.name));
+  return worker.actor ? boardActorLabel(worker.actor) : "";
+}
+
+export function boardWorkerInitiator(worker: BoardWorker): string | undefined {
+  const { actor, roster } = worker;
+  if (!actor || !roster?.length) return;
+  if (
+    actor.kind === "agent" &&
+    roster.length === 1 &&
+    roster[0].agent_id === actor.id
+  )
+    return;
+  return boardActorLabel(actor);
+}
+
+export function boardWorkerTime(startedAt: string): string {
+  return new Date(startedAt).toLocaleString();
+}
+
+export function boardWorkerTargets(workers: readonly BoardWorker[]) {
+  const labels = workers.map((worker) =>
+    [
+      boardWorkerIdentity(worker),
+      boardWorkerOriginLabel(worker.origin),
+      boardWorkerTime(worker.started_at),
+    ].join(" · "),
+  );
+  return workers.map((worker, index) => {
+    const base = labels[index];
+    const peers = workers.filter(
+      (_, other) => other !== index && labels[other] === base,
     );
-  return parts.join(" · ");
+    if (!peers.length) return { worker, label: base };
+    let prefix = worker.id.slice(0, 8);
+    while (
+      prefix.length < worker.id.length &&
+      peers.some((peer) => peer.id.startsWith(prefix))
+    )
+      prefix = worker.id.slice(0, prefix.length + 1);
+    return { worker, label: `${base} · ${ui.boardWorkerReference(prefix)}` };
+  });
 }
 
 export function boardEligibleWorkers(card: Pick<BoardCard, "active_workers">) {

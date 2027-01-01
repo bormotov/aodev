@@ -336,9 +336,7 @@ it("renders active workers, group rosters, stalled warnings and historical taker
     name: "2 active workers",
   });
   expect(toggle.querySelector(".board-worker-count")).toHaveTextContent("2");
-  expect(
-    within(parallel).getByRole("img", { name: "Taken by agent" }),
-  ).toBeVisible();
+  expect(within(parallel).getByText("First taken by agent")).toBeVisible();
   expect(within(parallel).getByRole("button", { name: "Finish" })).toHaveClass(
     "btn-primary",
   );
@@ -353,6 +351,7 @@ it("renders active workers, group rosters, stalled warnings and historical taker
   expect(rows[0]).toHaveTextContent("12/27/2026");
   expect(rows[1]).toHaveTextContent("First, Second, Third");
   expect(rows[1]).toHaveTextContent("Run");
+  expect(rows[1]).toHaveTextContent("Started by Human starter");
   expect(
     within(rows[1]).getByRole("link", { name: "Open chat" }),
   ).toHaveAttribute("href", "#/sessions/session-1");
@@ -363,7 +362,7 @@ it("renders active workers, group rosters, stalled warnings and historical taker
   expect(within(scenario).queryByRole("alert")).toBeNull();
   expect(within(scenario).queryByRole("button", { name: "Finish" })).toBeNull();
   expect(
-    within(scenario).getByRole("button", { name: "1 active worker" }),
+    within(scenario).getByRole("button", { name: /1 active worker/ }),
   ).toBeVisible();
 
   for (const title of ["Backlog item", "Done item"]) {
@@ -375,8 +374,44 @@ it("renders active workers, group rosters, stalled warnings and historical taker
   }
 });
 
+it("shows roster names instead of raw agent ids for workers", async () => {
+  const agentId = "f3bf0e351d0c4a00b12a256ac73d99de";
+  const agentWorker: BoardWorker = {
+    id: "worker-agent",
+    origin: "agent_take",
+    started_at: "2026-12-27T16:00:00Z",
+    actor: author("agent", agentId),
+    roster: [{ membership_id: "m1", agent_id: agentId, name: "Helper" }],
+    session_id: sessionId,
+    session_available: true,
+    scenario_controlled: false,
+  };
+  setupProject(
+    makeBoard([makeCard({ active_workers: [agentWorker] })]),
+    () => undefined,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Working on: Helper/ }),
+  );
+  const workers = screen.getByRole("region", { name: "Active workers" });
+  expect(workers).toHaveTextContent("Helper");
+  expect(workers).toHaveTextContent("Agent take");
+  expect(workers).not.toHaveTextContent(agentId);
+});
+
 it("shows the same workers, stall warning and shared Finish dialog on the compact board", async () => {
   const board = makeBoard([
+    makeCard({
+      id: "beam",
+      title: "Agent work",
+      active_workers: [
+        {
+          ...groupWorker,
+          roster: [{ membership_id: "m1", agent_id: "a1", name: "Beam" }],
+        },
+      ],
+      taker: author("agent", "historical"),
+    }),
     makeCard({
       id: "stalled",
       title: "Stalled work",
@@ -401,6 +436,11 @@ it("shows the same workers, stall warning and shared Finish dialog on the compac
     return undefined;
   });
   await screen.findByRole("heading", { name: "Atlas board" });
+  const beam = screen.getByRole("button", { name: /Working on: Beam/ });
+  expect(beam).toBeVisible();
+  expect(screen.getByText("First taken by agent")).toBeVisible();
+  await userEvent.click(beam);
+  expect(screen.getByText("Started by Human starter")).toBeVisible();
   expect(screen.getByText("No active workers")).toBeVisible();
   expect(screen.getByRole("alert")).toHaveTextContent("No active workers");
   fireEvent.click(screen.getByRole("button", { name: "2 active workers" }));
@@ -409,10 +449,48 @@ it("shows the same workers, stall warning and shared Finish dialog on the compac
   expect(await screen.findByText("Compact history entry")).toBeVisible();
   const finish = screen.getAllByRole("button", { name: "Finish" });
   expect(finish[0]).toHaveClass("btn-primary");
-  fireEvent.click(finish[0]);
+  fireEvent.click(finish[1]);
   expect(
     await screen.findByRole("dialog", { name: "Finish “Parallel work”" }),
   ).toBeVisible();
+});
+
+it("distinguishes matching Finish labels and preserves the exact keyboard-selected worker", async () => {
+  const first = { ...groupWorker, id: "worker-identical-a" };
+  const second = {
+    ...groupWorker,
+    id: "worker-identical-b",
+    session_id: "unavailable",
+    session_available: false,
+  };
+  setupProject(
+    makeBoard([makeCard({ active_workers: [first, second, scenarioWorker] })]),
+    () => undefined,
+  );
+  const card = await screen.findByRole("article", { name: "Write notes" });
+  await userEvent.click(within(card).getByRole("button", { name: "Finish" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  const radios = dialog.getAllByRole("radio");
+  expect(radios).toHaveLength(2);
+  expect(radios[0]).not.toBeChecked();
+  expect(radios[1]).not.toBeChecked();
+  expect(radios[0]).toHaveAccessibleName(
+    /Run.*12\/27\/2026.*Worker worker-identical-a/,
+  );
+  expect(radios[1]).toHaveAccessibleName(
+    /Run.*12\/27\/2026.*Worker worker-identical-b/,
+  );
+  expect(dialog.getByRole("link", { name: "Open chat" })).toHaveAttribute(
+    "href",
+    "#/sessions/session-1",
+  );
+  expect(
+    dialog.getByText(/conversation unavailable|chat unavailable/i),
+  ).toBeVisible();
+  radios[1].focus();
+  await userEvent.keyboard(" ");
+  expect(radios[1]).toBeChecked();
+  expect(radios[1]).toHaveAttribute("value", second.id);
 });
 
 it("requires an explicit Finish target and summary, protects duplicate clicks and reuses a retry key", async () => {
@@ -664,7 +742,7 @@ it("sends versioned Take requests with a stable retry key and fresh successful I
   await waitFor(() => expect(takes).toHaveLength(2));
   await waitFor(() =>
     expect(
-      card().getByRole("button", { name: "1 active worker" }),
+      card().getByRole("button", { name: /1 active worker/ }),
     ).toBeVisible(),
   );
   expect(takes[1].request_id).toBe(takes[0].request_id);
@@ -855,7 +933,7 @@ it("expands newest-first results with pagination, attribution, documents and una
   const results = resultItems();
   expect(results[0]).toHaveTextContent("Completed");
   expect(results[0]).toHaveTextContent("By Human reviewer");
-  expect(results[0]).toHaveTextContent("Started by Human human-1 · Take");
+  expect(results[0]).toHaveTextContent("Worked on by Human human-1 · Take");
   expect(results[0].querySelector(".board-result-summary")?.textContent).toBe(
     "Newest summary\nwith a second line.",
   );

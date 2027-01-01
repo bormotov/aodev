@@ -728,6 +728,7 @@ def _serve_authenticated() -> None:
     from aodev_core.kanban import BoardRunAdmission, BoardRunLaunch, BoardRunSkillResolver
     from aodev_core.protocols import InferenceBackend
     from aodev_core.runtime import SystemClock, Uuid4IdGenerator
+    from aodev_core.task_session_links import TaskLinkSource
     from aodev_server.api.app import create_app
     from aodev_server.config import load_server_settings
     from aodev_server.conformance_backend import (
@@ -804,11 +805,20 @@ def _serve_authenticated() -> None:
             actor: Author,
             request_id: str,
             summary: str,
+            *,
+            source: TaskLinkSource | None = None,
         ) -> BoardWorkFinishReceipt:
             token = tied_board_write.set(request_id.startswith("board-history-tie-"))
             try:
                 return await super().finish_board_work(
-                    workspace_id, project_id, card_id, worker_id, actor, request_id, summary
+                    workspace_id,
+                    project_id,
+                    card_id,
+                    worker_id,
+                    actor,
+                    request_id,
+                    summary,
+                    source=source,
                 )
             finally:
                 tied_board_write.reset(token)

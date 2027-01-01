@@ -103,6 +103,7 @@ from aodev_core.integrations import IntegrationSettings
 from aodev_core.kanban import (
     DEFAULT_COLUMNS,
     BoardAction,
+    BoardAssignment,
     BoardCard,
     BoardCardNotFound,
     BoardColumn,
@@ -122,7 +123,9 @@ from aodev_core.kanban import (
     BoardWorkStartReceipt,
     ColumnRole,
     ProjectBoard,
+    board_agent_membership,
     board_destination,
+    board_take_assignment,
 )
 from aodev_core.mentions import mention_eligible
 from aodev_core.openspec import OpenSpecSessionEvent
@@ -260,7 +263,8 @@ class InMemorySessionStore:
         self._board_work: dict[str, tuple[str, str, BoardWork]] = {}
         self._board_results: dict[str, list[BoardResult]] = {}
         self._board_start_receipts: dict[
-            tuple[str, Author, BoardWorkerOrigin, str], BoardWorkStartReceipt
+            tuple[str, Author, BoardWorkerOrigin, str],
+            tuple[tuple[str | None, ...], BoardWorkStartReceipt],
         ] = {}
         self._board_finish_receipts: dict[
             tuple[str, Author, str], tuple[str, BoardWorkFinishReceipt]
@@ -1094,20 +1098,37 @@ class InMemorySessionStore:
         source: TaskLinkSource | None = None,
         participant_id: str | None = None,
         turn_id: str | None = None,
+        agent_name: str | None = None,
     ) -> BoardWorkStartReceipt:
         if not request_id.strip():
             raise ValueError("request ID must be nonblank")
         card = self._board_card_record(workspace_id, project_id, card_id).current
         origin = BoardWorkerOrigin.AGENT_TAKE if source is not None else BoardWorkerOrigin.TAKE
         key = (project_id, actor, origin, request_id)
+        agent_member = None
         if source is not None:
-            self._require_task_link_membership(source.session_id, project_id)
-        if previous := self._board_start_receipts.get(key):
-            if previous.card.id != card.id:
+            session = self._require_task_link_membership(source.session_id, project_id)
+            if actor.kind == "agent":
+                agent_member = board_agent_membership(
+                    session.participants, participant_id, actor.id
+                )
+                if agent_member is None:
+                    raise BoardWorkerConflict("acting agent membership is unavailable")
+                participant_id = agent_member.id
+        requested = (card.id, source.session_id if source else None, participant_id)
+        if prior := self._board_start_receipts.get(key):
+            original, previous = prior
+            if original != requested:
                 raise BoardWorkRequestConflict(
                     "request identifier already used with different input"
                 )
             return previous
+        if source is not None and agent_member is not None:
+            existing = board_take_assignment(card, source.session_id, agent_member.id)
+            if existing is not None:
+                receipt = BoardWorkStartReceipt(card, self._board_work[existing.id][2], reused=True)
+                self._board_start_receipts[key] = (requested, receipt)
+                return receipt
         event = (
             self._prepare_task_event(TaskLinkOrigin.TAKE, source) if source is not None else None
         )
@@ -1116,6 +1137,11 @@ class InMemorySessionStore:
             origin,
             self._clock.now().isoformat(),
             actor,
+            roster=worker_roster(
+                (replace(agent_member, display_name=agent_member.display_name or agent_name),)
+            )
+            if agent_member is not None
+            else (),
             session_id=source.session_id if source else None,
             participant_id=participant_id,
         )
@@ -1123,7 +1149,7 @@ class InMemorySessionStore:
         self._commit_board_work(project_id, receipt)
         if source is not None and event is not None:
             self._write_task_link(project_id, card, source, event)
-        self._board_start_receipts[key] = receipt
+        self._board_start_receipts[key] = (requested, receipt)
         return receipt
 
     def _settle_board_work(
@@ -1172,10 +1198,14 @@ class InMemorySessionStore:
         actor: Author,
         request_id: str,
         summary: str,
+        *,
+        source: TaskLinkSource | None = None,
     ) -> BoardWorkFinishReceipt:
         if not request_id.strip() or not summary.strip():
             raise ValueError("request ID and summary must be nonblank")
         card = self._board_card_record(workspace_id, project_id, card_id).current
+        if source is not None:
+            self._require_task_link_membership(source.session_id, project_id)
         key = (project_id, actor, request_id)
         if prior := self._board_finish_receipts.get(key):
             original_summary, previous = prior
@@ -1202,6 +1232,32 @@ class InMemorySessionStore:
 
     async def get_turn_board_work(self, turn: Turn) -> tuple[BoardWork, ...]:
         return tuple(entry[2] for entry in self._turn_board_work(turn))
+
+    async def list_board_assignments(
+        self,
+        workspace_id: str,
+        project_id: str,
+        session_id: str,
+        agent_id: str,
+        participant_id: str | None,
+    ) -> tuple[BoardAssignment, ...]:
+        self._require_enabled_board(workspace_id, project_id)
+        session = self._require_task_link_membership(session_id, project_id)
+        member = board_agent_membership(session.participants, participant_id, agent_id)
+        if member is None:
+            return ()
+        columns = {col.id: col for col in self._board_columns[project_id].values()}
+        cards = self._board_cards[project_id]
+        assignments = []
+        for owner, card_id, work in self._board_work.values():
+            if owner == project_id and work.worker.is_assigned_to(session_id, member.id):
+                card = cards[card_id].current
+                assignments.append(
+                    BoardAssignment(
+                        card.id, card.title, card.task_type, columns[card.column_id], work.worker
+                    )
+                )
+        return tuple(assignments)
 
     def _turn_board_work(self, turn: Turn) -> tuple[tuple[str, str, BoardWork], ...]:
         return tuple(
@@ -1237,6 +1293,7 @@ class InMemorySessionStore:
             if project_id != board_scope[1]:
                 raise BoardWorkerConflict("worker does not belong to this project")
             self._require_enabled_board(*board_scope)
+            self._require_task_link_membership(session_id, project_id)
         history = self._board_results.get(card_id, [])
         start, ceiling = after or 0, work.snapshot.result_ceiling
         if newest:

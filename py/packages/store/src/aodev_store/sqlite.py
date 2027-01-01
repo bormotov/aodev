@@ -177,6 +177,7 @@ from aodev_core.integrations import IntegrationSettings
 from aodev_core.kanban import (
     DEFAULT_COLUMNS,
     BoardAction,
+    BoardAssignment,
     BoardCard,
     BoardCardNotFound,
     BoardColumn,
@@ -214,8 +215,10 @@ from aodev_core.kanban import (
     BoardWorkStartReceipt,
     ColumnRole,
     ProjectBoard,
+    board_agent_membership,
     board_destination,
     board_run_opening_message,
+    board_take_assignment,
 )
 from aodev_core.mentions import mention_eligible
 from aodev_core.openspec import OpenSpecSessionEvent
@@ -5362,7 +5365,9 @@ class SqliteSessionStore:
     async def _read_board_work_receipt(
         conn: aiosqlite.Connection,
         key: tuple[str, str, str, str, str],
-        requested: list[str],
+        requested: list,
+        *,
+        legacy_input: list | None = None,
     ) -> dict | None:
         row = await (
             await conn.execute(
@@ -5373,7 +5378,8 @@ class SqliteSessionStore:
         ).fetchone()
         if row is None:
             return None
-        if json.loads(row["input_json"]) != requested:
+        original = json.loads(row["input_json"])
+        if original != requested and original != legacy_input:
             raise BoardWorkRequestConflict("request identifier already used with different input")
         return json.loads(row["receipt_json"])
 
@@ -5440,6 +5446,7 @@ class SqliteSessionStore:
         source: TaskLinkSource | None = None,
         participant_id: str | None = None,
         turn_id: str | None = None,
+        agent_name: str | None = None,
     ) -> BoardWorkStartReceipt:
         if not request_id.strip():
             raise ValueError("request ID must be nonblank")
@@ -5448,13 +5455,50 @@ class SqliteSessionStore:
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
             card = await self._require_board_card(conn, project_id, card_id)
+            agent_member = None
             if source is not None:
                 await self._require_task_link_membership(conn, source.session_id, project_id)
-            requested = [card.id]
-            if previous := await self._read_board_work_receipt(conn, key, requested):
+                if actor.kind == "agent":
+                    members = await self._session_participants(conn, (source.session_id,))
+                    agent_member = board_agent_membership(
+                        members.get(source.session_id, ()), participant_id, actor.id
+                    )
+                    if agent_member is None:
+                        raise BoardWorkerConflict("acting agent membership is unavailable")
+                    participant_id = agent_member.id
+            requested = [card.id, source.session_id, participant_id] if source else [card.id]
+            if previous := await self._read_board_work_receipt(
+                conn, key, requested, legacy_input=[card.id]
+            ):
+                work = read_work(previous["work"])
+                if source is not None and (
+                    work.worker.session_id != source.session_id
+                    or (
+                        "reused" not in previous
+                        and work.worker.participant_id is not None
+                        and work.worker.participant_id != participant_id
+                    )
+                ):
+                    raise BoardWorkRequestConflict(
+                        "request identifier already used with different input"
+                    )
                 return BoardWorkStartReceipt(
-                    read_card(previous["card"]), read_work(previous["work"])
+                    read_card(previous["card"]), work, reused=previous.get("reused", False)
                 )
+            if source is not None and agent_member is not None:
+                existing = board_take_assignment(card, source.session_id, agent_member.id)
+                if existing is not None:
+                    row = await (
+                        await conn.execute(
+                            "SELECT * FROM project_board_workers WHERE id = ?", (existing.id,)
+                        )
+                    ).fetchone()
+                    receipt = BoardWorkStartReceipt(card, self._row_to_board_work(row), reused=True)
+                    await conn.execute(
+                        "INSERT INTO project_board_work_receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (*key, json.dumps(requested), json.dumps(asdict(receipt))),
+                    )
+                    return receipt
             await self._require_satisfied_dependencies(conn, project_id, card.id)
             now = self._clock.now().isoformat()
             worker = BoardWorker(
@@ -5462,6 +5506,11 @@ class SqliteSessionStore:
                 origin,
                 now,
                 actor,
+                roster=worker_roster(
+                    (replace(agent_member, display_name=agent_member.display_name or agent_name),)
+                )
+                if agent_member is not None
+                else (),
                 session_id=source.session_id if source else None,
                 participant_id=participant_id,
             )
@@ -5584,6 +5633,8 @@ class SqliteSessionStore:
         actor: Author,
         request_id: str,
         summary: str,
+        *,
+        source: TaskLinkSource | None = None,
     ) -> BoardWorkFinishReceipt:
         if not request_id.strip() or not summary.strip():
             raise ValueError("request ID and summary must be nonblank")
@@ -5592,6 +5643,8 @@ class SqliteSessionStore:
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
             card = await self._require_board_card(conn, project_id, card_id)
+            if source is not None:
+                await self._require_task_link_membership(conn, source.session_id, project_id)
             requested = [card.id, worker_id, summary]
             if previous := await self._read_board_work_receipt(conn, key, requested):
                 return BoardWorkFinishReceipt(
@@ -5617,6 +5670,51 @@ class SqliteSessionStore:
         async with self._connect() as conn:
             rows = await self._turn_board_work_rows(conn, turn.id)
             return tuple(self._row_to_board_work(row) for row in rows)
+
+    async def list_board_assignments(
+        self,
+        workspace_id: str,
+        project_id: str,
+        session_id: str,
+        agent_id: str,
+        participant_id: str | None,
+    ) -> tuple[BoardAssignment, ...]:
+        if SCHEMA_VERSION < BOARD_WORK_SCHEMA_VERSION:
+            return ()
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            await self._require_task_link_membership(conn, session_id, project_id)
+            members = await self._session_participants(conn, (session_id,))
+            member = board_agent_membership(members.get(session_id, ()), participant_id, agent_id)
+            if member is None:
+                return ()
+            rows = await (
+                await conn.execute(
+                    """SELECT card.id, card.title, card.task_type, card.column_id,
+                              col.role, col.label, work.worker_json
+                       FROM project_board_workers AS work
+                       JOIN project_board_cards AS card
+                         ON (card.project_id, card.id) = (work.project_id, work.card_id)
+                       JOIN project_board_columns AS col
+                         ON (col.project_id, col.id) = (card.project_id, card.column_id)
+                       WHERE work.project_id = ? AND work.session_id = ?
+                       ORDER BY work.rowid""",
+                    (project_id, session_id),
+                )
+            ).fetchall()
+            return tuple(
+                BoardAssignment(
+                    row["id"],
+                    row["title"],
+                    BoardTaskType(row["task_type"]),
+                    BoardColumn(row["column_id"], ColumnRole(row["role"]), row["label"]),
+                    worker,
+                )
+                for row in rows
+                for worker in (read_worker(json.loads(row["worker_json"])),)
+                if worker.is_assigned_to(session_id, member.id)
+            )
 
     @staticmethod
     async def _turn_board_work_rows(
@@ -5666,6 +5764,7 @@ class SqliteSessionStore:
                 if worker["project_id"] != project_id:
                     raise BoardWorkerConflict("worker does not belong to this project")
                 await self._require_enabled_board(conn, workspace_id, project_id)
+                await self._require_task_link_membership(conn, session_id, project_id)
             order = "DESC" if newest else "ASC"
             rows = await (
                 await conn.execute(

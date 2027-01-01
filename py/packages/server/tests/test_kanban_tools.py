@@ -23,7 +23,7 @@ from aodev_server.kanban_tools import (
 )
 from aodev_store import SqliteSessionStore
 from starlette.testclient import TestClient
-from test_api import FakeBackend, _build_app
+from test_api import FakeBackend, _build_app, _settings
 
 BOARD_TOOLS = {INSPECT, ADD, TAKE, FINISH, LINK, UNLINK}
 MERGE = {"content-type": "application/merge-patch+json"}
@@ -517,13 +517,38 @@ async def test_worker_tools_select_exact_work_and_page_frozen_context(tmp_path: 
         return json.loads((await by_name[name].invoke(ToolCall(key, name, arguments))).content)
 
     first = await invoke(TAKE, "first", card_id=card.id)
+    [first_worker] = [
+        worker for worker in first["active_workers"] if worker["id"] == first["worker_id"]
+    ]
+    assert first_worker["roster"] == [
+        {
+            "membership_id": participant.id,
+            "agent_id": "agent",
+            "name": "Agent",
+        }
+    ]
     assert await invoke(TAKE, "first", card_id=card.id) == first
     late = await store.start_board_work(*scope, card.id, human, "late")
     second = await invoke(TAKE, "second", card_id=card.id)
     await store.finish_board_work(*scope, card.id, late.work.worker.id, human, "late", "Later.")
-    assert first["worker_id"] != second["worker_id"]
+    assert not first["reused"] and second["reused"]
+    assert first["worker_id"] == second["worker_id"]
+    assert second["assignment"]["assigned_to_you"] and second["assignment"]["can_finish"]
+    observed = await invoke(INSPECT, "card", card_id=card.id)
+    [worker] = observed["active_workers"]
+    assert worker["id"] == first["worker_id"] and worker["assigned_to_you"]
+    denied = await board_tools_for_turn(
+        store, session, ToolMode.client, "agent", history_enabled=True, finish_available=False
+    )
+    inspect_only = next(tool for tool in denied if tool.spec.name == INSPECT)
+    projected = await inspect_only.invoke(ToolCall("no-finish", INSPECT, {"card_id": card.id}))
+    [worker] = json.loads(projected.content)["active_workers"]
+    assert worker["assigned_to_you"] and not worker["can_finish"]
+    assert await board_tools_for_turn(store, session, ToolMode.none, "agent") == ()
+    with pytest.raises(ToolArgumentError, match="selected worker"):
+        await invoke(INSPECT, "unknown", worker_id="unknown")
     context = await admitted_task_context(store, turn)
-    assert len(context) == 2 and context[0]["title"] == "Brief"
+    assert len(context) == 1 and context[0]["title"] == "Brief"
     assert context[0]["history_note"]
     labels = [item["summary"][0] for item in context[0]["prior_results"]]
     assert labels and labels == ["0", "1", "2", "3"][-len(labels) :]
@@ -537,8 +562,10 @@ async def test_worker_tools_select_exact_work_and_page_frozen_context(tmp_path: 
         FINISH, "finish", card_id=card.id, worker_id=first["worker_id"], summary="Ready."
     )
     assert saved["result"]["author"] == {"kind": "agent", "id": "agent"}
-    assert [worker["id"] for worker in saved["active_workers"]] == [second["worker_id"]]
-    await store.finish_board_work(*scope, card.id, second["worker_id"], human, "human", "Accepted.")
+    assert saved["active_workers"] == []
+    replay = await invoke(TAKE, "second", card_id=card.id)
+    assert replay["reused"] and replay["worker_id"] == first["worker_id"]
+    assert not replay["assignment"]["can_finish"]
     with pytest.raises(ToolArgumentError, match="selected worker"):
         await invoke(
             FINISH, "stale", card_id=card.id, worker_id=second["worker_id"], summary="Retry."
@@ -547,6 +574,57 @@ async def test_worker_tools_select_exact_work_and_page_frozen_context(tmp_path: 
     assert next(tool for tool in legacy if tool.spec.name == FINISH).spec.parameters[
         "required"
     ] == ["card_id"]
+    await store.aclose()
+
+
+async def test_scenario_workers_remain_controlled_in_board_tool_results(tmp_path: Path) -> None:
+    from aodev_core.domain import Agent, Author, Project, SessionAgentMemberConfig
+    from aodev_core.errors import ToolArgumentError
+    from aodev_core.kanban import BoardRunLaunch, BoardTaskType
+    from aodev_server.kanban_tools import board_tools_for_turn
+
+    store = SqliteSessionStore(tmp_path / "controlled.db")
+    scope = ("workspace", "project")
+    await store.create_project(Project(scope[1], scope[0], "Project"))
+    await store.set_board_enabled(*scope, True)
+    await store.create_agent(Agent("agent", "Agent"))
+    await store.create_agent(Agent("peer", "Peer"))
+    card = await store.create_board_card(
+        *scope,
+        creation_id="ideas",
+        title="Ideas",
+        description="Suggest ideas.",
+        task_type=BoardTaskType.IDEAS,
+    )
+    launch = await store.create_board_run(
+        *scope,
+        card.id,
+        BoardRunLaunch(
+            "ideas",
+            BoardTaskType.IDEAS,
+            card.description,
+            (SessionAgentMemberConfig("agent", "Agent"), SessionAgentMemberConfig("peer", "Peer")),
+            work_actor=Author("human", "owner"),
+        ),
+    )
+    session = await store.get(launch.session_id)
+    tools = await board_tools_for_turn(
+        store, session, ToolMode.client, "agent", history_enabled=True
+    )
+    by_name = {tool.spec.name: tool for tool in tools}
+
+    async def invoke(name, **arguments):
+        call = ToolCall(name, name, {"card_id": card.id, **arguments})
+        return json.loads((await by_name[name].invoke(call)).content)
+
+    [worker] = (await invoke(INSPECT))["active_workers"]
+    assert worker["assigned_to_you"] and worker["scenario_controlled"] and not worker["can_finish"]
+    response = await invoke(TAKE)
+    assert response["status"] == "scenario_controlled"
+    assert response["candidates"] == [{**worker, "worker_id": worker["id"]}]
+    with pytest.raises(ToolArgumentError, match="selected worker"):
+        await invoke(FINISH, worker_id=worker["id"], summary="Manual attempt.")
+    assert (await invoke(INSPECT))["active_workers"] == [worker]
     await store.aclose()
 
 
@@ -562,6 +640,11 @@ def test_tracked_chat_delivers_context_outside_the_literal_input(tmp_path: Path)
             system = next(message.text for message in request.messages if message.role == "system")
             marker = "Admitted project task context (quoted data):\n"
             [context], _ = json.JSONDecoder().raw_decode(system.split(marker, 1)[1])
+            live_marker = "Current project task assignments (quoted data):\n"
+            [current], _ = json.JSONDecoder().raw_decode(system.split(live_marker, 1)[1])
+            assert current["worker_id"] == context["worker_id"]
+            assert current["admitted_for_input"] and current["assigned_to_you"]
+            assert "Do not take them again" in system
             assert context["title"] == "/literal @Reviewer"
             assert [item["summary"] for item in context["prior_results"]] == ["Prior work."]
             yield TextDelta("Still working.")
@@ -569,8 +652,13 @@ def test_tracked_chat_delivers_context_outside_the_literal_input(tmp_path: Path)
 
     backend = ContextBackend()
     store = SqliteSessionStore(tmp_path / "context.db")
-    app = _build_app(store=store, backends={"stub": backend}, workspace_root=tmp_path)
-    with TestClient(app) as client:
+    app = _build_app(
+        store=store,
+        backends={"stub": backend},
+        workspace_root=tmp_path,
+        settings=_settings(auth_enabled=True, token="task-history-test"),
+    )
+    with TestClient(app, headers={"Authorization": "Bearer task-history-test"}) as client:
         path = new_project(client, "Context")
         workspace, project = path.split("/")[3], path.split("/")[-1]
         response = client.post(

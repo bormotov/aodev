@@ -1,4 +1,9 @@
-import { type APIRequestContext, expect, test } from "@playwright/test";
+import {
+  type APIRequestContext,
+  expect,
+  type Locator,
+  test,
+} from "@playwright/test";
 import { AUTH, resetSessions, seedAgent } from "./helpers";
 
 const MERGE_PATCH = {
@@ -127,6 +132,10 @@ test("links creation, agent take, Run and Take into chat through moves and fresh
   );
   const writer = await seedAgent(request, `Task writer ${nonce}`);
   const taker = await seedAgent(request, `Task taker ${nonce}`);
+  const historicalTaker = (article: Locator) =>
+    info.capabilities.includes("task-result-history")
+      ? article.getByText(`First taken by agent (${taker.name})`)
+      : article.getByRole("img", { name: `Taken by agent (${taker.name})` });
   const sessionS = await createSession(request, projectA.id, writer.id);
   const takingTitle = `Taking chat ${nonce}`;
   const sessionT = await createSession(
@@ -232,11 +241,7 @@ test("links creation, agent take, Run and Take into chat through moves and fresh
     );
     const cardArticle = page.getByRole("article", { name: cardTitle });
     await expect(cardArticle).toBeFocused();
-    await expect(
-      cardArticle.getByRole("img", {
-        name: `Taken by agent (${taker.name})`,
-      }),
-    ).toBeVisible();
+    await expect(historicalTaker(cardArticle)).toBeVisible();
     await cardArticle.getByRole("button", { name: "Run", exact: true }).click();
     const runDialog = page.getByRole("dialog", {
       name: `Run “${cardTitle}”`,
@@ -451,11 +456,7 @@ test("links creation, agent take, Run and Take into chat through moves and fresh
     await fresh.reload();
     const freshArticle = fresh.getByRole("article", { name: cardTitle });
     await expect(freshArticle).toBeFocused();
-    await expect(
-      freshArticle.getByRole("img", {
-        name: `Taken by agent (${taker.name})`,
-      }),
-    ).toBeVisible();
+    await expect(historicalTaker(freshArticle)).toBeVisible();
     await freshArticle
       .getByRole("button", { name: `More actions ${cardTitle}` })
       .click();

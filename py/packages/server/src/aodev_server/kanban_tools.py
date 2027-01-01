@@ -30,19 +30,22 @@ from aodev_core.domain import (
     ToolResult,
     ToolSpec,
 )
-from aodev_core.errors import ProjectNotFound, ToolArgumentError
+from aodev_core.errors import ProjectNotFound, SessionNotFound, ToolArgumentError
 from aodev_core.kanban import (
     BoardCard,
     BoardCardNotFound,
     BoardCreationConflict,
     BoardMoveConflict,
+    BoardTakeAssignmentConflict,
     BoardTaskType,
     BoardUnavailable,
+    BoardWorker,
     BoardWorkerConflict,
     BoardWorkRequestConflict,
     ProjectBoard,
     ProjectBoardRunStore,
     ProjectBoardStore,
+    board_agent_membership,
 )
 from aodev_core.protocols import AgentStore, ProjectStore, SessionStore, Tool
 from aodev_core.task_session_links import (
@@ -54,7 +57,7 @@ from aodev_core.task_session_links import (
 from aodev_store import SqliteSessionStore
 
 from aodev_server.board_relations_view import blocked_payload, card_relations, cycle_payload
-from aodev_server.board_work_context import task_result_reference
+from aodev_server.board_work_context import task_result_reference, worker_responsibility
 from aodev_server.tools import checked_arguments
 
 INSPECT = "project_board_inspect"
@@ -121,7 +124,7 @@ class BoardTool:
             raise ToolArgumentError("description must be text or null")
         try:
             result = await self.operation(arguments, call)
-        except (ProjectNotFound, BoardUnavailable, TaskChatProjectMismatch):
+        except (ProjectNotFound, SessionNotFound, BoardUnavailable, TaskChatProjectMismatch):
             raise ToolArgumentError("The session's project board is unavailable.") from None
         except BoardCardNotFound:
             raise ToolArgumentError("Card not found on the session's project board.") from None
@@ -285,6 +288,7 @@ def project_board_tools(
     turn_id: str | None = None,
     participant_id: str | None = None,
     history_enabled: bool = False,
+    finish_available: bool = True,
 ) -> tuple[Tool, ...]:
     if task_types is None:
         task_types = board_task_types(
@@ -326,6 +330,8 @@ def project_board_tools(
     async def source(call: ToolCall, operation_id: str | None = None) -> TaskLinkSource:
         assert invoking_store is not None and session_id is not None
         session = await invoking_store.get(session_id)
+        if session.project_id != project_id:
+            raise TaskChatProjectMismatch("session is outside the card's project")
         message_id = next(
             (
                 message.id
@@ -342,13 +348,43 @@ def project_board_tools(
             message_id,
         )
 
-    async def card_result(card: BoardCard) -> dict[str, Any]:
+    async def acting_membership() -> str | None:
+        assert invoking_store is not None and session_id is not None
+        session = await invoking_store.get(session_id)
+        if session.project_id != project_id:
+            raise TaskChatProjectMismatch("session is outside the card's project")
+        member = board_agent_membership(session.participants, participant_id, actor.id)
+        return member.id if member is not None else None
+
+    def worker_payload(worker: BoardWorker, membership: str | None) -> dict[str, Any]:
+        assert session_id is not None
+        return {
+            **asdict(worker),
+            **worker_responsibility(worker, session_id, membership, finish_available),
+        }
+
+    def work_card(card: BoardCard, membership: str | None) -> dict[str, Any]:
         result = board_card_payload(card, include_work=work_store is not None)
+        if work_store is not None:
+            result["active_workers"] = [
+                worker_payload(worker, membership) for worker in card.active_workers
+            ]
+        return result
+
+    async def card_result(card: BoardCard) -> dict[str, Any]:
+        result = work_card(card, await acting_membership() if work_store is not None else None)
         if link_store is not None:
             links = await board_tool_session_references(store, [card.id])
             result["linked_sessions"] = links[card.id]
         result.update((await relation_data([card.id])).get(card.id, {}))
         return result
+
+    async def inspect_board(board: ProjectBoard) -> dict[str, Any]:
+        payload = board_payload(board, include_work=work_store is not None)
+        if work_store is not None:
+            membership = await acting_membership()
+            payload["cards"] = [work_card(card, membership) for card in board.cards]
+        return payload
 
     async def inspect(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
         if work_store is not None and "worker_id" in arguments:
@@ -421,7 +457,7 @@ def project_board_tools(
                     )
                 return payload
             board = await store.get_board(workspace_id, project_id)
-            payload = board_payload(board, include_work=work_store is not None)
+            payload = await inspect_board(board)
             relations = await relation_data([item["id"] for item in payload["cards"]])
             if link_store is not None:
                 linked = await board_tool_session_references(
@@ -443,7 +479,7 @@ def project_board_tools(
         if arguments:
             raise ToolArgumentError("worker_id is required to read a task snapshot page")
         board = await store.get_board(workspace_id, project_id)
-        payload = board_payload(board, include_work=work_store is not None)
+        payload = await inspect_board(board)
         if link_store is not None:
             linked = await board_tool_session_references(
                 store, [item["id"] for item in payload["cards"]]
@@ -505,11 +541,36 @@ def project_board_tools(
                     source=link,
                     participant_id=participant_id,
                     turn_id=turn_id,
+                    agent_name=agent_name or None,
                 )
             except BoardDependencyBlocked as exc:
                 return blocked_payload(exc)
+            except BoardTakeAssignmentConflict as exc:
+                membership = await acting_membership()
+                return {
+                    "status": exc.reason,
+                    "card_id": arguments["card_id"],
+                    "candidates": [
+                        {**worker_payload(worker, membership), "worker_id": worker.id}
+                        for worker in exc.candidates
+                    ],
+                    "message": (
+                        "Several assignments match. Clarify which worker is intended before Finish."
+                        if exc.reason == "ambiguous_assignment"
+                        else "This scenario controls its own completion."
+                    ),
+                }
             result = await card_result(receipt.card)
             result["worker_id"] = receipt.work.worker.id
+            result["reused"] = receipt.reused
+            current = await store.get_board_card(workspace_id, project_id, receipt.card.id)
+            active_ids = {worker.id for worker in current.active_workers}
+            for worker in result["active_workers"]:
+                if worker["id"] not in active_ids:
+                    worker.update(assigned_to_you=False, can_finish=False)
+            result["assignment"] = next(
+                worker for worker in result["active_workers"] if worker["id"] == result["worker_id"]
+            )
             result["task_context"] = {
                 "title": receipt.work.snapshot.title,
                 "description": receipt.work.snapshot.description,
@@ -553,6 +614,7 @@ def project_board_tools(
                 actor,
                 origin.operation_id,
                 arguments["summary"],
+                source=origin,
             )
             result = await card_result(receipt.card)
             result["result"] = task_result_reference(receipt.result)
@@ -724,7 +786,8 @@ def project_board_tools(
     return (
         bind(
             INSPECT,
-            "Read this project's cards and workers, or page a worker's admitted result snapshot."
+            "Read cards and active workers. The actor started the work. The roster executes it. "
+            "Use assigned_to_you and can_finish, or page a worker's admitted result snapshot."
             if work_store is not None
             else "Read this project's columns, cards, and allowed transitions.",
             inspect,
@@ -739,7 +802,8 @@ def project_board_tools(
         ),
         bind(
             TAKE,
-            "Start work on a card in any column and return the exact worker ID."
+            "Start work in any column. Continue an assigned worker without taking it again. "
+            "A repeated Take returns the original worker ID when one assignment matches."
             if work_store is not None
             else "Take a backlog card into work and record this agent as taker.",
             take,
@@ -747,7 +811,9 @@ def project_board_tools(
         ),
         bind(
             FINISH,
-            "Finish one ordinary worker with a nonblank result summary."
+            "Explicitly finish the intended ordinary assignment with its exact card ID, "
+            "worker ID and a nonblank result summary. Clarify ambiguous targets first. "
+            "Scenarios finish automatically."
             if work_store is not None
             else "Finish a card in progress, retaining its original taker.",
             finish,
@@ -769,6 +835,7 @@ async def board_tools_for_turn(
     turn_id: str | None = None,
     participant_id: str | None = None,
     history_enabled: bool = False,
+    finish_available: bool = True,
 ) -> tuple[Tool, ...]:
     if (
         mode is ToolMode.none
@@ -803,6 +870,7 @@ async def board_tools_for_turn(
         turn_id=turn_id,
         participant_id=participant_id,
         history_enabled=history_enabled,
+        finish_available=finish_available,
     )
     if review_available and session.assignment is None and isinstance(store, BoardEditStore):
         tools += (

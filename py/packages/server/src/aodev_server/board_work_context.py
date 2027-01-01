@@ -5,9 +5,40 @@ from dataclasses import asdict
 
 from aodev_core.board_results import BoardResult, BoardWorkStore
 from aodev_core.domain import Turn
-from aodev_core.kanban import BoardWorkerConflict
+from aodev_core.kanban import BoardAssignment, BoardWorker, BoardWorkerConflict
 
 _HISTORY_BUDGET_BYTES = 12000
+
+
+def worker_responsibility(
+    worker: BoardWorker, session_id: str, participant_id: str | None, finish_available: bool
+) -> dict[str, bool]:
+    return {
+        "assigned_to_you": worker.is_assigned_to(session_id, participant_id),
+        "can_finish": finish_available and not worker.scenario_controlled,
+    }
+
+
+def assignment_payload(
+    assignment: BoardAssignment, *, admitted_for_input: bool, finish_available: bool
+) -> dict:
+    worker = assignment.worker
+    return {
+        "card_id": assignment.card_id,
+        "worker_id": worker.id,
+        "title": assignment.title,
+        "task_type": assignment.task_type,
+        "column": asdict(assignment.column),
+        "origin": worker.origin,
+        "started_at": worker.started_at,
+        "initiator": asdict(worker.actor) if worker.actor is not None else None,
+        "executors": [asdict(member) for member in worker.roster],
+        "participant_id": worker.participant_id,
+        "scenario_controlled": worker.scenario_controlled,
+        "assigned_to_you": True,
+        "can_finish": finish_available and not worker.scenario_controlled,
+        "admitted_for_input": admitted_for_input,
+    }
 
 
 def task_result_reference(result: BoardResult) -> dict:
@@ -32,14 +63,22 @@ def task_result_reference(result: BoardResult) -> dict:
     return data
 
 
-async def admitted_task_context(store: BoardWorkStore, turn: Turn) -> list[dict]:
+async def admitted_task_context(
+    store: BoardWorkStore,
+    turn: Turn,
+    *,
+    assigned_ids: frozenset[str] | None = None,
+    board_scope: tuple[str, str] | None = None,
+) -> list[dict]:
     work_items = await store.get_turn_board_work(turn)
     remaining = _HISTORY_BUDGET_BYTES
     context = []
     for work in work_items:
+        if assigned_ids is not None and work.worker.id not in assigned_ids:
+            continue
         try:
             page = await store.list_board_work_results(
-                turn.session_id, work.worker.id, newest=True, limit=100
+                turn.session_id, work.worker.id, newest=True, limit=100, board_scope=board_scope
             )
         except BoardWorkerConflict:
             # An explicit finish may commit between the worker and history reads.

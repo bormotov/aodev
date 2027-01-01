@@ -7,6 +7,11 @@ from pathlib import Path
 
 import pytest
 from aodev_core.board_edits import BoardEditOutcome
+from aodev_core.board_relations import (
+    BoardDependencyBlocked,
+    RelationInput,
+    RelationKind,
+)
 from aodev_core.domain import (
     Agent,
     AgentConfig,
@@ -15,19 +20,22 @@ from aodev_core.domain import (
     SessionAgentMemberConfig,
     TextPart,
 )
-from aodev_core.errors import AgentNotFound, SessionConflict, StorageError
+from aodev_core.errors import AgentNotFound, ProjectNotFound, SessionConflict, StorageError
 from aodev_core.kanban import (
     BoardResultNotFound,
     BoardRunLaunch,
+    BoardTakeAssignmentConflict,
     BoardTaskType,
+    BoardUnavailable,
     BoardWorkerConflict,
+    BoardWorkerMember,
     BoardWorkerOrigin,
     BoardWorkOutcome,
     BoardWorkRequestConflict,
     ColumnRole,
 )
 from aodev_core.scenario_runs import ScenarioPhase, ScenarioStatus
-from aodev_core.task_session_links import TaskLinkSource
+from aodev_core.task_session_links import TaskChatProjectMismatch, TaskLinkSource
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from aodev_store import sqlite as sqlite_store
 from test_board_edit_storage import (
@@ -68,7 +76,9 @@ async def test_repeated_start_and_exact_finish_on_both_stores(work_store) -> Non
         AgentConfig("agent", "Agent"), project_id=PROJECT, workspace_id=WORKSPACE
     )
     source = TaskLinkSource(session.id, "same-call")
+    member = BoardWorkerMember(session.agent_participant.id, AGENT.id, "agent")
     first_take = await store.start_board_work(*SCOPE, first.id, AGENT, "same-call", source=source)
+    assert first_take.work.worker.roster == (member,)
     assert (
         await store.start_board_work(*SCOPE, first.id, AGENT, "same-call", source=source)
         == first_take
@@ -107,6 +117,120 @@ async def test_repeated_start_and_exact_finish_on_both_stores(work_store) -> Non
     ].sequence == 1
 
 
+async def test_take_reuses_chat_assignment_without_board_changes(work_store) -> None:
+    store = work_store
+    project = await store.get_project(PROJECT)
+    prerequisite = await card_for(store, "prerequisite")
+    session = await store.create(
+        AgentConfig("agent", "Agent"), project_id=PROJECT, workspace_id=WORKSPACE
+    )
+    source = TaskLinkSource(session.id, "dependency")
+    card = await store.create_board_card(
+        *SCOPE,
+        creation_id="work",
+        title="Work",
+        relations=(RelationInput(RelationKind.DEPENDS_ON, prerequisite.id, "Needed"),),
+    )
+    prior = await store.start_board_work(*SCOPE, prerequisite.id, USER, "prior")
+    await store.finish_board_work(
+        *SCOPE, prerequisite.id, prior.work.worker.id, USER, "prior", "Ready."
+    )
+    request = replace(request_for(project, card.id, session.id, "chat"), track_work=True)
+    turn, message = admission_for(session.id, "chat")
+    await store.admit_task_chat(request, turn, message, expected_count=0)
+    [work] = await store.get_turn_board_work(turn)
+    await store.start_board_work(*SCOPE, prerequisite.id, USER, "reopen")
+    pending, _ = await admit(store, card, "pending", title="New title")
+    revision = await store.get_board_card_revision(*SCOPE, card.id)
+    links = await store.read_task_session_links(card_ids=(card.id,))
+    feed = await store.list_session_feed_events(session.id, USER.id, after=0)
+
+    receipt = await store.start_board_work(*SCOPE, card.id, AGENT, "redundant", source=source)
+    assert receipt.reused and receipt.work == work and receipt.card == revision[0]
+    assert await store.get_board_card_revision(*SCOPE, card.id) == revision
+    assert await store.read_task_session_links(card_ids=(card.id,)) == links
+    assert await store.list_session_feed_events(session.id, USER.id, after=0) == feed
+    current_review = await store.get_tool_approval_request(pending.session_id, pending.id)
+    assert current_review.status == "pending"
+    with pytest.raises(BoardDependencyBlocked):
+        await store.start_board_work(*SCOPE, card.id, USER, "new-manual")
+
+
+async def test_agent_take_receipts_across_races_and_finish(work_store) -> None:
+    store = work_store
+    card = await card_for(store)
+    session = await store.create(
+        AgentConfig("agent", "Agent"), project_id=PROJECT, workspace_id=WORKSPACE
+    )
+    other_session = await store.create(
+        AgentConfig("agent", "Agent"), project_id=PROJECT, workspace_id=WORKSPACE
+    )
+    peer = SqliteSessionStore(store.db_path) if isinstance(store, SqliteSessionStore) else store
+
+    async def take(owner, key, chat=session):
+        return await owner.start_board_work(
+            *SCOPE, card.id, AGENT, key, source=TaskLinkSource(chat.id, key)
+        )
+
+    try:
+        first, second = await asyncio.gather(take(store, "one"), take(peer, "two"))
+        assert first.work == second.work
+        assert sorted((first.reused, second.reused)) == [False, True]
+        [link] = await store.read_task_session_links(card_ids=(card.id,))
+        assert len(link.events) == 1
+        with pytest.raises(BoardWorkRequestConflict):
+            await take(peer, "one", other_session)
+        parallel = await take(peer, "parallel", other_session)
+        assert not parallel.reused and parallel.work != first.work
+        manual = await store.start_board_work(*SCOPE, card.id, USER, "manual")
+        assert not manual.reused and len(manual.card.active_workers) == 3
+
+        worker = first.work.worker
+        raced, finished = await asyncio.gather(
+            take(peer, "race"),
+            store.finish_board_work(*SCOPE, card.id, worker.id, AGENT, "finish", "Complete."),
+        )
+        assert finished.result.worker == worker
+        assert (raced.work.worker == worker) == raced.reused
+        if peer is not store:
+            await peer.aclose()
+            peer = SqliteSessionStore(store.db_path)
+        assert await take(peer, "one") == first
+        assert await take(peer, "two") == second
+        assert await take(peer, "race") == raced
+        subsequent = await take(peer, "subsequent")
+        assert subsequent.work.worker != worker
+        if raced.reused:
+            assert not subsequent.reused
+        else:
+            assert subsequent.reused and subsequent.work.worker == raced.work.worker
+    finally:
+        if peer is not store:
+            await peer.aclose()
+
+
+async def test_take_returns_all_matching_workers_when_ambiguous(work_store) -> None:
+    store = work_store
+    started = await card_for(store)
+    project = await store.get_project(PROJECT)
+    session = await store.create(
+        AgentConfig("agent", "Agent"), project_id=PROJECT, workspace_id=WORKSPACE
+    )
+    for count, key in enumerate(("first", "second")):
+        request = replace(request_for(project, started.id, session.id, key), track_work=True)
+        turn, message = admission_for(session.id, key)
+        await store.admit_task_chat(request, turn, message, expected_count=count)
+        await store.finish_turn(turn.id, status="finished")
+    revision = await store.get_board_card_revision(*SCOPE, started.id)
+    with pytest.raises(BoardTakeAssignmentConflict) as conflict:
+        await store.start_board_work(
+            *SCOPE, started.id, AGENT, "ambiguous", source=TaskLinkSource(session.id, "ambiguous")
+        )
+    assert conflict.value.reason == "ambiguous_assignment"
+    assert conflict.value.candidates == revision[0].active_workers
+    assert await store.get_board_card_revision(*SCOPE, started.id) == revision
+
+
 async def test_sqlite_work_receipts_races_and_rollback(work_store, monkeypatch) -> None:
     store = work_store
     if not isinstance(store, SqliteSessionStore):
@@ -143,6 +267,12 @@ async def test_sqlite_work_receipts_races_and_rollback(work_store, monkeypatch) 
     )
     assert await event_count(store) == events + 1
     await other.aclose()
+    async with store._agent_transaction() as connection:
+        await connection.execute(
+            """UPDATE project_board_work_receipts
+               SET receipt_json = json_remove(receipt_json, '$.reused')
+               WHERE operation = 'take' AND request_id = 'take'"""
+        )
     reopened = SqliteSessionStore(store.db_path)
     assert await finish(reopened, ("one", "two")[accepted]) == race[accepted]
     assert await reopened.start_board_work(*SCOPE, card.id, USER, "take") == started
@@ -199,6 +329,37 @@ async def test_literal_chat_snapshot_and_terminal_work_binding(work_store) -> No
     history = await store.list_board_work_results(session.id, work.worker.id)
     assert work.snapshot.title == card.title and work.snapshot.description == card.description
     assert history.items == (first_result.result,)
+    assert not await store.get_turn_board_work(unrelated)
+    current = await store.get_board_card(*SCOPE, card.id)
+    doing = await store.rename_board_column(*SCOPE, current.column_id, "Underway")
+    [assignment] = await store.list_board_assignments(*SCOPE, session.id, AGENT.id, None)
+    assert (assignment.card_id, assignment.title, assignment.column) == (card.id, "Edited", doing)
+    assert assignment.column.role == ColumnRole.IN_PROGRESS
+    assert assignment.worker == work.worker
+    assert assignment.worker.actor == USER
+    assert [entry.membership_id for entry in assignment.worker.roster] == [
+        session.agent_participant.id
+    ]
+    assert await store.list_board_assignments(*SCOPE, session.id, AGENT.id, "outsider") == ()
+    with pytest.raises(ProjectNotFound):
+        await store.list_board_assignments("other", PROJECT, session.id, AGENT.id, None)
+    if isinstance(store, SqliteSessionStore):
+        reopened = SqliteSessionStore(store.db_path)
+        try:
+            assert await reopened.list_board_assignments(*SCOPE, session.id, AGENT.id, None) == (
+                assignment,
+            )
+        finally:
+            await reopened.aclose()
+    await store.set_board_enabled(*SCOPE, False)
+    with pytest.raises(BoardUnavailable):
+        await store.list_board_assignments(*SCOPE, session.id, AGENT.id, None)
+    await store.set_board_enabled(*SCOPE, True)
+    await store.update_session(
+        session.id, project_id=None, update_project=True, workspace_id=WORKSPACE
+    )
+    with pytest.raises(TaskChatProjectMismatch):
+        await store.list_board_assignments(*SCOPE, session.id, AGENT.id, None)
 
 
 @pytest.mark.parametrize("outcome", ["failed", "cancelled"])
@@ -251,6 +412,20 @@ async def test_scenario_summary_and_failure_keep_document_identity_and_filtering
     await store.create_agent(Agent("agent", "Agent"))
     card, launch, run = await scenario_card(store)
     assert run.worker_id is not None
+    session = await store.get(run.session_id)
+    revision = await store.get_board_card_revision(*SCOPE, card.id)
+    with pytest.raises(BoardTakeAssignmentConflict) as conflict:
+        await store.start_board_work(
+            *SCOPE,
+            card.id,
+            AGENT,
+            "controlled",
+            source=TaskLinkSource(session.id, "controlled"),
+            participant_id=session.agent_participants[1].id,
+        )
+    assert conflict.value.reason == "scenario_controlled"
+    assert [worker.id for worker in conflict.value.candidates] == [run.worker_id]
+    assert await store.get_board_card_revision(*SCOPE, card.id) == revision
     for before, after in (
         (ScenarioPhase.PROPOSAL, ScenarioPhase.GROUPING),
         (ScenarioPhase.GROUPING, ScenarioPhase.PUBLICATION),

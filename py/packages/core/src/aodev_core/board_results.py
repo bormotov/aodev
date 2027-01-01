@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from aodev_core.domain import Author, Page, Turn
 from aodev_core.kanban import (
+    BoardAssignment,
     BoardCard,
     BoardRequestedSkill,
     BoardTaskType,
@@ -168,6 +169,7 @@ class BoardWorkStore(Protocol):
         source: TaskLinkSource | None = None,
         participant_id: str | None = None,
         turn_id: str | None = None,
+        agent_name: str | None = None,
     ) -> BoardWorkStartReceipt: ...
 
     async def finish_board_work(
@@ -179,9 +181,20 @@ class BoardWorkStore(Protocol):
         actor: Author,
         request_id: str,
         summary: str,
+        *,
+        source: TaskLinkSource | None = None,
     ) -> BoardWorkFinishReceipt: ...
 
     async def get_turn_board_work(self, turn: Turn) -> tuple[BoardWork, ...]: ...
+
+    async def list_board_assignments(
+        self,
+        workspace_id: str,
+        project_id: str,
+        session_id: str,
+        agent_id: str,
+        participant_id: str | None,
+    ) -> tuple[BoardAssignment, ...]: ...
 
     async def list_board_work_results(
         self,

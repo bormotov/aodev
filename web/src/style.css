@@ -4144,6 +4144,11 @@ details[open] > .transcript-disclosure .transcript-chevron {
   justify-self: start;
   color: var(--muted);
 }
+.board-card-taker-history {
+  display: inline-flex;
+  gap: var(--space-1);
+  font-size: var(--text-secondary);
+}
 a.board-session-preview {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -4196,6 +4201,9 @@ a.board-session-preview:hover {
 .board-worker-count {
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+}
+.board-worker-toggle {
+  flex-wrap: wrap;
 }
 .board-stalled-warning {
   margin: 0;
@@ -4282,6 +4290,17 @@ a.board-session-preview:hover {
 .board-finish-targets input {
   flex: none;
   margin-top: 0.2rem;
+}
+.board-finish-worker {
+  display: grid;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.board-finish-worker > a,
+.board-finish-worker > .board-worker-unavailable {
+  justify-self: start;
+  margin-inline-start: calc(1rem + var(--space-2));
+  font-size: var(--text-secondary);
 }
 .board-finish-task {
   margin: 0;

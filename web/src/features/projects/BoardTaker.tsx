@@ -9,10 +9,12 @@ export function BoardTaker({
   taker,
   api,
   connection,
+  historical = false,
 }: {
   taker: components["schemas"]["Author"];
   api: ReturnType<typeof createApi>;
   connection: ConnectionInfo;
+  historical?: boolean;
 }) {
   const isAgent = taker.kind === "agent";
   const agent = useQuery({
@@ -33,11 +35,19 @@ export function BoardTaker({
       return result.data;
     },
   });
-  const title = ui.boardCardTaker(
+  const title = (historical ? ui.boardCardFirstTaker : ui.boardCardTaker)(
     taker.kind,
     isAgent ? agent.data?.name : undefined,
   );
   const Icon = taker.kind === "human" ? UserRound : Bot;
+  if (historical) {
+    return (
+      <span className="board-card-taker board-card-taker-history">
+        <Icon size={18} aria-hidden="true" />
+        <span>{title}</span>
+      </span>
+    );
+  }
   return (
     <span
       className="board-card-taker"

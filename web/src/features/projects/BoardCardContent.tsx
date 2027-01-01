@@ -280,7 +280,12 @@ export function BoardCardContent({
         </section>
       )}
       {card.taker && (
-        <BoardTaker api={api} connection={connection} taker={card.taker} />
+        <BoardTaker
+          api={api}
+          connection={connection}
+          taker={card.taker}
+          historical={options.taskResultHistory}
+        />
       )}
     </>
   );

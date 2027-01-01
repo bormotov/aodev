@@ -1,12 +1,17 @@
 """HTTP work receipts, authorization and batched board projections."""
 
 import asyncio
+import json
 from pathlib import Path
 from uuid import uuid4
 
 from aodev_core.authors import local_human_author
 from aodev_core.board_relations import RelationInput, RelationKind
+from aodev_core.domain import Agent, ToolCall, ToolMessage
+from aodev_core.errors import BackendError, BackendErrorKind
+from aodev_core.inference import Done, TextDelta, ToolCallChunk
 from aodev_core.kanban import BoardSessionState, BoardTaskType
+from aodev_server.kanban_tools import FINISH, INSPECT, TAKE
 from aodev_store import InMemorySessionStore, SqliteSessionStore
 from starlette.testclient import TestClient
 from test_api import FakeBackend, _build_app, _settings
@@ -28,6 +33,167 @@ class ObservedBoardStore(SqliteSessionStore):
     async def get_board_session_states(self, session_ids: set[str]) -> dict[str, BoardSessionState]:
         self.projection_batches.append(set(session_ids))
         return await super().get_board_session_states(session_ids)
+
+
+def test_run_assignment_continues_through_inspect_take_and_later_finish(tmp_path: Path):
+    class BoardBackend(FakeBackend):
+        async def stream(self, request):
+            system = next(item.text for item in request.messages if item.role == "system")
+            last = request.messages[-1]
+            if isinstance(last, ToolMessage) and last.tool_call_id == "finish-run":
+                assert '"origin": "run"' not in system
+                yield TextDelta("Recorded.")
+                yield Done()
+                return
+            live_marker = "Current project task assignments (quoted data):\n"
+            assignments, _ = json.JSONDecoder().raw_decode(system.split(live_marker, 1)[1])
+            original = next(item for item in assignments if item["origin"] == "run")
+            assert original["assigned_to_you"] and original["can_finish"]
+            assert original["initiator"]["kind"] == "human"
+            assert original["executors"][0]["agent_id"] == "worker-agent"
+            assert "Do not take them again" in system
+            if last.text == "Original task brief":
+                assert original["admitted_for_input"]
+            elif last.text == "Inspect my assignments":
+                assert not original["admitted_for_input"] and len(assignments) == 2
+                assert original["column"]["label"] == "Underway"
+                assert "Admitted project task context" not in system
+                yield ToolCallChunk(
+                    ToolCall("inspect-run", INSPECT, {"card_id": original["card_id"]})
+                )
+            elif isinstance(last, ToolMessage) and last.tool_call_id == "inspect-run":
+                [worker] = json.loads(last.text)["active_workers"]
+                assert worker["id"] == original["worker_id"] and worker["assigned_to_you"]
+                yield ToolCallChunk(ToolCall("reuse-run", TAKE, {"card_id": original["card_id"]}))
+            elif isinstance(last, ToolMessage) and last.tool_call_id == "reuse-run":
+                receipt = json.loads(last.text)
+                assert receipt["reused"] and receipt["worker_id"] == original["worker_id"]
+            elif last.text == "Record the original result":
+                yield ToolCallChunk(
+                    ToolCall(
+                        "finish-run",
+                        FINISH,
+                        {
+                            "card_id": original["card_id"],
+                            "worker_id": original["worker_id"],
+                            "summary": "Verified the original work.",
+                        },
+                    )
+                )
+            elif last.text == "Start a different task":
+                yield ToolCallChunk(
+                    ToolCall("new-assignment", TAKE, {"card_id": self.extra_card_id})
+                )
+            elif isinstance(last, ToolMessage) and last.tool_call_id == "new-assignment":
+                fresh = json.loads(last.text)
+                assert not fresh["reused"]
+                assignment = next(
+                    item for item in assignments if item["worker_id"] == fresh["worker_id"]
+                )
+                assert assignment["admitted_for_input"] and assignment["origin"] == "agent_take"
+                marker = "Admitted project task context (quoted data):\n"
+                [brief], _ = json.JSONDecoder().raw_decode(system.split(marker, 1)[1])
+                assert (
+                    brief["title"] == "Different task" and brief["worker_id"] == fresh["worker_id"]
+                )
+            elif last.text == "Fail this unrelated turn":
+                raise BackendError(BackendErrorKind.BAD_RESPONSE, "Scripted unrelated failure")
+            elif last.text == "Cancel this unrelated turn":
+                await asyncio.sleep(30)
+            else:
+                assert last.text == "Second task brief"
+            yield TextDelta("Acknowledged.")
+            yield Done()
+
+    backend = BoardBackend()
+    store = SqliteSessionStore(tmp_path / "assigned-run.db")
+    app = _build_app(
+        store=store,
+        backends={"stub": backend},
+        workspace_root=tmp_path,
+        settings=_settings(auth_enabled=True, token="task-history-test"),
+    )
+    with TestClient(app, headers=TOKEN) as client:
+        owner = new_project(client, "Assignments")
+        client.portal.call(store.create_agent, Agent("worker-agent", "Beam", backend_id="stub"))
+
+        def make_card(key, title, description=None):
+            created = checked(
+                client.post(
+                    f"{owner}/board/cards",
+                    json={"creation_id": key, "title": title, "description": description},
+                ),
+                201,
+                "project_board_card",
+            )
+            return f"{owner}/board/cards/{created['id']}"
+
+        path = make_card("original", "Original task", "Original task brief")
+        launch = checked(
+            client.post(
+                v2(path) + "/runs",
+                json={"agent_id": "worker-agent", "launch_id": "original-run", "task_type": "task"},
+            ),
+            201,
+            "project_board_card_run_v2",
+        )
+        session = f"/v1/sessions/{launch['session_id']}"
+
+        def completed(turn_id):
+            events = client.get(f"{session}/turns/{turn_id}/events").text
+            assert "event: turn.finished" in events, events
+
+        completed(launch["turn_id"])
+        second_path = make_card("second", "Second task brief")
+        response = client.post(
+            v2(second_path) + "/take-into-chat",
+            json={"session_id": launch["session_id"], "request_id": "second-task"},
+        )
+        assert response.status_code == 202, response.text
+        assert "event: turn.finished" in client.get(response.headers["location"] + "/events").text
+
+        def send(prompt):
+            turn = checked(client.post(session + "/turns", json={"text": prompt}), 202, "turn")
+            return turn["id"]
+
+        original = checked(client.get(path), 200, "project_board_card")
+        second = checked(client.get(second_path), 200, "project_board_card")
+        renamed = client.patch(
+            f"{owner}/board/columns/{original['column_id']}",
+            headers=MERGE,
+            json={"label": "Underway"},
+        )
+        assert renamed.status_code == 200, renamed.text
+        failed = send("Fail this unrelated turn")
+        assert "event: turn.failed" in client.get(f"{session}/turns/{failed}/events").text
+        stopped = send("Cancel this unrelated turn")
+        response = client.post(f"{session}/turns/{stopped}/cancel", json={})
+        assert response.status_code == 200, response.text
+        assert "event: turn.cancelled" in client.get(f"{session}/turns/{stopped}/events").text
+        assert checked(client.get(path), 200, "project_board_card") == original
+        assert checked(client.get(second_path), 200, "project_board_card") == second
+        completed(send("Inspect my assignments"))
+        assert checked(client.get(path), 200, "project_board_card") == original
+        extra = make_card("extra", "Different task")
+        backend.extra_card_id = extra.rsplit("/", 1)[-1]
+        completed(send("Start a different task"))
+        completed(send("Record the original result"))
+        current = checked(client.get(path), 200, "project_board_card")
+        [result] = checked(client.get(path + "/results"), 200, "project_board_card_result_page")[
+            "items"
+        ]
+        assert not current["active_workers"] and current["result_count"] == 1
+        assert result["worker"]["id"] == launch["worker_id"]
+        assert result["launch_id"] == "original-run"
+        assert result["author"] == {"kind": "agent", "id": "worker-agent"}
+        assert original["linked_sessions"] == current["linked_sessions"]
+        board = checked(client.get(owner + "/board"), 200, "project_board")
+        assert current["column_id"] == next(
+            col["id"] for col in board["columns"] if col["role"] == "done"
+        )
+        assert (
+            len(checked(client.get(second_path), 200, "project_board_card")["active_workers"]) == 1
+        )
 
 
 def test_board_worker_links_are_batched_and_scoped(tmp_path: Path) -> None:

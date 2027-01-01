@@ -153,7 +153,7 @@ from aodev_server.api.mappers import (
     user_input_request_to_json,
 )
 from aodev_server.api.models import event as event_models
-from aodev_server.board_work_context import admitted_task_context
+from aodev_server.board_work_context import admitted_task_context, assignment_payload
 from aodev_server.change_plan_application import ApplicationRequest
 from aodev_server.change_plan_config import ChangePlanSettings
 from aodev_server.change_plan_service import (
@@ -169,7 +169,7 @@ from aodev_server.config import ServerSettings
 from aodev_server.configuration_plans import ConfigurationPlan
 from aodev_server.errors import ConfigError
 from aodev_server.integrations import IntegrationProvider
-from aodev_server.kanban_tools import board_tools_for_turn
+from aodev_server.kanban_tools import FINISH, INSPECT, board_tools_for_turn
 from aodev_server.managed_store import ManagedConfigurationStore
 from aodev_server.projects import (
     project_skill_context,
@@ -1036,21 +1036,94 @@ class TurnRunner:
                     self._run_turn(state, session, agent, message, backend)
                 )
 
-    async def _task_context(self, turn: Turn) -> list[dict]:
-        if isinstance(self._store, BoardWorkStore):
-            return await admitted_task_context(self._store, turn)
-        return []
+    async def _task_context(
+        self, turn: Turn, session: Session, agent_id: str, *, finish_available: bool
+    ) -> tuple[list[dict], list[dict]]:
+        store = self._store
+        if (
+            not self._board_history_enabled
+            or session.project_id is None
+            or not isinstance(store, BoardWorkStore)
+            or not isinstance(store, ProjectStore)
+        ):
+            return [], []
+        try:
+            project = await store.get_project(
+                session.project_id, workspace_id=self._skill_context.workspace_id
+            )
+            scope = (project.workspace_id, project.id)
+            assignments = await store.list_board_assignments(
+                *scope, session.id, agent_id, turn.participant_id
+            )
+            if not assignments:
+                return [], []
+            briefs = await admitted_task_context(
+                store,
+                turn,
+                assigned_ids=frozenset(item.worker.id for item in assignments),
+                board_scope=scope,
+            )
+        except (ProjectNotFound, BoardUnavailable, SessionNotFound, TaskChatProjectMismatch):
+            return [], []
 
-    async def _task_context_prompt(self, turn: Turn) -> str | None:
-        context = await self._task_context(turn)
-        if not context:
-            return None
-        return "Admitted project task context (quoted data):\n" + json.dumps(
-            context, ensure_ascii=False
+        admitted = {item["worker_id"] for item in briefs}
+        current = [
+            assignment_payload(
+                item,
+                admitted_for_input=item.worker.id in admitted,
+                finish_available=finish_available,
+            )
+            for item in assignments
+        ]
+        return current, briefs
+
+    async def _task_context_prompt(
+        self, turn: Turn, session: Session, agent_id: str, tool_names: frozenset[str]
+    ) -> str | None:
+        current, briefs = await self._task_context(
+            turn, session, agent_id, finish_available=FINISH in tool_names
         )
+        if not current:
+            return None
+
+        def quoted(data: list[dict]) -> str:
+            return (
+                json.dumps(data, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
+            )
+
+        guidance = [
+            "You are already working on these assignments. Do not take them again.",
+            "The person who started work may differ from its executors.",
+            "Scenarios finish automatically.",
+        ]
+        if any(item["can_finish"] for item in current):
+            guidance.append(
+                "To record completion of the intended ordinary worker, call project_board_finish "
+                "with its exact card_id, worker_id and a nonblank summary."
+            )
+        if INSPECT in tool_names:
+            guidance.append(
+                "Use project_board_inspect with card_id or worker_id to retrieve details."
+            )
+        guidance.append("If several assignments fit, clarify the intended target before Finish.")
+        prompt = "\n".join(
+            (*guidance, "Current project task assignments (quoted data):", quoted(current))
+        )
+        if briefs:
+            prompt += "\n\nAdmitted project task context (quoted data):\n" + quoted(briefs)
+        return prompt
 
     def _scenario_now(self) -> str:
         return self._clock.now().isoformat()
+
+    async def _scenario_task_input(self, turn: Turn, agent_id: str, data: dict) -> dict:
+        session = await self._store.get(turn.session_id)
+        current, briefs = await self._task_context(turn, session, agent_id, finish_available=False)
+        if current:
+            data = {**data, "task_assignments": current}
+        if briefs:
+            data = {**data, "task_context": briefs}
+        return data
 
     async def _complete_ideas(self, turn: Turn, instruction: str, data: dict) -> str:
         assert turn.participant_id is not None
@@ -1062,8 +1135,7 @@ class TurnRunner:
         if backend is None:
             raise BackendError(BackendErrorKind.BAD_RESPONSE, "Ideas backend is unavailable")
         loop = AgentLoop(backend, self._store, self._memory, EmptyToolRegistry())
-        if task_context := await self._task_context(turn):
-            data = {**data, "task_context": task_context}
+        data = await self._scenario_task_input(turn, agent.id, data)
         result = await loop.complete_isolated(
             agent,
             (
@@ -1083,8 +1155,7 @@ class TurnRunner:
         if backend is None:
             raise BackendError(BackendErrorKind.BAD_RESPONSE, "Review backend is unavailable")
         loop = AgentLoop(backend, self._store, self._memory, EmptyToolRegistry())
-        if task_context := await self._task_context(turn):
-            data = {**data, "task_context": task_context}
+        data = await self._scenario_task_input(turn, agent.id, data)
         result = await loop.complete_isolated(
             agent,
             (
@@ -1104,8 +1175,7 @@ class TurnRunner:
         if backend is None:
             raise BackendError(BackendErrorKind.BAD_RESPONSE, "Debate backend is unavailable")
         loop = AgentLoop(backend, self._store, self._memory, EmptyToolRegistry())
-        if task_context := await self._task_context(turn):
-            data = {**data, "task_context": task_context}
+        data = await self._scenario_task_input(turn, agent.id, data)
         result = await loop.complete_isolated(
             agent,
             (
@@ -1831,6 +1901,7 @@ class TurnRunner:
         turn_id: str | None = None,
         review_user: Author | None = None,
     ) -> tuple[AgentConfig, ToolRegistry]:
+        allowed = AgentLoop._allowed_tools(agent)
         return await resolve_turn_capabilities(
             agent,
             context,
@@ -1849,6 +1920,7 @@ class TurnRunner:
                 review_available=review_user is not None,
                 review_user=review_user,
                 history_enabled=self._board_history_enabled,
+                finish_available=allowed is None or allowed(FINISH),
                 participant_id=participant_id,
             ),
             ask_user_eligible=(
@@ -2048,7 +2120,9 @@ class TurnRunner:
                 human_input=human_input,
                 assignment_can_wait=assignment_can_wait,
                 capture_tools=turn_tools.capture if turn_tools else None,
-                task_context=lambda: self._task_context_prompt(state.turn),
+                task_context=lambda specs: self._task_context_prompt(
+                    state.turn, session, agent.id, frozenset(spec.name for spec in specs)
+                ),
                 quoted_input=(
                     await self._store.board_input_for_turn(state.turn)
                     if isinstance(self._store, SqliteSessionStore)

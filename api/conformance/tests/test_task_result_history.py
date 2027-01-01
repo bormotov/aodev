@@ -15,6 +15,7 @@ from test_agents import create_agent
 from test_board_session_summaries import delete_session, wait_for_session
 from test_projects import _project_api, assert_json, assert_problem
 from test_review_scenario import await_progress
+from test_session_panel import frames, next_event, open_events
 from test_task_session_links import card, chat, project, take, tool_card, user_input
 
 Fixture = tuple[httpx.Client, str, str, ExitStack]
@@ -345,6 +346,76 @@ def test_agent_finishes_only_the_selected_worker(history_api: Fixture) -> None:
     assert entry["id"] == result["result"]["id"]
     assert entry["author"] == {"kind": "agent", "id": agent["id"]}
     assert entry["worker"]["actor"] == target["actor"]
+
+
+def test_agent_take_reuses_its_original_run(history_api: Fixture) -> None:
+    client, project_id, owner, cleanup = history_api
+    capabilities = set(client.get("/info").raise_for_status().json()["capabilities"])
+    if "project-board-runs" not in capabilities:
+        pytest.skip("requires project-board-runs")
+    if "conformance" not in {item["id"] for item in client.get("/backends").json()["backends"]}:
+        pytest.skip("requires deterministic board tool fixture")
+    agent = create_agent(client, "conformance")
+    cleanup.callback(client.post, f"/agents/{agent['id']}/archive")
+    path = card(client, owner, "Original assignment", description="Reply with status.")
+    card_id = path.rsplit("/", 1)[-1]
+    arguments = {"agent_id": agent["id"], "launch_id": uuid4().hex, "task_type": "task"}
+    run = assert_json(
+        client.post(v2_url(client, f"{path}/runs"), json=arguments),
+        201,
+        "project_board_card_run_v2",
+    )
+    session_id = run["session_id"]
+    cleanup.callback(delete_session, client, session_id)
+    wait_for_session(client, session_id, active_turn_id=None)
+    original = read_card(client, path)
+    [worker] = original["active_workers"]
+    assert worker["origin"] == "run" and worker["id"] == run["worker_id"]
+    stream_path = f"/sessions/{session_id}/events"
+    baseline = None
+    if "session-panel" in capabilities:
+        with open_events(client, stream_path) as live:
+            card(client, owner, "Event baseline")
+            _, baseline, _ = next_event(live, "board.updated")
+    inspected = tool_card(client, session_id, "inspect", card_id=card_id)
+    [assignment] = inspected["active_workers"]
+    assert assignment["assigned_to_you"] and assignment["can_finish"]
+    for _ in range(2):
+        receipt = tool_card(client, session_id, "take", card_id=card_id)
+        assert receipt["reused"] and receipt["worker_id"] == worker["id"]
+        assert receipt["assignment"]["origin"] == "run"
+    assert read_card(client, path) == original
+    if baseline is not None:
+        card(client, owner, "Event sentinel")
+        with open_events(
+            client, stream_path, last_event_id=baseline, timeout=httpx.Timeout(10, read=0.3)
+        ) as replay:
+            changes = (data for name, _, data in frames(replay) if name == "board.updated")
+            assert next(changes)["project_id"] == project_id
+            with pytest.raises(httpx.ReadTimeout):
+                next(changes)
+    result = tool_card(
+        client, session_id, "finish", card_id=card_id, worker_id=worker["id"], summary="Done."
+    )
+    assert not result["active_workers"]
+    [entry] = results(client, path)["items"]
+    assert entry["worker"]["id"] == worker["id"] and entry["launch_id"] == arguments["launch_id"]
+    assert entry["author"] == {"kind": "agent", "id": agent["id"]}
+    board = assert_json(client.get(f"{owner}/board"), 200, "project_board")
+    assert result["column_id"] == next(
+        col["id"] for col in board["columns"] if col["role"] == "done"
+    )
+
+    other_session = chat(client, cleanup, project_id=project_id, agent_id=agent["id"])
+    restarted = tool_card(client, session_id, "take", card_id=card_id)
+    assert not restarted["reused"] and restarted["worker_id"] != worker["id"]
+    fresh = tool_card(client, other_session, "take", card_id=card_id)
+    assert not fresh["reused"] and fresh["worker_id"] not in {worker["id"], restarted["worker_id"]}
+    assert fresh["assignment"]["session_id"] == other_session
+    assert {item["id"] for item in read_card(client, path)["active_workers"]} == {
+        restarted["worker_id"],
+        fresh["worker_id"],
+    }
 
 
 @pytest.mark.parametrize(

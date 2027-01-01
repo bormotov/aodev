@@ -286,7 +286,12 @@ export function ProjectBoardCard({
       {(card.taker || showSessionPreviews) && (
         <div className="project-board-card-footer">
           {card.taker && (
-            <BoardTaker taker={card.taker} api={api} connection={connection} />
+            <BoardTaker
+              taker={card.taker}
+              api={api}
+              connection={connection}
+              historical={options.taskResultHistory}
+            />
           )}
           {showSessionPreviews && (
             <BoardSessionPreview

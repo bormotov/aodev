@@ -7,13 +7,12 @@ import { ReviewDialog } from "../../components/overlays";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { WorkerSessionLink } from "./BoardWork";
 import {
   type BoardCard,
   type BoardSnapshot,
-  type BoardWorker,
   boardEligibleWorkers,
-  boardWorkerIdentity,
-  boardWorkerOriginLabel,
+  boardWorkerTargets,
 } from "./boardPresentation";
 import {
   boardCardKey,
@@ -25,14 +24,6 @@ import {
 } from "./useProjectBoard";
 
 type Api = ReturnType<typeof createApi>;
-
-function workerTargetLabel(worker: BoardWorker): string {
-  return [
-    boardWorkerIdentity(worker),
-    boardWorkerOriginLabel(worker.origin),
-    new Date(worker.started_at).toLocaleString(),
-  ].join(" · ");
-}
 
 interface BoardFinishContext {
   api: Api;
@@ -248,18 +239,21 @@ function BoardFinishDialog({
           {workers.length === 0 ? (
             <p>{ui.boardFinishNoWorkers}</p>
           ) : (
-            workers.map((worker) => (
-              <label key={worker.id}>
-                <input
-                  type="radio"
-                  name={targetName}
-                  value={worker.id}
-                  checked={selectedWorkerId === worker.id}
-                  disabled={pending}
-                  onChange={() => setSelectedWorkerId(worker.id)}
-                />
-                <span>{workerTargetLabel(worker)}</span>
-              </label>
+            boardWorkerTargets(workers).map(({ worker, label }) => (
+              <div className="board-finish-worker" key={worker.id}>
+                <label>
+                  <input
+                    type="radio"
+                    name={targetName}
+                    value={worker.id}
+                    checked={selectedWorkerId === worker.id}
+                    disabled={pending}
+                    onChange={() => setSelectedWorkerId(worker.id)}
+                  />
+                  <span>{label}</span>
+                </label>
+                <WorkerSessionLink worker={worker} />
+              </div>
             ))
           )}
         </fieldset>

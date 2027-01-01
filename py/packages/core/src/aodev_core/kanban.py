@@ -10,7 +10,14 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from aodev_core.debate import DebateAssignment, DebateContinuation
-from aodev_core.domain import AgentConfig, Author, Session, SessionAgentMemberConfig, Turn
+from aodev_core.domain import (
+    AgentConfig,
+    Author,
+    Session,
+    SessionAgentMemberConfig,
+    SessionParticipant,
+    Turn,
+)
 from aodev_core.review import ReviewThread
 from aodev_core.scenario_runs import ScenarioPhase, ScenarioProgress, ScenarioStatus
 from aodev_core.skill_refs import SkillRef
@@ -132,6 +139,22 @@ class BoardWorkerMember:
     name: str
 
 
+def board_agent_membership(
+    participants: tuple[SessionParticipant, ...],
+    participant_id: str | None,
+    agent_id: str,
+) -> SessionParticipant | None:
+    """Resolve the acting membership from the current session roster."""
+    eligible = tuple(
+        member
+        for member in participants
+        if member.kind == "agent"
+        and member.agent_id == agent_id
+        and (participant_id is None or member.id == participant_id)
+    )
+    return eligible[0] if len(eligible) == 1 else None
+
+
 @dataclass(frozen=True, slots=True)
 class BoardWorker:
     id: str
@@ -153,6 +176,16 @@ class BoardWorker:
             raise ValueError("worker launch and participant require a session")
         if self.scenario_controlled and not self.launch_id:
             raise ValueError("scenario worker requires a launch")
+
+    def is_assigned_to(self, session_id: str, participant_id: str | None) -> bool:
+        return (
+            participant_id is not None
+            and self.session_id == session_id
+            and (
+                self.participant_id == participant_id
+                or any(member.membership_id == participant_id for member in self.roster)
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +282,38 @@ class BoardCard:
 class BoardWorkStartReceipt:
     card: BoardCard
     work: BoardWork
+    reused: bool = False
+
+
+class BoardTakeAssignmentConflict(RuntimeError):
+    """Agent Take found multiple assignments or a scenario-controlled assignment."""
+
+    def __init__(self, candidates: tuple[BoardWorker, ...]) -> None:
+        self.candidates = candidates
+        self.reason = "ambiguous_assignment" if len(candidates) > 1 else "scenario_controlled"
+        super().__init__(self.reason)
+
+
+def board_take_assignment(
+    card: BoardCard, session_id: str, participant_id: str
+) -> BoardWorker | None:
+    matches = tuple(
+        worker
+        for worker in card.active_workers
+        if worker.is_assigned_to(session_id, participant_id)
+    )
+    if len(matches) > 1 or (matches and matches[0].scenario_controlled):
+        raise BoardTakeAssignmentConflict(matches)
+    return matches[0] if matches else None
+
+
+@dataclass(frozen=True, slots=True)
+class BoardAssignment:
+    card_id: str
+    title: str
+    task_type: BoardTaskType
+    column: BoardColumn
+    worker: BoardWorker
 
 
 class BoardRunSkillUnavailable(RuntimeError):

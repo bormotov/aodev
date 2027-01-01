@@ -81,15 +81,18 @@ and is not offered on the full project board.
 Servers advertising `task-result-history` use the v2 board workflow writes for Take, Finish, Run and
 Take into chat. The older v1 workflow routes remain in use only without that capability; a retired
 route response explains that the connection must be refreshed before retrying. On supporting servers
-Take starts a new worker from every column, including Done. Cards on both the full project board and
-the compact session board show the active worker count derived from the worker list, with an
-expandable roster showing each worker's actor or ordered group members, origin, start time and
-available conversation. A group launch counts once, and the original taker stays a separate
-historical marker. Only an In progress card with zero workers, including a renamed In progress
+the human Take action starts a new worker from every column, including Done. Both the Project and
+Session boards show the active worker count and name a sole executor on the collapsed card.
+Expanded details show the executing roster in order, origin, start time and available conversation.
+A manual worker uses its actor as the executor. The **Started by** label identifies a different
+initiator, such as the human who launched a Run. **First taken by** records the historical taker,
+and each result credits its own author. A group launch counts once. Only an In progress card with
+zero workers, including a renamed In progress
 column, shows the accessible **No active workers** warning and offers starts without Finish.
 
 Finish opens one shared dialog on both boards. It shows the task, selectable ordinary workers and a
-required multiline Result field. Multiple eligible workers start unselected, whitespace-only results
+required multiline Result field. Choices show the executor, origin and start time, with a short
+worker identifier for otherwise identical choices. Multiple eligible workers start unselected, whitespace-only results
 cannot be submitted and duplicate clicks are suppressed. **Finish** appears before the neutral
 **Cancel** in the action row, Escape dismisses without writing and focus returns to the opener. A
 concurrent conflict keeps the entered text, refreshes the card and requires an explicit new target
