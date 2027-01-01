@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import { resolveRoute, routeHref } from "../../app/routes";
+import { text as ui } from "../../strings";
 import { normalizeTaskMarkdown } from "./OpenSpecContent";
 import { OPENSPEC_NAV_WIDTH_KEY } from "./OpenSpecLayout";
 import { ProjectOpenSpecView } from "./ProjectOpenSpecView";
@@ -33,6 +34,7 @@ const connection = {
 const workspaceId = connection.active_workspace_id;
 const projectId = "project-a";
 const base = `/v1/workspaces/${workspaceId}/projects/${projectId}/openspec`;
+const boardBase = `/v1/workspaces/${workspaceId}/projects/${projectId}/board`;
 const enc = encodeURIComponent;
 const activePath = (name: string) => `${base}/changes/${enc(name)}`;
 const archivedPath = (name: string) => `${base}/archive/${enc(name)}`;
@@ -98,12 +100,16 @@ function setup({
   responses = {},
   changeName,
   requestOverride,
+  capabilities = connection.capabilities,
+  cardHref,
 }: {
   state?: State;
   archive?: Archive;
   responses?: Record<string, unknown>;
   changeName?: string;
   requestOverride?: (url: URL) => Response | undefined;
+  capabilities?: string[];
+  cardHref?: (cardId: string) => string;
 } = {}) {
   const fetch = vi.fn(async (request: Request) => {
     const url = new URL(request.url);
@@ -122,10 +128,11 @@ function setup({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
   const props = {
-    connection,
+    connection: { ...connection, capabilities },
     workspaceId,
     projectId,
     changeName,
+    ...(cardHref ? { cardHref } : {}),
     changeHref: (name: string) =>
       routeHref({
         name: "project-workspace",
@@ -835,4 +842,97 @@ it("normalizes paired task markers and renders tasks once with headings and nest
   ).toBeInTheDocument();
   expect(screen.queryByText("Unknown marker")).not.toBeInTheDocument();
   expect(fetch).toHaveBeenCalled();
+});
+
+it("lists linked board tasks with roles and navigates without a turn", async () => {
+  const user = userEvent.setup();
+  const cardHref = (id: string) =>
+    routeHref({
+      name: "project-workspace",
+      projectId,
+      tab: "board",
+      cardId: id,
+    });
+  const { fetch } = setup({
+    capabilities: [
+      "projects",
+      "openspec",
+      "project-kanban-board",
+      "task-artifact-references",
+    ],
+    cardHref,
+    responses: {
+      [activePath("add-greeting")]: detail({ name: "add-greeting" }),
+      [artifactPath(activePath("add-greeting"), "proposal")]: {
+        path: "proposal.md",
+        text: "# Active proposal",
+      },
+      [`${boardBase}/openspec/tasks`]: {
+        items: [
+          {
+            card_id: "card-1",
+            title: "Verify greeting",
+            column_id: "done",
+            roles: ["input", "result"],
+            result_ids: ["result-1", "result-2"],
+          },
+        ],
+      },
+    },
+    changeName: "add-greeting",
+  });
+
+  await screen.findByRole("heading", { name: "Active proposal" });
+  await user.click(
+    await screen.findByRole("button", {
+      name: ui.linkedBoardTasksCount(1),
+    }),
+  );
+  const link = screen.getByRole("link", { name: "Verify greeting" });
+  expect(link).toHaveAttribute(
+    "href",
+    routeHref({
+      name: "project-workspace",
+      projectId,
+      tab: "board",
+      cardId: "card-1",
+    }),
+  );
+  expect(screen.getByText(ui.linkedBoardTaskRoleInput)).toBeInTheDocument();
+  expect(screen.getByText(ui.linkedBoardTaskRoleResult)).toBeInTheDocument();
+  expect(screen.getByText(ui.linkedBoardTaskResults(2))).toBeInTheDocument();
+  expect(
+    screen.getByText(ui.linkedBoardTaskColumn("done")),
+  ).toBeInTheDocument();
+  expect(
+    fetch.mock.calls.some(
+      ([request]) =>
+        new URL(request.url).pathname === `${boardBase}/openspec/tasks`,
+    ),
+  ).toBe(true);
+});
+
+it("does not request reverse board tasks without the artifact capability", async () => {
+  const { fetch } = setup({
+    responses: {
+      [activePath("add-greeting")]: detail({ name: "add-greeting" }),
+      [artifactPath(activePath("add-greeting"), "proposal")]: {
+        path: "proposal.md",
+        text: "# Active proposal",
+      },
+    },
+    changeName: "add-greeting",
+    cardHref: (id: string) => `#/cards/${id}`,
+  });
+
+  await screen.findByRole("heading", { name: "Active proposal" });
+  expect(
+    fetch.mock.calls.some(
+      ([request]) =>
+        new URL(request.url).pathname === `${boardBase}/openspec/tasks`,
+    ),
+  ).toBe(false);
+  expect(
+    screen.queryByRole("button", { name: /Linked tasks/ }),
+  ).not.toBeInTheDocument();
 });

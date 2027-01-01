@@ -2,7 +2,13 @@ import json
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
-from aodev_core.board_results import SCENARIO_RESULT_KINDS, BoardResult, BoardResultSource
+from aodev_core.board_results import (
+    SCENARIO_RESULT_KINDS,
+    BoardCollectionPreview,
+    BoardResult,
+    BoardResultPreview,
+    BoardResultSource,
+)
 from aodev_core.domain import Author
 from aodev_core.kanban import (
     BoardCard,
@@ -150,3 +156,33 @@ def test_worker_result_uses_immutable_attribution_and_trimmed_summary() -> None:
     )
     assert result.author == finisher and result.worker.actor == taker
     assert result.summary == "Ready" and not result.is_published_document
+
+
+def test_result_preview_bounds_unicode_summary_and_keeps_attribution() -> None:
+    author = Author("agent", "agent")
+    result = BoardResult(**IDENTITY, kind="text", summary="🙂" * 130, author=author)
+    preview = BoardResultPreview.from_result(result)
+    assert preview.summary_excerpt == "🙂" * 120
+    assert len(preview.summary_excerpt) == 120
+    assert (preview.id, preview.created_at, preview.outcome) == (
+        result.id,
+        result.created_at,
+        result.outcome,
+    )
+    assert preview.author == author and preview.worker is None
+
+
+def test_result_preview_omits_an_absent_summary() -> None:
+    result = BoardResult(**IDENTITY, kind="ideas", document_json='{"options":[]}', source=SOURCE)
+    preview = BoardResultPreview.from_result(result)
+    assert preview.summary_excerpt is None
+    assert preview.id == result.id and preview.outcome == result.outcome
+
+
+def test_collection_preview_is_bounded() -> None:
+    item = BoardResultPreview("result", IDENTITY["created_at"], BoardWorkOutcome.COMPLETED)
+    assert BoardCollectionPreview((item,) * 3).recent_results == (item,) * 3
+    with pytest.raises(ValueError, match="bounded"):
+        BoardCollectionPreview((item,) * 4)
+    with pytest.raises(ValueError, match="bounded"):
+        BoardCollectionPreview(recent_outputs=(None,) * 4)

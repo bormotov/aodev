@@ -717,12 +717,26 @@ def _seed_openspec_fixtures(workspace_root: Path) -> None:
         write(archive / "2026-12-24-missing-date" / "proposal.md", "# Undated archive\n")
 
 
+def _seed_task_artifact_archive_fixture(directory: Path) -> None:
+    if directory.exists():
+        return
+    changes = directory / "openspec" / "changes"
+    current = changes / "archive-sample"
+    current.mkdir(parents=True)
+    (current / ".openspec.yaml").write_text("created: 2026-12-10\n")
+    (current / "tasks.md").write_text("## 2. Deliver the sample\n- [ ] Verify\n")
+    old_archive = changes / "archive" / "2026-01-01-archive-sample"
+    old_archive.mkdir(parents=True)
+    (old_archive / "tasks.md").write_text("## 2. Old unrelated work\n")
+
+
 def _serve_authenticated() -> None:
     """Compose the test backend with normal bearer authentication."""
     from contextvars import ContextVar
     from datetime import UTC, datetime
 
     import uvicorn
+    from aodev_core.board_artifacts import ArtifactBatch
     from aodev_core.board_results import BoardWorkFinishReceipt
     from aodev_core.domain import Author, BackendConfig, MemoryInput, MemorySource
     from aodev_core.kanban import BoardRunAdmission, BoardRunLaunch, BoardRunSkillResolver
@@ -732,6 +746,7 @@ def _serve_authenticated() -> None:
     from aodev_server.api.app import create_app
     from aodev_server.config import load_server_settings
     from aodev_server.conformance_backend import (
+        ARTIFACT_FIXTURE_DIRECTORY,
         ConformanceBackend,
         PermissiveToolRegistry,
         conformance_integrations,
@@ -759,8 +774,11 @@ def _serve_authenticated() -> None:
     if memory_fixture or os.environ.get("AODEV_E2E_PROJECTS") == "1" or openspec_fixtures:
         workspace_root = Path(data_dir) / "workspace"
         workspace_root.mkdir(exist_ok=True)
+    artifact_fixture = None
     if openspec_fixtures and workspace_root is not None:
         _seed_openspec_fixtures(workspace_root)
+        artifact_fixture = workspace_root / ARTIFACT_FIXTURE_DIRECTORY
+        _seed_task_artifact_archive_fixture(artifact_fixture)
     commands_data_dir = None
     if os.environ.get("AODEV_E2E_COMMANDS") == "1":
         commands_data_dir = Path(data_dir)
@@ -806,6 +824,7 @@ def _serve_authenticated() -> None:
             request_id: str,
             summary: str,
             *,
+            artifacts: ArtifactBatch = (),
             source: TaskLinkSource | None = None,
         ) -> BoardWorkFinishReceipt:
             token = tied_board_write.set(request_id.startswith("board-history-tie-"))
@@ -818,6 +837,7 @@ def _serve_authenticated() -> None:
                     actor,
                     request_id,
                     summary,
+                    artifacts=artifacts,
                     source=source,
                 )
             finally:
@@ -944,7 +964,7 @@ def _serve_authenticated() -> None:
         backend_configs=backend_configs,
         store=store,
         turn_store=store,
-        tools=PermissiveToolRegistry(),
+        tools=PermissiveToolRegistry(artifact_fixture),
         integrations=conformance_integrations(
             store, IntegrationCredentials(Path(data_dir) / "conformance.db.integration-key")
         ),

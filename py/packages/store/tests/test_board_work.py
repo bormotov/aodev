@@ -504,6 +504,17 @@ async def test_scenario_summary_and_failure_keep_document_identity_and_filtering
     assert [item.outcome for item in page.items] == ["completed", "failed", "cancelled"]
     assert page.items[0].id == published.id and page.items[1].summary == failure.summary
     assert page.items[2].document_json is None
+    preview = (await store.list_board_previews(*SCOPE, card_ids=(card.id,)))[card.id]
+    history = (await store.list_card_results(*SCOPE, card.id)).items
+    assert [item.id for item in preview.recent_results] == [item.id for item in history[:3]]
+    assert [item.outcome for item in preview.recent_results] == [
+        BoardWorkOutcome.CANCELLED,
+        BoardWorkOutcome.FAILED,
+        BoardWorkOutcome.COMPLETED,
+    ]
+    assert preview.recent_results[2].id == published.id
+    assert all(item.summary_excerpt for item in preview.recent_results)
+    assert preview.output_artifact_count == 0 and preview.recent_outputs == ()
 
 
 async def test_v51_recovery_builds_only_confirmed_workers_and_retries_atomically(

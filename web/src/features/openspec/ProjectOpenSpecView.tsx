@@ -11,6 +11,7 @@ import {
   OpenSpecArtifactView,
   OpenSpecBlockingReferenceNotice,
   OpenSpecChangeMeta,
+  OpenSpecLinkedTasks,
 } from "./OpenSpecContent";
 import { OpenSpecLayout } from "./OpenSpecLayout";
 import { OPENSPEC_SYMBOLS } from "./symbols";
@@ -325,6 +326,7 @@ function ProjectChangeDetail({ view }: { view: OpenSpecView }) {
       <article className="openspec-change">
         <OpenSpecChangeMeta item={item} compatibility={compatibility} />
         <OpenSpecArtifactView view={view} item={item} />
+        <OpenSpecLinkedTasks view={view} />
       </article>
     );
   }

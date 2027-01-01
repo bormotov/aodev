@@ -6,6 +6,7 @@
   "type": "object",
   "required": ["type"],
   "properties": {
+    "artifact_outcome": {"type": "string", "enum": ["applied", "denied", "stale", "cancelled", "failed", "expired"]},
     "relation_outcome": {"type": "string", "enum": ["applied", "denied", "stale", "cancelled", "failed", "expired"]},
     "cycle": {"$ref": "https://aodev.dev/schemas/board_relation_cycle.json"},
     "type": {
@@ -151,6 +152,7 @@
     }
   },
   "allOf": [
+    {"if": {"properties": {"type": {"const": "tool_approval.resolved"}, "approval_request": {"required": ["artifact_preview"]}}}, "then": {"required": ["artifact_outcome"], "properties": {"edit_outcome": false, "relation_outcome": false, "cycle": false}}, "else": {"properties": {"artifact_outcome": false}}},
     {"if": {"properties": {"type": {"enum": ["memory.recalled", "model.requested", "model.delta", "model.responded", "model.interrupted", "tool.called", "tool.returned"]}}}, "then": {"required": ["author"]}, "else": {"properties": {"author": false}}},
     {"if": {"properties": {"type": {"const": "model.interrupted"}}, "required": ["type"]}, "then": {"required": ["turn_id", "step", "author", "message_id", "interruption"]}, "else": {"properties": {"message_id": false, "interruption": false}}},
     {"if": {"properties": {"type": {"const": "memory.recalled"}}}, "then": {"properties": {"author": {"properties": {"kind": {"const": "memory"}}}}}},

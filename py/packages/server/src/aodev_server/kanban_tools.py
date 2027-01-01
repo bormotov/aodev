@@ -8,11 +8,20 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from aodev_core.authors import agent_author
+from aodev_core.board_artifacts import (
+    ArtifactInput,
+    ArtifactPreparationRequired,
+    ArtifactRemovalPreview,
+    ArtifactStatus,
+    BoardArtifactStore,
+    OpenSpecReference,
+)
 from aodev_core.board_edits import BoardCardEdit, BoardEditPreview, BoardEditStore
 from aodev_core.board_relations import (
     BoardDependencyBlocked,
     BoardDependencyCycle,
     BoardRelationStore,
+    CardReference,
     RelationAddition,
     RelationChange,
     RelationInput,
@@ -24,6 +33,7 @@ from aodev_core.board_results import BoardWorkStore
 from aodev_core.domain import (
     AssistantMessage,
     Author,
+    Project,
     Session,
     ToolCall,
     ToolMode,
@@ -54,10 +64,18 @@ from aodev_core.task_session_links import (
     TaskSessionLinkStore,
     board_tool_session_references,
 )
+from aodev_core.tool_approvals import ArtifactApprovalStore
 from aodev_store import SqliteSessionStore
 
+from aodev_server.board_artifacts import BoardArtifactReader, ResolvedArtifact
 from aodev_server.board_relations_view import blocked_payload, card_relations, cycle_payload
-from aodev_server.board_work_context import task_result_reference, worker_responsibility
+from aodev_server.board_work_context import (
+    snapshot_artifact_payload,
+    snapshot_result_reference,
+    task_result_reference,
+    worker_responsibility,
+)
+from aodev_server.openspec import OpenSpecError
 from aodev_server.tools import checked_arguments
 
 INSPECT = "project_board_inspect"
@@ -67,6 +85,8 @@ FINISH = "project_board_finish"
 UPDATE = "project_board_update"
 LINK = "project_board_link"
 UNLINK = "project_board_unlink"
+ATTACH = "project_board_attach"
+DETACH = "project_board_detach"
 
 BOARD_GUIDES = {
     "working-with-project-board": INSPECT,
@@ -88,6 +108,65 @@ RELATION_SCHEMA: dict[str, Any] = {
     "required": ["kind", "target_card_id", "reason"],
     "additionalProperties": False,
 }
+
+
+ARTIFACT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "kind": {"const": "openspec"},
+        "reason": {"type": "string", "pattern": r"\S"},
+        "reference": {
+            "type": "object",
+            "properties": {
+                "change": {"type": "string", "minLength": 1, "maxLength": 128},
+                "archived": {"type": "boolean"},
+                "artifact": {"enum": ["proposal", "design", "tasks", "specs"]},
+                "capability": {"type": "string", "minLength": 1, "maxLength": 128},
+                "section": {"type": "string", "pattern": r"\S"},
+            },
+            "required": ["change", "archived"],
+            "additionalProperties": False,
+            "allOf": [
+                {
+                    "if": {"required": [field]},
+                    "then": {
+                        "required": ["artifact"],
+                        "properties": {"artifact": {"const": artifact}},
+                    },
+                }
+                for field, artifact in (("capability", "specs"), ("section", "tasks"))
+            ],
+        },
+    },
+    "required": ["kind", "reference"],
+    "additionalProperties": False,
+}
+
+
+def artifact_input(value: object) -> ArtifactInput:
+    if not isinstance(value, Mapping) or set(value) - {"kind", "reference", "reason"}:
+        raise ToolArgumentError("artifact must contain kind, reference and optional reason")
+    reference = value.get("reference")
+    if value.get("kind") != "openspec" or not isinstance(reference, Mapping):
+        raise ToolArgumentError("artifact requires an OpenSpec reference")
+    if any(
+        field in reference and reference[field] is None
+        for field in ("artifact", "section", "capability")
+    ):
+        raise ToolArgumentError("omit unused reference selectors")
+    if "reason" in value and not isinstance(value["reason"], str):
+        raise ToolArgumentError("artifact reason must be nonblank text")
+    try:
+        return ArtifactInput(OpenSpecReference(**reference), value.get("reason"))
+    except (TypeError, ValueError):
+        raise ToolArgumentError("invalid OpenSpec selectors or reason") from None
+
+
+def artifact_inputs(arguments: Mapping[str, Any]) -> tuple[ArtifactInput, ...]:
+    values = arguments.get("artifacts", [])
+    if not isinstance(values, list):
+        raise ToolArgumentError("artifacts must be an array")
+    return tuple(artifact_input(item) for item in values)
 
 
 def board_card_payload(card: BoardCard, *, include_work: bool = False) -> dict[str, Any]:
@@ -117,6 +196,10 @@ class BoardTool:
         arguments = checked_arguments(call, *properties)
         for name in self.spec.parameters["required"]:
             value = arguments.get(name)
+            if properties[name].get("type") == "object":
+                if not isinstance(value, Mapping):
+                    raise ToolArgumentError(f"{name} must be an object")
+                continue
             if not isinstance(value, str) or not value.strip():
                 raise ToolArgumentError(f"{name} must be nonblank text")
         description = arguments.get("description")
@@ -138,6 +221,12 @@ class BoardTool:
             ) from None
         except BoardWorkRequestConflict:
             raise ToolArgumentError("This call already admitted different task work.") from None
+        except OpenSpecError:
+            raise ToolArgumentError(
+                "The exact OpenSpec target is unavailable or ambiguous."
+            ) from None
+        except ValueError as exc:
+            raise ToolArgumentError(str(exc)) from None
         except BoardCreationConflict:
             raise ToolArgumentError(
                 "The creation identifier was already used with different input."
@@ -172,6 +261,20 @@ class BoardRelationTool:
 
     async def prepare_relation_review(self, call: ToolCall, preview_id: str) -> RelationReview:
         return await self.prepare(call, preview_id)
+
+
+@dataclass(frozen=True, slots=True)
+class BoardArtifactRemovalTool:
+    spec: ToolSpec
+    prepare: Callable[[ToolCall, str], Awaitable[ArtifactRemovalPreview]]
+
+    async def prepare_artifact_removal(
+        self, call: ToolCall, preview_id: str
+    ) -> ArtifactRemovalPreview:
+        return await self.prepare(call, preview_id)
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        raise ToolArgumentError("Removing an input requires an exact user approval.")
 
 
 def relation_input(data: object) -> RelationInput:
@@ -289,6 +392,7 @@ def project_board_tools(
     participant_id: str | None = None,
     history_enabled: bool = False,
     finish_available: bool = True,
+    artifact_reader: BoardArtifactReader | None = None,
 ) -> tuple[Tool, ...]:
     if task_types is None:
         task_types = board_task_types(
@@ -305,6 +409,85 @@ def project_board_tools(
         else None
     )
     relation_store = store if isinstance(store, BoardRelationStore) else None
+    artifact_store = (
+        store
+        if (
+            artifact_reader is not None
+            and work_store is not None
+            and isinstance(store, BoardArtifactStore)
+            and isinstance(store, ProjectStore)
+        )
+        else None
+    )
+
+    async def current_project() -> Project:
+        assert isinstance(store, ProjectStore) and invoking_store is not None
+        assert session_id is not None
+        if (await invoking_store.get(session_id)).project_id != project_id:
+            raise TaskChatProjectMismatch("session is outside the card's project")
+        return await store.get_project(project_id, workspace_id=workspace_id)
+
+    async def artifact_data() -> tuple[ResolvedArtifact, ...]:
+        assert artifact_reader is not None
+        return await artifact_reader.read(await current_project())
+
+    def artifact_payload(links, card_id, result_id=None):
+        return [
+            item.payload(lambda origin: origin.session_id == session_id)
+            for item in links
+            if item.link.card_id == card_id and item.link.result_id == result_id
+        ]
+
+    async def prepare_artifacts(items):
+        assert artifact_reader is not None
+        return await artifact_reader.prepare(await current_project(), items)
+
+    async def attach(arguments, call):
+        assert artifact_store is not None
+        request = artifact_input(arguments["artifact"])
+        origin = await source(call)
+        address = (workspace_id, project_id, arguments["card_id"])
+        try:
+            link = await artifact_store.attach_board_artifact(*address, request, origin)
+        except ArtifactPreparationRequired:
+            (target,) = await prepare_artifacts((request,))
+            link = await artifact_store.attach_board_artifact(*address, target, origin)
+        return ResolvedArtifact(link, ArtifactStatus.AVAILABLE).payload(
+            lambda candidate: candidate.session_id == session_id
+        )
+
+    async def prepare_detach(call: ToolCall, preview_id: str) -> ArtifactRemovalPreview:
+        assert review_user is not None and isinstance(store, BoardEditStore)
+        arguments = checked_arguments(call, "card_id", "artifact_id", "reason")
+        card_id, artifact_id, reason = (
+            arguments.get(key) for key in ("card_id", "artifact_id", "reason")
+        )
+        if not all(
+            isinstance(value, str) and value.strip() for value in (card_id, artifact_id, reason)
+        ):
+            raise ToolArgumentError("card_id, artifact_id and reason must be nonblank text")
+        try:
+            card, revision = await store.get_board_card_revision(workspace_id, project_id, card_id)
+            for entry in await artifact_data():
+                link = entry.link
+                if link.id == artifact_id and link.card_id == card.id and link.result_id is None:
+                    return ArtifactRemovalPreview(
+                        preview_id,
+                        workspace_id,
+                        project_name,
+                        actor.id,
+                        agent_name,
+                        review_user,
+                        CardReference.from_card(card),
+                        revision,
+                        link,
+                        entry.status,
+                        entry.section_heading,
+                        reason.strip(),
+                    )
+        except LookupError:
+            pass
+        raise ToolArgumentError("The input artifact is unavailable on that card.")
 
     async def relation_data(ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         if relation_store is None:
@@ -420,10 +603,17 @@ def project_board_tools(
             )
             return {
                 "worker_id": worker_id,
-                "items": [task_result_reference(result) for result in page.items],
+                "items": [
+                    snapshot_result_reference(result, page.artifacts) for result in page.items
+                ],
                 "next_cursor": f"{worker_id}:{page.cursor}" if page.cursor else None,
+                **(
+                    {"input_artifacts": snapshot_artifact_payload(page.artifacts)}
+                    if artifact_store is not None
+                    else {}
+                ),
             }
-        if relation_store is not None:
+        if relation_store is not None or artifact_store is not None:
             card_id = arguments.get("card_id")
             result_id = arguments.get("result_id")
             column_id = arguments.get("column_id")
@@ -449,12 +639,19 @@ def project_board_tools(
                 payload = await card_result(
                     await store.get_board_card(workspace_id, project_id, card_id)
                 )
+                if artifact_store is not None:
+                    artifacts = await artifact_data()
+                    payload["input_artifacts"] = artifact_payload(artifacts, card_id)
                 if result_id is not None:
                     if work_store is None:
                         raise ToolArgumentError("result lookup requires task history")
                     payload["result"] = task_result_reference(
                         await card_result_by_id(card_id, result_id)
                     )
+                    if artifact_store is not None:
+                        payload["result"]["output_artifacts"] = artifact_payload(
+                            artifacts, card_id, result_id
+                        )
                 return payload
             board = await store.get_board(workspace_id, project_id)
             payload = await inspect_board(board)
@@ -463,7 +660,10 @@ def project_board_tools(
                 linked = await board_tool_session_references(
                     store, [item["id"] for item in payload["cards"]]
                 )
+            artifacts = await artifact_data() if artifact_store is not None else ()
             for item in payload["cards"]:
+                if artifact_store is not None:
+                    item["input_artifacts"] = artifact_payload(artifacts, item["id"])
                 item.update(relations.get(item["id"], {}))
                 if link_store is not None:
                     item["linked_sessions"] = linked[item["id"]]
@@ -513,17 +713,30 @@ def project_board_tools(
             if link_store is not None
             else {}
         )
+        items = artifact_inputs(arguments)
+        settings = dict(
+            creation_id=arguments["creation_id"],
+            title=arguments["title"],
+            description=arguments.get("description"),
+            task_type=BoardTaskType(task_type),
+            relations=relations,
+            **source_data,
+        )
         try:
-            card = await store.create_board_card(
-                workspace_id,
-                project_id,
-                creation_id=arguments["creation_id"],
-                title=arguments["title"],
-                description=arguments.get("description"),
-                task_type=BoardTaskType(task_type),
-                relations=relations,
-                **source_data,
-            )
+            if items:
+                try:
+                    card = await store.create_board_card(
+                        workspace_id, project_id, **settings, artifacts=items
+                    )
+                except ArtifactPreparationRequired:
+                    card = await store.create_board_card(
+                        workspace_id,
+                        project_id,
+                        **settings,
+                        artifacts=await prepare_artifacts(items),
+                    )
+            else:
+                card = await store.create_board_card(workspace_id, project_id, **settings)
         except BoardDependencyCycle as exc:
             return cycle_payload(exc)
         return await card_result(card)
@@ -531,6 +744,11 @@ def project_board_tools(
     async def take(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
         if work_store is not None:
             link = await source(call)
+            reconciliation = (
+                await artifact_reader.plan_reconciliation(await current_project())
+                if artifact_reader is not None and artifact_store is not None
+                else None
+            )
             try:
                 receipt = await work_store.start_board_work(
                     workspace_id,
@@ -542,6 +760,7 @@ def project_board_tools(
                     participant_id=participant_id,
                     turn_id=turn_id,
                     agent_name=agent_name or None,
+                    reconciliation=reconciliation,
                 )
             except BoardDependencyBlocked as exc:
                 return blocked_payload(exc)
@@ -596,6 +815,17 @@ def project_board_tools(
                     for link in receipt.work.snapshot.relations
                 ],
             }
+            if artifact_store is not None:
+                links = receipt.work.snapshot.artifacts
+                result["task_context"]["input_artifacts"] = snapshot_artifact_payload(links)
+                result["task_context"]["prior_output_artifacts"] = [
+                    {
+                        "result_id": result_id,
+                        "output_artifacts": snapshot_artifact_payload(links, result_id),
+                    }
+                    for result_id in dict.fromkeys(link.result_id for link in links)
+                    if result_id is not None
+                ]
             return result
         source_data = {"source": await source(call)} if link_store is not None else {}
         card = await store.take_board_card(
@@ -606,7 +836,7 @@ def project_board_tools(
     async def finish(arguments: Mapping[str, Any], call: ToolCall) -> dict[str, Any]:
         if work_store is not None:
             origin = await source(call)
-            receipt = await work_store.finish_board_work(
+            address = (
                 workspace_id,
                 project_id,
                 arguments["card_id"],
@@ -614,8 +844,23 @@ def project_board_tools(
                 actor,
                 origin.operation_id,
                 arguments["summary"],
-                source=origin,
             )
+            items = artifact_inputs(arguments)
+            if items:
+                try:
+                    receipt = await work_store.finish_board_work(
+                        *address,
+                        artifacts=items,
+                        source=origin,
+                    )
+                except ArtifactPreparationRequired:
+                    receipt = await work_store.finish_board_work(
+                        *address,
+                        artifacts=await prepare_artifacts(items),
+                        source=origin,
+                    )
+            else:
+                receipt = await work_store.finish_board_work(*address, source=origin)
             result = await card_result(receipt.card)
             result["result"] = task_result_reference(receipt.result)
             return result
@@ -717,7 +962,7 @@ def project_board_tools(
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50},
             }
         )
-    if relation_store is not None:
+    if relation_store is not None or artifact_store is not None:
         inspect_arguments.update(
             {
                 "card_id": {"type": "string"},
@@ -736,6 +981,52 @@ def project_board_tools(
     if relation_store is not None:
         add_arguments["relations"] = {"type": "array", "items": RELATION_SCHEMA}
 
+    artifact_arguments = None
+    artifact_tools: tuple[Tool, ...] = ()
+    if artifact_store is not None:
+        artifact_arguments = {"artifacts": {"type": "array", "items": ARTIFACT_SCHEMA}}
+        add_arguments.update(artifact_arguments)
+        artifact_tools = (
+            BoardTool(
+                ToolSpec(
+                    ATTACH,
+                    "Attach one OpenSpec input to a task.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "card_id": {"type": "string", "minLength": 1},
+                            "artifact": ARTIFACT_SCHEMA,
+                        },
+                        "required": ["card_id", "artifact"],
+                        "additionalProperties": False,
+                    },
+                ),
+                attach,
+            ),
+        )
+    if (
+        artifact_store is not None
+        and review_user is not None
+        and isinstance(store, BoardEditStore)
+        and isinstance(store, ArtifactApprovalStore)
+    ):
+        spec = ToolSpec(
+            DETACH,
+            "Request one-use approval to remove one exact input artifact.",
+            {
+                "type": "object",
+                "properties": {
+                    "card_id": {"type": "string", "minLength": 1},
+                    "artifact_id": {"type": "string", "minLength": 1},
+                    "reason": {"type": "string", "pattern": r"\S"},
+                },
+                "required": ["card_id", "artifact_id", "reason"],
+                "additionalProperties": False,
+            },
+            reusable_approval_eligible=False,
+            requires_approval=True,
+        )
+        artifact_tools += (BoardArtifactRemovalTool(spec, prepare_detach),)
     link_tools: tuple[Tool, ...] = ()
     if relation_store is not None and link_store is not None:
         link_tools = (
@@ -818,8 +1109,10 @@ def project_board_tools(
             else "Finish a card in progress, retaining its original taker.",
             finish,
             ("card_id", "worker_id", "summary") if work_store is not None else ("card_id",),
+            artifact_arguments,
         ),
         *link_tools,
+        *artifact_tools,
     )
 
 
@@ -836,6 +1129,7 @@ async def board_tools_for_turn(
     participant_id: str | None = None,
     history_enabled: bool = False,
     finish_available: bool = True,
+    artifact_reader: BoardArtifactReader | None = None,
 ) -> tuple[Tool, ...]:
     if (
         mode is ToolMode.none
@@ -863,7 +1157,7 @@ async def board_tools_for_turn(
             if isinstance(store, AgentStore) and (agent := await store.get_agent(agent_id))
             else agent_id
         ),
-        review_user=review_user,
+        review_user=review_user if session.assignment is None and review_available else None,
         task_types=task_types,
         invoking_store=store,
         session_id=session.id,
@@ -871,6 +1165,7 @@ async def board_tools_for_turn(
         participant_id=participant_id,
         history_enabled=history_enabled,
         finish_available=finish_available,
+        artifact_reader=artifact_reader,
     )
     if review_available and session.assignment is None and isinstance(store, BoardEditStore):
         tools += (

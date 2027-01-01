@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { createApi } from "../../api/client";
 import { text as ui } from "../../strings";
 import type {
+  BoardArtifactPreview,
   BoardEditPreview,
   BoardEditReview,
   ToolApprovalRequest,
@@ -562,4 +563,107 @@ it("surfaces a cycle conflict and closes the pending relation", async () => {
 
   expect(result.current.pending).toHaveLength(0);
   expect(result.current.errors["relation-1"]).toContain("cycle");
+});
+
+const artifactPreview: BoardArtifactPreview = {
+  kind: "board_artifact",
+  preview_id: "artifact-preview-1",
+  project_id: "project-1",
+  project_name: "Release plan",
+  agent_id: "agent-1",
+  agent_name: "Writer",
+  operation: "remove",
+  card: { id: "card-1", title: "Write release notes", column_id: "doing" },
+  card_revision: 3,
+  artifact: {
+    id: "link-1",
+    kind: "openspec",
+    reference: {
+      change: "2026-12-20-add-greeting",
+      archived: true,
+      artifact: "tasks",
+      section: "2",
+    },
+    created_at: "2026-12-10T12:00:00Z",
+    section_heading: "2. Verify greeting",
+    status: "available",
+  },
+  reason: "Verification is complete.",
+};
+
+function artifactRequest(
+  overrides: Partial<ToolApprovalRequest> = {},
+): ToolApprovalRequest {
+  const item = request({
+    id: "artifact-1",
+    tool_id: "project_board_detach",
+    tool_name: "project_board_detach",
+    ...overrides,
+  });
+  delete item.preview;
+  item.artifact_preview = artifactPreview;
+  return item;
+}
+
+it("submits the exact artifact preview for denial and records the outcome", async () => {
+  const get = vi.fn(async (path: string) =>
+    path.endsWith("/tool-approval-requests")
+      ? { data: { items: [artifactRequest()] } }
+      : { data: { items: [], next_cursor: null } },
+  );
+  const post = vi.fn(async () => ({
+    data: {
+      request_id: "artifact-1",
+      turn_id: "turn-1",
+      outcome: "denied",
+      artifact_preview: artifactPreview,
+      artifact_outcome: "denied",
+    },
+    response: { ok: true, status: 202 },
+  }));
+  const { result } = setup({ get, post });
+  await waitFor(() => expect(result.current.pending).toHaveLength(1));
+
+  await act(async () => {
+    await result.current.answer("artifact-1", "deny");
+  });
+
+  expect(post).toHaveBeenCalledWith(
+    "/sessions/{session_id}/tool-approvals/{request_id}/answer",
+    {
+      params: { path: { session_id: "s1", request_id: "artifact-1" } },
+      body: { decision: "deny", preview_id: "artifact-preview-1" },
+    },
+  );
+  expect(result.current.artifactReviews[0]?.outcome).toBe("denied");
+  expect(result.current.pending).toHaveLength(0);
+});
+
+it("refuses reusable or malformed artifact decisions without posting", async () => {
+  const malformed = artifactRequest({ id: "artifact-2" });
+  malformed.artifact_preview = {
+    ...artifactPreview,
+    artifact: { ...artifactPreview.artifact, id: "" },
+  };
+  const get = vi.fn(async (path: string) =>
+    path.endsWith("/tool-approval-requests")
+      ? { data: { items: [artifactRequest(), malformed] } }
+      : { data: { items: [], next_cursor: null } },
+  );
+  const post = vi.fn();
+  const { result } = setup({ get, post });
+  await waitFor(() => expect(result.current.pending).toHaveLength(2));
+
+  await act(async () => {
+    await result.current.answer("artifact-1", "allow_in_session");
+    await result.current.answer("artifact-2", "allow_once");
+  });
+
+  expect(post).not.toHaveBeenCalled();
+  expect(result.current.errors["artifact-1"]).toBe(
+    ui.boardArtifactReusableUnavailable,
+  );
+  expect(result.current.errors["artifact-2"]).toBe(
+    ui.boardArtifactPreviewUnavailable,
+  );
 });

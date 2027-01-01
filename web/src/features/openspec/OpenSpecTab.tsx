@@ -12,6 +12,7 @@ import {
   OpenSpecBlockingReferenceNotice,
   OpenSpecChangeMeta,
   OpenSpecCompatibility,
+  OpenSpecLinkedTasks,
   OpenSpecStateBoundary,
 } from "./OpenSpecContent";
 import { OPENSPEC_SYMBOLS, openspecActionSymbol } from "./symbols";
@@ -279,6 +280,7 @@ function OpenSpecDetail({
         <>
           <OpenSpecChangeMeta item={item} compatibility={compatibility} />
           <OpenSpecArtifactView view={view} item={item} />
+          <OpenSpecLinkedTasks view={view} />
           {commands}
         </>
       )}

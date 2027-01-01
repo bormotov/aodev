@@ -11,6 +11,12 @@ export type BoardRelationPreview =
 export type BoardRelationOutcome = NonNullable<
   components["schemas"]["ToolApprovalResolution"]["relation_outcome"]
 >;
+export type BoardArtifactPreview =
+  components["schemas"]["BoardArtifactPreview"];
+export type BoardArtifactOutcome = NonNullable<
+  components["schemas"]["ToolApprovalResolution"]["artifact_outcome"]
+>;
+export type BoardArtifact = components["schemas"]["TaskArtifactReference"];
 export type Message = components["schemas"]["Message"];
 export type ToolApprovalRequest = components["schemas"]["ToolApprovalRequest"];
 export type ToolApprovalResolution =
@@ -18,6 +24,7 @@ export type ToolApprovalResolution =
 
 const BOARD_EDIT_TOOL = "project_board_update";
 const RELATION_TOOLS = ["project_board_link", "project_board_unlink"];
+const ARTIFACT_TOOL = "project_board_detach";
 const FIELD_ORDER = ["title", "task_type", "description"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -40,6 +47,97 @@ export function isRelationApproval(request: ToolApprovalRequest): boolean {
   return RELATION_TOOLS.some(
     (tool) => request.tool_name === tool || request.tool_id.includes(tool),
   );
+}
+
+/** Whether this pending approval is a protected artifact removal. */
+export function isArtifactApproval(request: ToolApprovalRequest): boolean {
+  if (Object.hasOwn(request, "artifact_preview")) return true;
+  return (
+    request.tool_name === ARTIFACT_TOOL ||
+    request.tool_id === ARTIFACT_TOOL ||
+    request.tool_id.includes(ARTIFACT_TOOL)
+  );
+}
+
+const ARTIFACTS = ["proposal", "design", "tasks", "specs"];
+
+/** Validate one stored OpenSpec reference entry before displaying it. */
+export function parseArtifactReference(value: unknown): BoardArtifact | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== "string" || !value.id.trim()) return null;
+  if (value.kind !== "openspec") return null;
+  if (typeof value.created_at !== "string" || !value.created_at.trim())
+    return null;
+  if (
+    !["available", "unavailable", "ambiguous"].includes(value.status as string)
+  )
+    return null;
+  const reference = value.reference;
+  if (
+    !isRecord(reference) ||
+    typeof reference.change !== "string" ||
+    !reference.change.trim() ||
+    typeof reference.archived !== "boolean"
+  )
+    return null;
+  if (
+    reference.artifact !== undefined &&
+    !ARTIFACTS.includes(reference.artifact as string)
+  )
+    return null;
+  for (const key of ["capability", "section"] as const) {
+    const field = reference[key];
+    if (field !== undefined && (typeof field !== "string" || !field.trim()))
+      return null;
+  }
+  for (const key of [
+    "change_created",
+    "reason",
+    "origin_session_id",
+    "origin_message_id",
+    "section_heading",
+  ]) {
+    if (value[key] !== undefined && typeof value[key] !== "string") return null;
+  }
+  return value as BoardArtifact;
+}
+
+/**
+ * Validate the server-prepared artifact removal comparison before any
+ * decision control uses it. All values are literal display data.
+ */
+export function parseArtifactPreview(
+  value: unknown,
+): BoardArtifactPreview | null {
+  if (!isRecord(value) || value.kind !== "board_artifact") return null;
+  for (const key of [
+    "preview_id",
+    "project_id",
+    "project_name",
+    "agent_id",
+    "agent_name",
+    "reason",
+  ]) {
+    if (typeof value[key] !== "string" || !(value[key] as string).trim())
+      return null;
+  }
+  if (value.operation !== "remove") return null;
+  if (
+    typeof value.card_revision !== "number" ||
+    !Number.isInteger(value.card_revision) ||
+    value.card_revision < 1
+  )
+    return null;
+  const card = value.card;
+  if (
+    !isRecord(card) ||
+    typeof card.id !== "string" ||
+    typeof card.title !== "string" ||
+    typeof card.column_id !== "string"
+  )
+    return null;
+  if (!parseArtifactReference(value.artifact)) return null;
+  return value as BoardArtifactPreview;
 }
 
 /**
@@ -116,6 +214,16 @@ export interface RelationReview {
   resolved_at: string;
 }
 
+export interface ArtifactReview {
+  request_id: string;
+  turn_id: string;
+  participant_id: string;
+  tool_call_id: string;
+  preview: BoardArtifactPreview;
+  outcome: "applied" | "denied" | "failed";
+  resolved_at: string;
+}
+
 export function relationReviewFromEvent(
   event: Event,
   request: ToolApprovalRequest,
@@ -151,6 +259,53 @@ export function relationReviewFromResolution(
   const preview = parseRelationPreview(request.relation_preview);
   const outcome =
     resolution.relation_outcome ?? (decision === "deny" ? "denied" : "applied");
+  if (!preview) return null;
+  return {
+    request_id: request.id,
+    turn_id: request.turn_id,
+    participant_id: request.participant_id,
+    tool_call_id: request.tool_call_id,
+    preview,
+    outcome,
+    resolved_at: new Date().toISOString(),
+  };
+}
+
+export function artifactReviewFromEvent(
+  event: Event,
+  request: ToolApprovalRequest,
+): ArtifactReview | null {
+  const preview = parseArtifactPreview(request.artifact_preview);
+  let outcome: ArtifactReview["outcome"] | undefined;
+  const artifactOutcome = event.artifact_outcome;
+  if (artifactOutcome === "applied" || artifactOutcome === "denied")
+    outcome = artifactOutcome;
+  else if (artifactOutcome) outcome = "failed";
+  if (outcome === undefined) {
+    if (event.approval_outcome === "allow_once") outcome = "applied";
+    else if (event.approval_outcome === "denied") outcome = "denied";
+    else if (event.approval_outcome) outcome = "failed";
+  }
+  if (!preview || !outcome) return null;
+  return {
+    request_id: request.id,
+    turn_id: request.turn_id,
+    participant_id: request.participant_id,
+    tool_call_id: request.tool_call_id,
+    preview,
+    outcome,
+    resolved_at: new Date().toISOString(),
+  };
+}
+
+export function artifactReviewFromResolution(
+  request: ToolApprovalRequest,
+  resolution: ToolApprovalResolution,
+  decision: "allow_once" | "allow_in_session" | "deny",
+): ArtifactReview | null {
+  const preview = parseArtifactPreview(request.artifact_preview);
+  const outcome =
+    resolution.artifact_outcome ?? (decision === "deny" ? "denied" : "applied");
   if (!preview) return null;
   return {
     request_id: request.id,
@@ -271,7 +426,9 @@ export type BoardEditEntry =
   | { kind: "pending"; request: ToolApprovalRequest }
   | { kind: "terminal"; review: BoardEditReview }
   | { kind: "relation-pending"; request: ToolApprovalRequest }
-  | { kind: "relation-terminal"; review: RelationReview };
+  | { kind: "relation-terminal"; review: RelationReview }
+  | { kind: "artifact-pending"; request: ToolApprovalRequest }
+  | { kind: "artifact-terminal"; review: ArtifactReview };
 
 export interface BoardEditPlan {
   /** Entries positioned at a specific assistant message and tool call id. */
@@ -290,24 +447,35 @@ function entryIdentity(entry: BoardEditEntry): string {
       return `relation-pending:${entry.request.id}`;
     case "relation-terminal":
       return `relation-terminal:${entry.review.request_id}`;
+    case "artifact-pending":
+      return `artifact-pending:${entry.request.id}`;
+    case "artifact-terminal":
+      return `artifact-terminal:${entry.review.request_id}`;
   }
 }
 
+function isPending(
+  entry: BoardEditEntry,
+): entry is Extract<BoardEditEntry, { request: ToolApprovalRequest }> {
+  return (
+    entry.kind === "pending" ||
+    entry.kind === "relation-pending" ||
+    entry.kind === "artifact-pending"
+  );
+}
+
 function entryTurnId(entry: BoardEditEntry): string {
-  return entry.kind === "pending" || entry.kind === "relation-pending"
-    ? entry.request.turn_id
-    : entry.review.turn_id;
+  return isPending(entry) ? entry.request.turn_id : entry.review.turn_id;
 }
 
 function entryCallId(entry: BoardEditEntry): string {
-  return entry.kind === "pending" || entry.kind === "relation-pending"
+  return isPending(entry)
     ? entry.request.tool_call_id
     : entry.review.tool_call_id;
 }
 
 function entryOrder(entry: BoardEditEntry): [string, string] {
-  if (entry.kind === "pending" || entry.kind === "relation-pending")
-    return ["1", entry.request.id];
+  if (isPending(entry)) return ["1", entry.request.id];
   return ["0", `${entry.review.resolved_at}\u0000${entry.review.request_id}`];
 }
 

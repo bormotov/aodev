@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_result_preview.json",
+  "title": "BoardResultPreview",
+  "type": "object",
+  "required": [
+    "id",
+    "created_at",
+    "outcome"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "outcome": {
+      "enum": [
+        "completed",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "summary_excerpt": {
+      "type": "string",
+      "maxLength": 120,
+      "description": "First 120 Unicode code points of the summary, or the complete shorter summary. Absent when the result has no summary."
+    },
+    "author": {
+      "$ref": "https://aodev.dev/schemas/project_board_card.json#/$defs/Author",
+      "description": "Present when the result recorded an available author."
+    },
+    "worker": {
+      "$ref": "https://aodev.dev/schemas/project_board_worker.json",
+      "description": "Present when the result recorded an available worker."
+    }
+  }
+}

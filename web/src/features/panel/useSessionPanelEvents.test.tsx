@@ -5,7 +5,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { openspecKey } from "../openspec/queries";
-import { boardKey } from "../projects/useProjectBoard";
+import { boardKey, boardOpenSpecTasksKey } from "../projects/useProjectBoard";
 import { useSessionPanelEvents } from "./useSessionPanelEvents";
 
 const stream = vi.hoisted(() => vi.fn());
@@ -75,6 +75,30 @@ it("invalidates the board and session on a board event for this session", async 
   });
   expect(invalidate).toHaveBeenCalledWith({ queryKey: key });
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["session", "s1"] });
+});
+
+it("refreshes reverse task links with board events", async () => {
+  const { cache, options } = setup();
+  const reverse = boardOpenSpecTasksKey(
+    connection.baseUrl,
+    "workspace-a",
+    "p1",
+    "add-greeting",
+    false,
+  );
+  cache.setQueryData(reverse, { items: [] });
+  await act(async () => {
+    options.onFrame({
+      event: "board.updated",
+      id: "10",
+      data: JSON.stringify({
+        type: "board.updated",
+        session_id: "s1",
+        project_id: "p1",
+      }),
+    });
+  });
+  expect(cache.getQueryState(reverse)?.isInvalidated).toBe(true);
 });
 
 it("invalidates OpenSpec reads on an openspec event for this session", async () => {

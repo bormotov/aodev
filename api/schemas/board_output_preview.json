@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_output_preview.json",
+  "title": "BoardOutputPreview",
+  "type": "object",
+  "required": [
+    "result_id",
+    "artifact"
+  ],
+  "properties": {
+    "result_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Owning result of this published output link."
+    },
+    "artifact": {
+      "$ref": "https://aodev.dev/schemas/task_artifact_reference.json"
+    }
+  }
+}

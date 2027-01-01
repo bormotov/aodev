@@ -1,5 +1,6 @@
 """Serialization of board work and replay receipts in the session database."""
 
+from aodev_core.board_artifacts import BoardWorkArtifact, OpenSpecReference
 from aodev_core.board_relations import BoardWorkRelation, RelationDirection, RelationKind
 from aodev_core.board_results import BoardResult, BoardResultSource
 from aodev_core.domain import Author, SessionParticipant
@@ -38,6 +39,15 @@ def read_card(data: dict) -> BoardCard:
     )
 
 
+def read_work_artifacts(data: list[dict]) -> tuple[BoardWorkArtifact, ...]:
+    return tuple(
+        BoardWorkArtifact(
+            item["id"], item["result_id"], OpenSpecReference(**item["reference"]), item["reason"]
+        )
+        for item in data
+    )
+
+
 def read_snapshot(data: dict) -> BoardWorkSnapshot:
     return BoardWorkSnapshot(
         data["title"],
@@ -55,6 +65,7 @@ def read_snapshot(data: dict) -> BoardWorkSnapshot:
             )
             for entry in data.get("relations", ())
         ),
+        read_work_artifacts(data.get("artifacts", [])),
     )
 
 

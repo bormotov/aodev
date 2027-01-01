@@ -19,6 +19,12 @@ from aodev_core.kanban import (
 )
 
 if TYPE_CHECKING:
+    from aodev_core.board_artifacts import (
+        ArtifactBatch,
+        ArtifactReconciliation,
+        BoardArtifact,
+        BoardWorkArtifact,
+    )
     from aodev_core.task_session_links import TaskLinkSource
 
 SCENARIO_RESULT_KINDS = (BoardTaskType.IDEAS, BoardTaskType.REVIEW, BoardTaskType.DEBATE)
@@ -151,9 +157,53 @@ class BoardResult:
 
 
 @dataclass(frozen=True, slots=True)
+class BoardResultPreview:
+    """A bounded read-only projection of one terminal result."""
+
+    id: str
+    created_at: str
+    outcome: BoardWorkOutcome
+    summary_excerpt: str | None = None
+    author: Author | None = None
+    worker: BoardWorker | None = None
+
+    @classmethod
+    def from_result(cls, result: BoardResult, *, limit: int = 120) -> BoardResultPreview:
+        excerpt = None if result.summary is None else result.summary[:limit]
+        return cls(
+            result.id,
+            result.created_at,
+            result.outcome,
+            excerpt,
+            result.author,
+            result.worker,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class BoardCollectionPreview:
+    """Bounded result and output windows for one card."""
+
+    recent_results: tuple[BoardResultPreview, ...] = ()
+    output_artifact_count: int = 0
+    recent_outputs: tuple[BoardArtifact, ...] = ()
+
+    def __post_init__(self) -> None:
+        if len(self.recent_results) > 3 or len(self.recent_outputs) > 3:
+            raise ValueError("collection previews are bounded to three entries")
+        if self.output_artifact_count < len(self.recent_outputs):
+            raise ValueError("output count cannot be smaller than its preview")
+
+
+@dataclass(frozen=True, slots=True)
 class BoardWorkFinishReceipt:
     card: BoardCard
     result: BoardResult
+
+
+@dataclass(frozen=True, slots=True)
+class BoardWorkResultPage(Page[BoardResult]):
+    artifacts: tuple[BoardWorkArtifact, ...] = ()
 
 
 @runtime_checkable
@@ -170,6 +220,7 @@ class BoardWorkStore(Protocol):
         participant_id: str | None = None,
         turn_id: str | None = None,
         agent_name: str | None = None,
+        reconciliation: ArtifactReconciliation | None = None,
     ) -> BoardWorkStartReceipt: ...
 
     async def finish_board_work(
@@ -182,6 +233,7 @@ class BoardWorkStore(Protocol):
         request_id: str,
         summary: str,
         *,
+        artifacts: ArtifactBatch = (),
         source: TaskLinkSource | None = None,
     ) -> BoardWorkFinishReceipt: ...
 
@@ -205,7 +257,7 @@ class BoardWorkStore(Protocol):
         limit: int = 50,
         newest: bool = False,
         board_scope: tuple[str, str] | None = None,
-    ) -> Page[BoardResult]: ...
+    ) -> BoardWorkResultPage: ...
 
     async def list_card_results(
         self,
@@ -216,3 +268,11 @@ class BoardWorkStore(Protocol):
         limit: int = 50,
         before: int | None = None,
     ) -> Page[BoardResult]: ...
+
+    async def list_board_previews(
+        self,
+        workspace_id: str,
+        project_id: str,
+        *,
+        card_ids: tuple[str, ...] | None = None,
+    ) -> dict[str, BoardCollectionPreview]: ...

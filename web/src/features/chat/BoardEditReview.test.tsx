@@ -5,12 +5,17 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { text as ui } from "../../strings";
 import {
+  BoardArtifactHistoryCard,
+  BoardArtifactPendingCard,
   BoardEditHistoryCard,
   BoardEditPendingCard,
   BoardRelationHistoryCard,
   BoardRelationPendingCard,
 } from "./BoardEditReview";
 import type {
+  ArtifactReview,
+  BoardArtifact,
+  BoardArtifactPreview,
   BoardEditPreview,
   BoardEditReview,
   BoardRelationPreview,
@@ -458,5 +463,157 @@ describe("relation review", () => {
     expect(
       screen.queryByRole("form", { name: ui.boardRelationPreviewLabel }),
     ).toBeNull();
+  });
+});
+
+const artifactReference: BoardArtifact = {
+  id: "link-1",
+  kind: "openspec",
+  reference: {
+    change: "2026-12-20-add-greeting",
+    archived: true,
+    artifact: "tasks",
+    section: "2",
+  },
+  created_at: "2026-12-10T12:00:00Z",
+  change_created: "2026-12-09",
+  reason: "Use the verification checklist.",
+  section_heading: "2. Verify greeting",
+  status: "available",
+};
+
+const artifactPreview: BoardArtifactPreview = {
+  kind: "board_artifact",
+  preview_id: "artifact-preview-1",
+  project_id: "project-1",
+  project_name: "Release plan",
+  agent_id: "agent-1",
+  agent_name: "Writer",
+  operation: "remove",
+  card: { id: "card-1", title: "Write release notes", column_id: "doing" },
+  card_revision: 3,
+  artifact: artifactReference,
+  reason: "Verification is complete.",
+};
+
+const artifactRequest = (
+  overrides: Partial<ToolApprovalRequest> = {},
+): ToolApprovalRequest => ({
+  id: "artifact-1",
+  turn_id: "turn-1",
+  participant_id: "participant-1",
+  tool_call_id: "call-1",
+  tool_id: "project_board_detach",
+  tool_name: "project_board_detach",
+  eligible_for_reuse: false,
+  artifact_preview: artifactPreview,
+  status: "pending",
+  ...overrides,
+});
+
+const artifactReview = (
+  overrides: Partial<ArtifactReview> = {},
+): ArtifactReview => ({
+  request_id: "artifact-1",
+  turn_id: "turn-1",
+  participant_id: "participant-1",
+  tool_call_id: "call-1",
+  preview: artifactPreview,
+  outcome: "applied",
+  resolved_at: "2026-12-30T12:00:00Z",
+  ...overrides,
+});
+
+describe("artifact removal review", () => {
+  it("shows the exact displayed target and keeps approval first and cancellation last", async () => {
+    const user = userEvent.setup();
+    const onDecide = vi.fn();
+    render(
+      <BoardArtifactPendingCard
+        request={artifactRequest()}
+        participantLabel="Writer"
+        onDecide={onDecide}
+      />,
+    );
+
+    expect(
+      screen.getByText("Artifact removal requested by Writer"),
+    ).toBeTruthy();
+    expect(screen.getByText("Release plan")).toBeTruthy();
+    expect(screen.getByText("Write release notes")).toBeTruthy();
+    expect(screen.getByText("link-1")).toBeTruthy();
+    expect(screen.getByText("Verification is complete.")).toBeTruthy();
+    expect(screen.getByText("Use the verification checklist.")).toBeTruthy();
+    expect(screen.getByText(/Tasks · 2\. Verify greeting/)).toBeTruthy();
+    expect(
+      screen.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual([ui.boardArtifactApprove, ui.boardArtifactCancel]);
+
+    await user.click(
+      screen.getByRole("button", { name: ui.boardArtifactCancel }),
+    );
+    expect(onDecide).toHaveBeenCalledWith("deny");
+    await user.click(
+      screen.getByRole("button", { name: ui.boardArtifactApprove }),
+    );
+    expect(onDecide).toHaveBeenCalledWith("allow_once");
+  });
+
+  it("still allows removing a broken input by its stored identity", async () => {
+    const user = userEvent.setup();
+    const onDecide = vi.fn();
+    render(
+      <BoardArtifactPendingCard
+        request={artifactRequest({
+          artifact_preview: {
+            ...artifactPreview,
+            artifact: { ...artifactReference, status: "unavailable" },
+          },
+        })}
+        participantLabel="Writer"
+        onDecide={onDecide}
+      />,
+    );
+    expect(screen.getByText(ui.boardArtifactStatusUnavailable)).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: ui.boardArtifactApprove }),
+    );
+    expect(onDecide).toHaveBeenCalledWith("allow_once");
+  });
+
+  it("refuses both decisions when the preview is malformed", () => {
+    render(
+      <BoardArtifactPendingCard
+        request={artifactRequest({
+          artifact_preview: {
+            ...artifactPreview,
+            artifact: { ...artifactReference, id: "" },
+          } as BoardArtifactPreview,
+        })}
+        participantLabel="Writer"
+        onDecide={() => {}}
+      />,
+    );
+    expect(screen.getByText(ui.boardArtifactPreviewUnavailable)).toBeTruthy();
+    for (const button of screen.getAllByRole("button"))
+      expect(button).toBeDisabled();
+  });
+
+  it("records applied and denied outcomes after reconnect", () => {
+    const { rerender } = render(
+      <BoardArtifactHistoryCard
+        review={artifactReview()}
+        participantLabel="Writer"
+      />,
+    );
+    expect(screen.getByText(ui.boardArtifactOutcomeApplied)).toBeTruthy();
+    expect(screen.getByText(/Tasks · 2\. Verify greeting/)).toBeTruthy();
+    rerender(
+      <BoardArtifactHistoryCard
+        review={artifactReview({ outcome: "denied" })}
+        participantLabel="Writer"
+      />,
+    );
+    expect(screen.getByText(ui.boardArtifactOutcomeDenied)).toBeTruthy();
   });
 });

@@ -27,6 +27,7 @@ from aodev_core.authors import (
     local_human_author,
     runtime_author,
 )
+from aodev_core.board_artifacts import ArtifactRemovalPreview
 from aodev_core.board_edits import (
     BoardEditOutcome,
     BoardEditPreview,
@@ -124,9 +125,11 @@ from aodev_core.task_session_links import (
     TaskSessionLinkStore,
 )
 from aodev_core.tool_approvals import (
+    ArtifactApprovalStore,
     ToolApprovalRequest,
     ToolApprovalRequestStatus,
     ToolApprovalResolution,
+    validate_artifact_decision,
 )
 from aodev_core.tools import LoadSkillTool
 from aodev_core.tools import ToolRegistry as EmptyToolRegistry
@@ -153,6 +156,7 @@ from aodev_server.api.mappers import (
     user_input_request_to_json,
 )
 from aodev_server.api.models import event as event_models
+from aodev_server.board_artifacts import BoardArtifactReader
 from aodev_server.board_work_context import admitted_task_context, assignment_payload
 from aodev_server.change_plan_application import ApplicationRequest
 from aodev_server.change_plan_config import ChangePlanSettings
@@ -323,6 +327,7 @@ class TurnRunner:
         board_types: tuple[BoardTaskType, ...] | None = None,
         board_edits_enabled: bool = False,
         board_history_enabled: bool = False,
+        board_artifact_reader: BoardArtifactReader | None = None,
         backends: Mapping[str, InferenceBackend],
         tools: ToolRegistry | None = None,
         integrations: IntegrationProvider | None = None,
@@ -358,6 +363,7 @@ class TurnRunner:
         self._board_types = board_types
         self._board_edits_enabled = board_edits_enabled
         self._board_history_enabled = board_history_enabled
+        self._board_artifact_reader = board_artifact_reader
         self._ideas_runs: dict[str, tuple[IdeasRun, asyncio.Task[None]]] = {}
         self._review_runs: dict[str, tuple[ReviewRun, asyncio.Task[None]]] = {}
         self._debate_runs: dict[str, tuple[DebateRun, asyncio.Task[None]]] = {}
@@ -621,6 +627,11 @@ class TurnRunner:
         session = await self._store.get(request.session_id)
         if session.project_id != request.card.project_id:
             raise TaskChatProjectMismatch("session is outside the card's project")
+        if self._board_artifact_reader is not None and isinstance(self._store, ProjectStore):
+            project = await self._store.get_project(
+                session.project_id, workspace_id=request.workspace_id
+            )
+            await self._board_artifact_reader.read(project)
         message = UserMessage(
             id=self._ids.new_id(),
             content=(),
@@ -1921,6 +1932,7 @@ class TurnRunner:
                 review_user=review_user,
                 history_enabled=self._board_history_enabled,
                 finish_available=allowed is None or allowed(FINISH),
+                artifact_reader=self._board_artifact_reader,
                 participant_id=participant_id,
             ),
             ask_user_eligible=(
@@ -2826,6 +2838,80 @@ class TurnRunner:
             raise ToolApprovalDenied("The user declined this board edit.")
         raise ToolApprovalDenied("The board edit review ended without applying the change.")
 
+    async def approve_board_artifact(
+        self,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str,
+        preview: ArtifactRemovalPreview,
+    ) -> None:
+        state = self._turns.get(turn_id)
+        approvals = self._tool_approval_store()
+        store = self._store
+        if (
+            not self._board_edits_enabled
+            or approvals is None
+            or not isinstance(store, ArtifactApprovalStore)
+            or state is None
+            or state.terminal
+            or state.board_edit_user != preview.reviewer
+            or state.turn.session_id != session_id
+            or state.turn.participant_id != participant_id
+        ):
+            raise ToolArgumentError("This artifact removal requires an interactive user approval.")
+        now = self._clock.now().isoformat()
+        request = ToolApprovalRequest(
+            id=preview.preview_id,
+            session_id=session_id,
+            turn_id=turn_id,
+            participant_id=participant_id,
+            tool_call_id=call.id,
+            tool_id=tool_author.id,
+            tool_name=call.label or call.name,
+            eligible_for_reuse=False,
+            artifact_preview=preview,
+            created_at=now,
+            updated_at=now,
+        )
+        future: asyncio.Future[ToolApprovalRequest] = asyncio.get_running_loop().create_future()
+        try:
+            async with self._input_lock(turn_id):
+                await store.create_tool_approval_request(request)
+                state.board_edit_request_id = request.id
+                self._tool_approval_waiters[request.id] = future
+                await state.log.append(
+                    event_models.TurnEvent(
+                        type=event_models.Type.tool_approval_requested,
+                        turn_id=turn_id,
+                        participant_id=participant_id,
+                        approval_request=tool_approval_request_to_json(request),
+                    )
+                )
+                state.event_count += 1
+            while not future.done():
+                await asyncio.wait({future}, timeout=0.25)
+                if not future.done():
+                    saved = await approvals.get_tool_approval_request(session_id, request.id)
+                    if saved is None:
+                        raise ToolApprovalDenied("The artifact review is unavailable.")
+                    if saved.artifact_terminal_outcome is not None:
+                        await self._publish_board_artifact_resolution(saved)
+            resolved = future.result()
+        except asyncio.CancelledError:
+            await approvals.close_tool_approval_requests(
+                turn_id, ToolApprovalRequestStatus.cancelled, self._clock.now().isoformat()
+            )
+            await self._publish_terminal_board_edit(state)
+            raise
+        finally:
+            self._tool_approval_waiters.pop(request.id, None)
+            state.board_edit_request_id = None
+        if resolved.artifact_terminal_outcome is not BoardEditOutcome.applied:
+            raise ToolApprovalDenied("The input artifact removal was declined or became stale.")
+
     async def approve_board_relation(
         self,
         call: ToolCall,
@@ -2917,7 +3003,9 @@ class TurnRunner:
         except SessionNotFound:
             return
         if request is not None:
-            if request.relation_preview is not None:
+            if request.artifact_preview is not None:
+                await self._publish_board_artifact_resolution(request)
+            elif request.relation_preview is not None:
                 await self._publish_board_relation_resolution(request)
             else:
                 await self._publish_board_edit_resolution(request)
@@ -2946,6 +3034,31 @@ class TurnRunner:
                         if request.relation_cycle
                         else None
                     ),
+                )
+            )
+            state.event_count += 1
+            future.set_result(request)
+
+    async def _publish_board_artifact_resolution(self, request: ToolApprovalRequest) -> None:
+        async with self._input_lock(request.turn_id):
+            state = self._turns.get(request.turn_id)
+            future = self._tool_approval_waiters.get(request.id)
+            outcome = request.artifact_terminal_outcome
+            if state is None or future is None or future.done() or outcome is None:
+                return
+            approval_outcome = {
+                BoardEditOutcome.applied: "allow_once",
+                BoardEditOutcome.denied: "denied",
+                BoardEditOutcome.stale: "failed",
+            }.get(outcome, outcome.value)
+            await state.log.append(
+                event_models.TurnEvent(
+                    type=event_models.Type.tool_approval_resolved,
+                    turn_id=request.turn_id,
+                    participant_id=request.participant_id,
+                    approval_request=tool_approval_request_to_json(request),
+                    approval_outcome=approval_outcome,
+                    artifact_outcome=outcome.value,
                 )
             )
             state.event_count += 1
@@ -2992,6 +3105,56 @@ class TurnRunner:
         request = await store.get_tool_approval_request(session_id, request_id)
         if request is None:
             return None
+        if (preview := request.artifact_preview) is not None:
+            boards = self._store
+            reader = self._board_artifact_reader
+            if (
+                not self._board_edits_enabled
+                or user != preview.reviewer
+                or reader is None
+                or not isinstance(boards, ArtifactApprovalStore)
+                or not isinstance(boards, ProjectStore)
+            ):
+                return None
+            validate_artifact_decision(request, decision, preview_id)
+            async with self._input_lock(request.turn_id):
+                current = False
+                if decision == "allow_once" and request.status is ToolApprovalRequestStatus.pending:
+                    state = self._turns.get(request.turn_id)
+                    if state is not None and not state.terminal and state.board_edit_user == user:
+                        try:
+                            project = await boards.get_project(
+                                preview.link.project_id, workspace_id=preview.workspace_id
+                            )
+                            current = any(
+                                item.link == preview.link
+                                and item.status == preview.status
+                                and item.section_heading == preview.section_heading
+                                for item in await reader.read(project)
+                            )
+                        except LookupError:
+                            pass
+                saved = await boards.resolve_artifact_approval(
+                    session_id,
+                    request_id,
+                    user,
+                    decision,
+                    preview_id,
+                    self._clock.now().isoformat(),
+                    current=current,
+                )
+            if saved is None:
+                return None
+            await self._publish_board_artifact_resolution(saved)
+            if saved.artifact_terminal_outcome is BoardEditOutcome.stale:
+                raise ToolApprovalDecisionConflict("artifact review is no longer actionable")
+            return ToolApprovalResolution(
+                request_id,
+                request.turn_id,
+                "denied" if decision == "deny" else decision,
+                artifact_preview=preview,
+                artifact_outcome=saved.artifact_terminal_outcome,
+            )
         if request.relation_preview is not None:
             boards = self._store
             if (

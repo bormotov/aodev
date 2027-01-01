@@ -414,29 +414,6 @@ export function Sessions({
                       );
                       return (
                         <>
-                          {visibility.hasHidden && !filtering && (
-                            <button
-                              title={ui.olderSessions(projectName)}
-                              type="button"
-                              className="older-sessions"
-                              onClick={(event) => {
-                                const section =
-                                  event.currentTarget.parentElement;
-                                setRevealedProjects((current) =>
-                                  new Set(current).add(group.key),
-                                );
-                                requestAnimationFrame(() =>
-                                  (
-                                    section?.querySelector(
-                                      ".session-tree-node a",
-                                    ) as HTMLElement | null
-                                  )?.focus(),
-                                );
-                              }}
-                            >
-                              {ui.olderSessions(projectName)}
-                            </button>
-                          )}
                           {(["today", "yesterday", "older"] as const).map(
                             (section) =>
                               visibility.sections[section].length > 0 && (
@@ -462,6 +439,29 @@ export function Sessions({
                                   </ul>
                                 </div>
                               ),
+                          )}
+                          {visibility.hasHidden && !filtering && (
+                            <button
+                              title={ui.olderSessions(projectName)}
+                              type="button"
+                              className="older-sessions"
+                              onClick={(event) => {
+                                const section =
+                                  event.currentTarget.parentElement;
+                                setRevealedProjects((current) =>
+                                  new Set(current).add(group.key),
+                                );
+                                requestAnimationFrame(() =>
+                                  (
+                                    section?.querySelector(
+                                      ".session-tree-node a",
+                                    ) as HTMLElement | null
+                                  )?.focus(),
+                                );
+                              }}
+                            >
+                              {ui.olderSessions(projectName)}
+                            </button>
                           )}
                         </>
                       );

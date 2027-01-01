@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/board_artifact_preview.json",
+  "title": "BoardArtifactPreview",
+  "type": "object",
+  "required": [
+    "kind",
+    "preview_id",
+    "project_id",
+    "project_name",
+    "agent_id",
+    "agent_name",
+    "operation",
+    "card",
+    "card_revision",
+    "artifact",
+    "reason"
+  ],
+  "properties": {
+    "kind": {
+      "const": "board_artifact"
+    },
+    "preview_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "project_name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "agent_name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "operation": {
+      "const": "remove"
+    },
+    "card": {
+      "$ref": "https://aodev.dev/schemas/board_card_reference.json"
+    },
+    "card_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "artifact": {
+      "$ref": "https://aodev.dev/schemas/task_artifact_reference.json"
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "\\S"
+    }
+  },
+  "additionalProperties": false
+}

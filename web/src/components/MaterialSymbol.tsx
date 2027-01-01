@@ -2,6 +2,7 @@ import add from "../assets/material-symbols/add.svg?raw";
 import archive from "../assets/material-symbols/archive.svg?raw";
 import arrow_back from "../assets/material-symbols/arrow_back.svg?raw";
 import arrow_forward from "../assets/material-symbols/arrow_forward.svg?raw";
+import attach_file from "../assets/material-symbols/attach_file.svg?raw";
 import bug_report from "../assets/material-symbols/bug_report.svg?raw";
 import check_box from "../assets/material-symbols/check_box.svg?raw";
 import check_circle from "../assets/material-symbols/check_circle.svg?raw";
@@ -30,6 +31,7 @@ const symbols = {
   archive,
   arrow_back,
   arrow_forward,
+  attach_file,
   bug_report,
   check_box,
   check_circle,

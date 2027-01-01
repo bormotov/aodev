@@ -79,6 +79,8 @@ import {
   formatMessageCount,
 } from "../sessions/sessionFormat";
 import {
+  BoardArtifactHistoryCard,
+  BoardArtifactPendingCard,
   BoardEditHistoryCard,
   BoardEditPendingCard,
   BoardRelationHistoryCard,
@@ -87,6 +89,7 @@ import {
 import {
   type BoardEditEntry,
   buildBoardEditPlan,
+  isArtifactApproval,
   isBoardEditApproval,
   isRelationApproval,
 } from "./boardEdits";
@@ -1497,6 +1500,7 @@ export function Chat({
     pending: pendingApprovalRequests,
     reviews: boardEditReviews,
     relationReviews,
+    artifactReviews,
     busy: approvalBusy,
     errors: approvalErrors,
     historyError: boardEditHistoryError,
@@ -2339,7 +2343,9 @@ export function Chat({
   const boardEditEntries = useMemo<BoardEditEntry[]>(() => {
     const byRequest = new Map<string, BoardEditEntry>();
     for (const request of pendingApprovalRequests) {
-      if (isBoardEditApproval(request))
+      if (isArtifactApproval(request))
+        byRequest.set(request.id, { kind: "artifact-pending", request });
+      else if (isBoardEditApproval(request))
         byRequest.set(request.id, { kind: "pending", request });
       else if (isRelationApproval(request))
         byRequest.set(request.id, { kind: "relation-pending", request });
@@ -2354,8 +2360,19 @@ export function Chat({
         review,
       });
     }
+    for (const review of artifactReviews) {
+      byRequest.set(review.request_id, {
+        kind: "artifact-terminal",
+        review,
+      });
+    }
     return [...byRequest.values()];
-  }, [pendingApprovalRequests, boardEditReviews, relationReviews]);
+  }, [
+    pendingApprovalRequests,
+    boardEditReviews,
+    relationReviews,
+    artifactReviews,
+  ]);
   const boardEditPlan = useMemo(
     () =>
       buildBoardEditPlan(
@@ -2398,10 +2415,32 @@ export function Chat({
         />
       );
     }
+    if (entry.kind === "artifact-pending") {
+      const request = entry.request;
+      return (
+        <BoardArtifactPendingCard
+          key={`artifact-pending:${request.id}`}
+          request={request}
+          participantLabel={boardEditParticipant(request.participant_id)}
+          busy={Boolean(approvalBusy[request.id])}
+          error={approvalErrors[request.id] ?? ""}
+          onDecide={(decision) => answerToolApproval(request.id, decision)}
+        />
+      );
+    }
     if (entry.kind === "relation-terminal") {
       return (
         <BoardRelationHistoryCard
           key={`relation-terminal:${entry.review.request_id}`}
+          review={entry.review}
+          participantLabel={boardEditParticipant(entry.review.participant_id)}
+        />
+      );
+    }
+    if (entry.kind === "artifact-terminal") {
+      return (
+        <BoardArtifactHistoryCard
+          key={`artifact-terminal:${entry.review.request_id}`}
           review={entry.review}
           participantLabel={boardEditParticipant(entry.review.participant_id)}
         />
@@ -3110,7 +3149,10 @@ export function Chat({
       {problem && <ProblemNotice problem={problem} />}
       {pendingApprovalRequests
         .filter(
-          (item) => !isBoardEditApproval(item) && !isRelationApproval(item),
+          (item) =>
+            !isArtifactApproval(item) &&
+            !isBoardEditApproval(item) &&
+            !isRelationApproval(item),
         )
         .map((item) => (
           <section

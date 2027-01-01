@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from aodev_core.agent_roles import AgentRole, AgentRoleReference, AgentRoleSettings, RoleId
+from aodev_core.board_artifacts import ArtifactRemovalPreview
 from aodev_core.domain import (
     DEFAULT_MEMORY_QUERY,
     Agent,
@@ -737,6 +738,27 @@ class BoardEditApprovalHandler(Protocol):
         workspace_id: str,
         preview: BoardEditPreview,
     ) -> BoardEditReceipt: ...
+
+
+@runtime_checkable
+class BoardArtifactReviewTool(Tool, Protocol):
+    async def prepare_artifact_removal(
+        self, call: ToolCall, preview_id: str
+    ) -> ArtifactRemovalPreview: ...
+
+
+@runtime_checkable
+class BoardArtifactApprovalHandler(Protocol):
+    async def approve_board_artifact(
+        self,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str,
+        preview: ArtifactRemovalPreview,
+    ) -> None: ...
 
 
 @runtime_checkable

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, type createApi, createRootApi } from "../../api/client";
-import { routeHref } from "../../app/routes";
+import { type OpenSpecSelection, routeHref } from "../../app/routes";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { IconButton } from "../../components/ui";
@@ -91,6 +91,13 @@ export function ProjectBoardView({
       projectId,
       tab: "board",
       cardId: id,
+    });
+  const openspecHref = (selection: OpenSpecSelection) =>
+    routeHref({
+      name: "project-workspace",
+      projectId,
+      tab: "openspec",
+      ...selection,
     });
   const selected =
     !!cardId && !!board?.cards.some((card) => card.id === cardId);
@@ -273,6 +280,7 @@ export function ProjectBoardView({
                           api={api}
                           connection={connection}
                           cardHref={cardHref}
+                          openspecHref={openspecHref}
                           onFinish={(target, opener) =>
                             openFinish(target, opener)
                           }

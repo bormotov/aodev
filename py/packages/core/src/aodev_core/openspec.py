@@ -26,6 +26,17 @@ _STABLE_VERSION = re.compile(
 )
 
 
+_REFERENCE_NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,128}")
+
+
+def is_openspec_reference_name(name: str) -> bool:
+    return (
+        isinstance(name, str)
+        and name not in {".", ".."}
+        and _REFERENCE_NAME.fullmatch(name) is not None
+    )
+
+
 def is_supported_openspec_version(value: str) -> bool:
     """Return whether ``value`` is a stable release in the supported line."""
     if not isinstance(value, str):

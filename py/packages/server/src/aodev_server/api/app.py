@@ -26,6 +26,7 @@ from typing import Any
 
 from aodev_core.agent_roles import AgentRoleSettings, AgentSettingValues
 from aodev_core.authors import local_human_author
+from aodev_core.board_artifacts import BoardArtifactStore
 from aodev_core.board_edits import BoardEditStore
 from aodev_core.board_relations import (
     BoardDependencyBlocked,
@@ -170,9 +171,11 @@ from aodev_core.task_session_links import (
     TaskChatProjectMismatch,
     TaskChatRequest,
     TaskChatRequestConflict,
+    TaskLinkSource,
     TaskSessionLink,
     TaskSessionLinkStore,
 )
+from aodev_core.tool_approvals import ArtifactApprovalStore
 from aodev_core.user_input import UserInputPhase, parse_user_input_submission
 from aodev_store import InMemorySessionStore, SqliteMemoryStore, SqliteSessionStore, StubMemory
 from aodev_store.mcp import McpRecordNotFound
@@ -216,6 +219,7 @@ from aodev_server.api.board_work import (
     card_work_sessions,
     history_result_payload,
     project_worker_links,
+    result_preview_payload,
     worker_payload,
 )
 from aodev_server.api.change_plans import (
@@ -276,6 +280,7 @@ from aodev_server.api.models.project_board_card_run_create_v2 import (
 from aodev_server.api.models.project_board_card_run_v2 import ProjectBoardCardRunV2
 from aodev_server.api.models.project_board_column_patch import ProjectBoardColumnPatch
 from aodev_server.api.models.project_board_finish_input import ProjectBoardFinishInput
+from aodev_server.api.models.project_board_openspec_tasks import ProjectBoardOpenSpecTasks
 from aodev_server.api.models.project_board_run_skills import ProjectBoardRunSkills
 from aodev_server.api.models.project_board_take_input import ProjectBoardTakeInput
 from aodev_server.api.models.project_create import ProjectCreate
@@ -308,6 +313,11 @@ from aodev_server.api.skill_attachments import (
     resolve_skill_attachments,
 )
 from aodev_server.api.skill_catalog import catalog_page, discover_catalog_skills
+from aodev_server.board_artifacts import (
+    BoardArtifactReader,
+    ResolvedArtifact,
+    artifact_preview_payload,
+)
 from aodev_server.board_relations_view import (
     blocked_payload,
     card_relations,
@@ -350,6 +360,7 @@ from aodev_server.openspec import (
     OpenSpecUnavailable,
     OpenSpecVersionUnsupported,
     action_payloads,
+    eligible_openspec,
     is_openspec_reference_name,
 )
 from aodev_server.projects import (
@@ -1057,7 +1068,6 @@ def create_app(
         and openspec_probe is not None
         else None
     )
-    openspec_observer = OpenSpecChangeObserver(store) if openspec_store is not None else None
     panel_store = (
         store
         if isinstance(store, SessionPanelStore)
@@ -1122,6 +1132,23 @@ def create_app(
         and tool_approval_supported
         and isinstance(store, BoardEditStore)
         and store is turn_store
+    )
+    board_artifact_reader = (
+        BoardArtifactReader(store, openspec_probe)
+        if openspec_store is not None
+        and openspec_probe is not None
+        and board_work_store is not None
+        and board_edits_supported
+        and isinstance(store, BoardArtifactStore)
+        and isinstance(store, ArtifactApprovalStore)
+        else None
+    )
+    openspec_observer = (
+        OpenSpecChangeObserver(
+            store, board_artifact_reader.observe if board_artifact_reader else None
+        )
+        if openspec_store is not None
+        else None
     )
     branch_store = store if isinstance(store, SqliteSessionStore) and store is turn_store else None
     delegation_supported = subagent_delegation_enabled and branch_store is not None
@@ -1325,6 +1352,8 @@ def create_app(
             and isinstance(board_store, BoardRelationStore)
         ):
             capabilities.append("task-relations")
+        if board_artifact_reader is not None:
+            capabilities.append("task-artifact-references")
         if branch_store is not None:
             capabilities.append("session-branching")
         if delegation_supported:
@@ -1366,6 +1395,7 @@ def create_app(
         board_types=available_board_types,
         board_edits_enabled=board_edits_supported,
         board_history_enabled=board_work_store is not None,
+        board_artifact_reader=board_artifact_reader,
         turn_store=turn_store,
         backends=backends,
         memory=memory_service,
@@ -3644,16 +3674,7 @@ def create_app(
             request.path_params["project_id"],
             workspace_id=request.path_params["workspace_id"],
         )
-        if not project.openspec_enabled or project.directory is None:
-            raise OpenSpecUnavailable("OpenSpec support is not enabled for this project.")
-        root = Path(project.directory)
-        if not await asyncio.to_thread(root.is_dir):
-            raise OpenSpecUnavailable("Project directory is not available.")
-        probe = await openspec_probe.check(str(root))
-        if not probe.available:
-            raise OpenSpecCliUnavailable(probe.detail)
-        if not probe.supported:
-            raise OpenSpecVersionUnsupported(probe.version or "unknown", probe.supported_range)
+        root, probe = await eligible_openspec(project, openspec_probe)
         return project, root, probe
 
     async def resolve_openspec_reference(request: Request) -> Response:
@@ -4242,6 +4263,109 @@ def create_app(
                     )
                 )
 
+    async def _observe_admission_artifacts(ws: str, project: str) -> None:
+        if board_artifact_reader is not None:
+            owner = await store.get_project(project, workspace_id=ws)
+            await board_artifact_reader.read(owner)
+
+    async def _apply_board_artifacts(
+        ws: str,
+        project_id: str,
+        *,
+        cards: list[dict],
+        results: list[dict],
+    ) -> None:
+        if not (cards or results):
+            return
+        previews = (
+            await board_work_store.list_board_previews(
+                ws, project_id, card_ids=tuple(card["id"] for card in cards)
+            )
+            if cards and board_work_store is not None
+            else {}
+        )
+        resolved: dict[str, ResolvedArtifact] = {}
+        if board_artifact_reader is not None:
+            project = await store.get_project(project_id, workspace_id=ws)
+            links = await board_artifact_reader.read(project)
+            inputs: dict[str, list[dict]] = {card["id"]: [] for card in cards}
+            outputs: dict[str, list[dict]] = {result["id"]: [] for result in results}
+            origins = {
+                item.link.origin.session_id
+                for item in links
+                if item.link.origin is not None
+                and (
+                    item.link.result_id in outputs
+                    or (item.link.result_id is None and item.link.card_id in inputs)
+                )
+            }
+            visible = await _visible_board_sessions(origins, _viewer_author()) if origins else {}
+
+            def allows_origin(origin: TaskLinkSource) -> bool:
+                state = visible.get(origin.session_id)
+                return state is not None and state.project_id == project_id
+
+            for item in links:
+                link = item.link
+                target = (
+                    inputs.get(link.card_id)
+                    if link.result_id is None
+                    else outputs.get(link.result_id)
+                )
+                if target is not None:
+                    target.append(item.payload(allows_origin))
+            for card in cards:
+                card["input_artifacts"] = inputs[card["id"]]
+            for result in results:
+                result["output_artifacts"] = outputs[result["id"]]
+            resolved = {item.link.id: item for item in links}
+        for card in cards:
+            preview = previews.get(card["id"])
+            if preview is None:
+                continue
+            card["recent_results"] = [
+                result_preview_payload(item) for item in preview.recent_results
+            ]
+            if board_artifact_reader is not None:
+                card["output_artifact_count"] = preview.output_artifact_count
+                card["recent_output_artifacts"] = [
+                    {
+                        "result_id": link.result_id,
+                        "artifact": resolved[link.id].payload(allows_origin),
+                    }
+                    for link in preview.recent_outputs
+                    if link.id in resolved
+                ]
+
+    async def list_board_openspec_tasks(
+        request: Request, boards: ProjectBoardStore, ws: str, project_id: str
+    ) -> Response:
+        assert board_artifact_reader is not None
+        query = request.query_params
+        change = query.get("change", "")
+        archived = query.get("archived")
+        fields = {"change", "archived"}
+        invalid = set(query) - fields
+        invalid.update(field for field in fields if len(query.getlist(field)) != 1)
+        if not is_openspec_reference_name(change):
+            invalid.add("change")
+        if archived not in {"true", "false"}:
+            invalid.add("archived")
+        if invalid:
+            return _agent_validation_problem(request, "Invalid OpenSpec change", sorted(invalid))
+
+        project = await store.get_project(project_id, workspace_id=ws)
+        if not project.board_enabled:
+            raise BoardUnavailable("project board is disabled")
+        try:
+            matches = await board_artifact_reader.reverse(
+                project, change, archived=archived == "true"
+            )
+        except OpenSpecError as exc:
+            return _openspec_problem(request, exc)
+        items = ProjectBoardOpenSpecTasks.model_validate({"items": matches})
+        return _json_response(request, items.model_dump(mode="json"))
+
     async def list_board_card_results(
         request: Request, boards: ProjectBoardStore, ws: str, project: str
     ) -> Response:
@@ -4265,6 +4389,7 @@ def create_app(
         sessions = await _visible_board_sessions(session_ids, viewer) if session_ids else {}
         for item in items:
             project_worker_links(item, sessions, project)
+        await _apply_board_artifacts(ws, project, cards=[], results=items)
         return _json_response(
             request,
             {
@@ -4292,6 +4417,7 @@ def create_app(
                 items = links.get(card["id"], [])
                 card.update(linked_session_count=len(items), linked_sessions=items[:3])
         await _apply_card_relations(boards, ws, project, payload["cards"])
+        await _apply_board_artifacts(ws, project, cards=payload["cards"], results=[])
         return _json_response(request, payload)
 
     async def rename_board_column(
@@ -4362,6 +4488,7 @@ def create_app(
             items = (await _card_session_links([card.id])).get(card.id, [])
             payload.update(linked_session_count=len(items), linked_sessions=items[:3])
         await _apply_card_relations(boards, ws, project, [payload])
+        await _apply_board_artifacts(ws, project, cards=[payload], results=[])
         return _json_response(request, payload)
 
     async def update_board_card(
@@ -4625,6 +4752,7 @@ def create_app(
                 skill_ref=skill_ref,
             )
             assert isinstance(boards, ProjectBoardRunStore)
+            await _observe_admission_artifacts(ws, project)
             if skill_ref is None:
                 admission = await boards.create_board_run(
                     ws, project, request.path_params["card_id"], launch
@@ -4796,6 +4924,7 @@ def create_app(
         body = await _parse_board_body(request, ProjectBoardTakeInput)
         if isinstance(body, JSONResponse):
             return body
+        await _observe_admission_artifacts(ws, project)
         receipt = await board_work_store.start_board_work(
             ws, project, request.path_params["card_id"], _viewer_author(), body.request_id
         )
@@ -4825,9 +4954,10 @@ def create_app(
         card = board_card_payload(receipt.card, include_work=True)
         card["active_workers"] = [worker_payload(worker) for worker in card["active_workers"]]
         await _apply_card_relations(boards, ws, project, [card])
-        return _json_response(
-            request, {"card": card, "result": history_result_payload(receipt.result)}
-        )
+        result = history_result_payload(receipt.result)
+        if board_artifact_reader is not None:
+            result["output_artifacts"] = []
+        return _json_response(request, {"card": card, "result": result})
 
     async def create_session(request: Request) -> Response:
         try:
@@ -6301,6 +6431,15 @@ def create_app(
                 **({"edit_outcome": resolution.edit_outcome} if resolution.edit_outcome else {}),
                 **(
                     {
+                        "artifact_preview": artifact_preview_payload(resolution.artifact_preview),
+                        "artifact_outcome": resolution.artifact_outcome.value,
+                    }
+                    if resolution.artifact_preview is not None
+                    and resolution.artifact_outcome is not None
+                    else {}
+                ),
+                **(
+                    {
                         "relation_preview": relation_preview_payload(resolution.relation_preview),
                         "relation_outcome": resolution.relation_outcome.value,
                     }
@@ -7016,6 +7155,14 @@ def create_app(
                     ),
                 ]
             )
+            if board_artifact_reader is not None:
+                routes.append(
+                    Route(
+                        board + "/openspec/tasks",
+                        _board_route(list_board_openspec_tasks),
+                        methods=["GET"],
+                    )
+                )
             if board_work_store is not None:
                 routes.append(
                     Route(card + "/results", _board_route(list_board_card_results), methods=["GET"])

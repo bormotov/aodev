@@ -70,6 +70,7 @@ def test_info_capabilities_are_valid(base_url: str) -> None:
         "task-result-history",
         "task-run-skill",
         "task-relations",
+        "task-artifact-references",
         "scenario-runs-ideas",
         "scenario-runs-review",
         "scenario-runs-debate",

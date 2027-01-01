@@ -96,6 +96,7 @@ function setup(
     debate = false,
     memberRoles,
     links = false,
+    artifacts = false,
     session: sessionOverrides,
   }: {
     cached?: boolean;
@@ -106,6 +107,7 @@ function setup(
     debate?: boolean;
     memberRoles?: string[];
     links?: boolean;
+    artifacts?: boolean;
     session?: Partial<components["schemas"]["Session"]>;
   } = {},
 ) {
@@ -132,7 +134,7 @@ function setup(
     <QueryClientProvider client={cache}>
       <BoardTab
         connection={
-          runs || links
+          runs || links || artifacts
             ? {
                 ...connection,
                 capabilities: [
@@ -143,6 +145,9 @@ function setup(
                   ...(review ? ["scenario-runs-review"] : []),
                   ...(debate ? ["scenario-runs-debate"] : []),
                   ...(links ? ["task-session-links"] : []),
+                  ...(artifacts
+                    ? ["task-artifact-references", "task-result-history"]
+                    : []),
                 ],
               }
             : connection
@@ -1076,7 +1081,7 @@ it("shows linked-session previews and a paginated complete view with origins in 
   ).toHaveAttribute("href", "#/sessions/waiting");
   expect(
     within(item).getByRole("button", {
-      name: "Show linked sessions (+2)",
+      name: "Show sessions (+2)",
     }),
   ).toBeVisible();
   expect(
@@ -1084,11 +1089,11 @@ it("shows linked-session previews and a paginated complete view with origins in 
   ).toBeDisabled();
   fireEvent.click(
     within(item).getByRole("button", {
-      name: "Show linked sessions (+2)",
+      name: "Show sessions (+2)",
     }),
   );
   const section = within(item).getByRole("region", {
-    name: "Linked sessions",
+    name: "Sessions",
   });
   expect(await within(section).findByText("Waiting linked")).toBeVisible();
   expect(within(section).getByText("Created here")).toBeVisible();
@@ -1169,10 +1174,8 @@ it("shows linked sessions alongside unchanged previous runs in compact details",
   expect(
     await within(history).findByRole("link", { name: /Previous launch/ }),
   ).toBeVisible();
-  const section = screen.getByRole("region", { name: "Linked sessions" });
-  fireEvent.click(
-    within(section).getByRole("button", { name: "Linked sessions" }),
-  );
+  const section = screen.getByRole("region", { name: "Sessions" });
+  fireEvent.click(within(section).getByRole("button", { name: "Sessions" }));
   expect(
     await within(section).findByRole("link", {
       name: /Taken chat.*Taken by agent/,
@@ -1214,7 +1217,7 @@ it("keeps launch-only detail without linked previews or Take into chat when link
     await screen.findByRole("link", { name: /Previous launch/ }),
   ).toBeVisible();
   expect(screen.queryByRole("button", { name: "Take into chat" })).toBeNull();
-  expect(screen.queryByRole("region", { name: "Linked sessions" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
   expect(document.querySelector(".board-session-preview")).toBeNull();
   const paths = (fetch.mock.calls as unknown as [Request][]).map(
     ([request]) => new URL(request.url).pathname,
@@ -1402,4 +1405,72 @@ it.each([
   expect(
     screen.getAllByRole("button", { name: "Take" }).length,
   ).toBeGreaterThan(0);
+});
+
+it("shows grouped input artifacts and per-result outputs in the compact board", async () => {
+  const board = structuredClone(initial);
+  board.cards[0].input_artifacts = [
+    {
+      id: "input-1",
+      kind: "openspec",
+      reference: {
+        change: "add-greeting",
+        archived: false,
+        artifact: "tasks",
+        section: "2",
+      },
+      created_at: "2026-12-10T12:00:00Z",
+      section_heading: "2. Verify greeting",
+      status: "available",
+    },
+  ];
+  board.cards[0].active_workers = [];
+  board.cards[0].result_count = 1;
+  setup(
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/cards/notes/results")) {
+        return Response.json({
+          items: [
+            {
+              id: "result-1",
+              created_at: "2026-12-10T12:05:00Z",
+              outcome: "completed",
+              output_artifacts: [
+                {
+                  id: "output-1",
+                  kind: "openspec",
+                  reference: {
+                    change: "add-greeting",
+                    archived: false,
+                    artifact: "design",
+                  },
+                  created_at: "2026-12-10T12:05:00Z",
+                  status: "ambiguous",
+                },
+              ],
+            },
+          ],
+          next_cursor: null,
+        });
+      }
+      return Response.json(board);
+    },
+    { artifacts: true },
+  );
+
+  await screen.findByRole("heading", { name: "Research board" });
+  fireEvent.click(screen.getByRole("button", { name: "Artifacts (1)" }));
+  expect(
+    screen.getByRole("link", { name: /Tasks · 2\. Verify greeting/ }),
+  ).toHaveAttribute(
+    "href",
+    "#/sessions/s1/panel/openspec/changes/add-greeting/tasks/2",
+  );
+
+  fireEvent.click(screen.getByTitle("Results (1)"));
+  expect(await screen.findByText("Artifact outputs")).toBeVisible();
+  expect(screen.getByText("Design")).toBeVisible();
+  expect(screen.getByText("Ambiguous")).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Design/ })).toBeNull();
 });

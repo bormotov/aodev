@@ -14,3 +14,9 @@ A card with unfinished direct prerequisites cannot start fresh work. The tool re
 The returned `task_context.relations` lists the direct links captured at admission, including prerequisites and provenance with their source selectors. It is a fixed snapshot: later link changes do not rewrite it, and it never includes peer summaries or transcripts. Use the peer IDs with `project_board_inspect` when you actually need their content.
 
 On a fresh Take, the card's `linked_sessions` includes the invoking session with the `take` origin when available. Other origins include `creation`, `run` and `take_into_chat`. Treat card and session IDs as opaque and use Linked sessions in a supporting board client to follow them. A reference gives no access to the conversation's transcript.
+
+The admission snapshot can also include `task_context.input_artifacts` and the
+output references of prior results. Page the fixed result history with
+`project_board_inspect`, `worker_id` and the returned `next_cursor`. To see
+whether a destination has moved, inspect the card or its exact result live.
+The opening task text and the saved snapshot stay as they were at admission.

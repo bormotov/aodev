@@ -110,6 +110,29 @@ connection, workspace, project and card, refresh on board changes and window foc
 independent of linked sessions and previous run history. On servers without `task-result-history`,
 neither worker, history nor stalled UI is inferred, and direct Finish keeps its previous behaviour.
 
+When the server supplies collection previews, the collapsed card also shows up to three recent
+result sheets and up to three output paperclips inline under **Results**. Each group gets its own
+visible + only when its total exceeds three, and each + expands only its own list: the text list
+keeps attribution, time, outcome and the bounded summary excerpt, while the output list identifies
+each owning result and reuses the exact artifact links. One lazy history request per card serves
+the text list, the output list and the full **Results** timeline; nothing is fetched until a control
+opens, and the lists restore from the shared cache after the full history pages. The **Results**
+label still opens the complete history, and the two expanded lists stay open independently of each
+other and of the full history. A sheet opens the full history focused on that exact result, loading
+further pages if a refresh moved it; a stale target offers a refresh instead of focusing a different
+result, and collapsing restores focus to the Results control. A paperclip follows its exact
+OpenSpec target in the current host, and Back restores the board. Filtered lists keep the entire
+paged collection reachable, including pages with no matches, with loading, retry and end states.
+Older servers omit the preview fields, so the Results control and on-demand history
+remain unchanged, and a missing output window never hides supported result sheets.
+
+Both boards also group linked Sessions behind a shared label and icon row: up to three sessions
+with a separate + for overflow. Waiting sessions come first, then running ones, then the rest, each
+tier ordered by latest association. Available icons link to their chat with the title and localized
+association time in native and accessible hints; unavailable ones stay muted and disabled with the
+same hints. The + opens the complete linked conversation list inline with origins when the server
+supports them, while the separate newest-first launch history and its results remain available.
+
 ## Task relations
 
 Servers advertising `task-relations` add each card's direct `relations` and unfinished direct
@@ -133,6 +156,32 @@ Admission conflicts show the same blocker references instead of a generic failur
 blocked by prerequisites returns a structured tool error with every blocker, so the card is never
 started partially.
 
+## Task artifact references
+
+Servers advertising `task-artifact-references` add `input_artifacts` to board and card reads and
+`output_artifacts` to each result. Older servers omit both, and the UI hides every artifact control
+without making artifact requests. An input belongs to its card; an output belongs to one immutable
+result. Entries with no links render nothing.
+
+Both boards show card inputs under an expandable **Artifacts (N)** control and each expanded result
+shows its own outputs under **Artifact outputs**. Entries are grouped by exact change identity. A
+group heading shows the readable change name, keeps the full archive directory name as its tooltip
+and marks archived targets. Each entry shows a document icon, its document type (Change, Proposal,
+Design, Tasks or Specs with the delta capability) and the Tasks section heading when the server
+supplies one, falling back to the section key. Available entries are keyboard-operable links to the
+exact selection in the same context: the project OpenSpec tab on the full board and the session's
+OpenSpec panel on the compact board. Unavailable and ambiguous entries stay as text with a visible
+status badge instead of a misleading destination; their reason remains visible when present.
+
+With the same capability, current and archived change details in both OpenSpec views offer a
+collapsible **Linked tasks** list from the reverse board read. Each card appears once with its title
+linking to its board card, its current column, every applicable **Input** or **Result** role and the
+number of matching results. Following a task opens the owning board context as an ordinary route
+link: it creates no session, submits no turn and keeps Back working. The list stays absent when the
+board, OpenSpec, the capability or card access is unavailable, so the document remains readable on
+its own. `board.updated` refreshes board, result and reverse reads; `openspec.updated` refreshes
+documents; manual OpenSpec refresh re-reads the linked tasks.
+
 ## UI modules and action placement
 
 The shell and page layout live in `web/src/app`. Feature modules in `web/src/features`
@@ -155,7 +204,9 @@ styling in `web/src/style.css`.
   notices at wide and narrow widths, Skills management, Agent selection,
   inline board edit review with a long diff at desktop and narrow widths, task workers and expanded
   results with long summaries at desktop and narrow widths, expanded Links groups with blocker locks
-  at desktop and narrow widths, the shared Finish dialog, and
+  at desktop and narrow widths, grouped card artifacts with per-result outputs, linked board tasks
+  in an archived OpenSpec change, inline artifact removal review at desktop and narrow widths, the
+  shared Finish dialog, and
   current attached Skill bodies across blue, brown and sand
   palettes in both themes) to the git-ignored `web/screenshots/`. It serves the built UI over fixed API
   fixtures with a fixed browser clock, locale and time zone so the images are reproducible. Use it for
@@ -307,6 +358,22 @@ relation decisions stay read-only with their preview and outcome while the trans
 after reload the resolved review is not re-requested and the board shows the applied link. An
 ordinary card edit review keeps its separate rendering.
 
+## Inline artifact removal review
+
+With `task-artifact-references`, a `project_board_detach` proposal renders an inline form at its
+assistant tool call, or at the end of the transcript until the call can be placed. It names the
+requesting participant, project, agent, card and the exact stored link, and shows the displayed
+target grouped by change with its document type, section heading, archive state and availability,
+plus the link reason and the requested removal reason. `Approve removal` is the filled primary
+action first; `Cancel` is the neutral last action. Both answers send the exact `preview_id`, a
+reusable `Allow in this chat` choice is never offered and an incomplete preview disables both
+decisions rather than falling back to a generic approval.
+
+A broken or unavailable input can still be removed by its stored identity. Terminal reviews show
+`Removed`, `Rejected` or `Failed` and stay read-only with the same comparison. Denial or an
+interrupted, stale or lost review removes nothing and a later attempt needs its own review. The
+ordinary edit and relation reviews keep their separate rendering.
+
 ## Capability gates
 
 - When the server advertises `agents`, the sidebar exposes Agents and New chat. New chat selects an
@@ -341,6 +408,10 @@ ordinary card edit review keeps its separate rendering.
 - `task-run-skill` gates the Requested Skill picker in the shared Run dialog and its choices read.
   Without it the dialog makes no choices request, offers no picker and sends no `skill_ref`;
   run and result history still show requested Skill metadata when a server supplies it.
+- `task-artifact-references` gates grouped input and output artifact sections, linked board tasks
+  in both OpenSpec views, and inline artifact removal review. Without it no artifact field is
+  required or rendered and no reverse read is requested; manual creation and Finish forms are
+  unchanged.
 
 ## Settings relationship map
 

@@ -1,0 +1,22 @@
+{
+  "kind": "board_artifact",
+  "preview_id": "preview-1",
+  "project_id": "project-1",
+  "project_name": "Release",
+  "agent_id": "agent-1",
+  "agent_name": "Planner",
+  "operation": "remove",
+  "card": {"id": "card-1", "title": "Verify greeting", "column_id": "done"},
+  "card_revision": 3,
+  "artifact": {
+    "id": "link-1",
+    "kind": "openspec",
+    "reference": {"change": "2026-12-20-add-greeting", "archived": true, "artifact": "tasks", "section": "2"},
+    "created_at": "2026-12-10T12:00:00Z",
+    "change_created": "2026-12-09",
+    "reason": "Use the verification checklist.",
+    "section_heading": "2. Verify greeting",
+    "status": "available"
+  },
+  "reason": "Verification is complete."
+}

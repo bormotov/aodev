@@ -2,11 +2,15 @@ import { type FormEvent, useRef, useState } from "react";
 import { FormActions } from "../../components/actions";
 import { Button } from "../../components/ui";
 import { text as ui } from "../../strings";
+import { BoardArtifactGroups } from "../projects/BoardArtifacts";
 import {
+  type ArtifactReview,
+  type BoardArtifactPreview,
   type BoardEditOutcome,
   type BoardEditPreview,
   type BoardEditReview,
   type BoardRelationPreview,
+  parseArtifactPreview,
   parseBoardEditPreview,
   parseRelationPreview,
   type RelationReview,
@@ -361,6 +365,137 @@ export function BoardRelationPendingCard({
         )}
       </FormActions>
     </form>
+  );
+}
+
+function BoardArtifactDetails({ preview }: { preview: BoardArtifactPreview }) {
+  const rows: [string, string][] = [
+    [ui.boardEditProject, preview.project_name],
+    [ui.agent, preview.agent_name],
+    [ui.boardArtifactOperation, ui.boardArtifactRemove],
+    [ui.boardEditCard, preview.card.title],
+    [ui.boardArtifactIdentifier, preview.artifact.id],
+    [ui.boardArtifactRemovalReason, preview.reason],
+  ];
+  return (
+    <div className="board-edit-details">
+      <dl className="board-edit-meta">
+        {rows.map(([term, value]) => (
+          <div className="board-edit-meta-item" key={term}>
+            <dt>{term}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <BoardArtifactGroups artifacts={[preview.artifact]} />
+    </div>
+  );
+}
+
+/**
+ * Pending inline review for one input removal.
+ *
+ * Approval is the first control and cancellation the last. Both answers carry
+ * the exact preview ID; there is no reusable choice.
+ */
+export function BoardArtifactPendingCard({
+  request,
+  participantLabel,
+  busy = false,
+  error = "",
+  onDecide,
+}: {
+  request: ToolApprovalRequest;
+  participantLabel: string;
+  busy?: boolean;
+  error?: string;
+  onDecide: (decision: "allow_once" | "deny") => void | Promise<void>;
+}) {
+  const submitting = useRef(false);
+  const [pendingDecision, setPendingDecision] = useState(false);
+  const preview = parseArtifactPreview(request.artifact_preview);
+  async function decide(decision: "allow_once" | "deny") {
+    if (busy || pendingDecision || submitting.current || !preview) return;
+    submitting.current = true;
+    setPendingDecision(true);
+    try {
+      await onDecide(decision);
+    } finally {
+      submitting.current = false;
+      setPendingDecision(false);
+    }
+  }
+  const disabled = busy || pendingDecision || !preview;
+  return (
+    <form
+      className="question-card board-edit-card board-edit-card-live"
+      aria-label={ui.boardArtifactPreviewLabel}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void decide("allow_once");
+      }}
+    >
+      <p className="question-card-source">
+        {ui.boardArtifactRequestedBy(participantLabel)}
+      </p>
+      {preview ? (
+        <BoardArtifactDetails preview={preview} />
+      ) : (
+        <output className="board-edit-unavailable">
+          {ui.boardArtifactPreviewUnavailable}
+        </output>
+      )}
+      {error && (
+        <p className="question-error" role="alert">
+          {error}
+        </p>
+      )}
+      <FormActions
+        optOut={
+          <Button
+            type="button"
+            onClick={() => void decide("deny")}
+            disabled={disabled}
+          >
+            {ui.boardArtifactCancel}
+          </Button>
+        }
+      >
+        {preview && (
+          <Button type="submit" variant="primary" disabled={disabled}>
+            {ui.boardArtifactApprove}
+          </Button>
+        )}
+      </FormActions>
+    </form>
+  );
+}
+
+/** Read-only artifact removal decision record. */
+export function BoardArtifactHistoryCard({
+  review,
+  participantLabel,
+}: {
+  review: ArtifactReview;
+  participantLabel: string;
+}) {
+  const outcome =
+    review.outcome === "applied"
+      ? ui.boardArtifactOutcomeApplied
+      : review.outcome === "denied"
+        ? ui.boardArtifactOutcomeDenied
+        : ui.boardEditOutcomeFailed;
+  return (
+    <section
+      className="question-card board-edit-card board-edit-card-history"
+      aria-label={ui.boardArtifactPreviewLabel}
+    >
+      <p className="question-card-source">
+        {ui.boardArtifactRequestedBy(participantLabel)}
+      </p>
+      <p className="question-card-outcome">{outcome}</p>
+      <BoardArtifactDetails preview={review.preview} />
+    </section>
   );
 }
 

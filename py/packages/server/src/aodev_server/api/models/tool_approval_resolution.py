@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class RelationOutcome(Enum):
@@ -21,6 +22,11 @@ class Outcome(Enum):
 
 
 class EditOutcome(Enum):
+    applied = "applied"
+    denied = "denied"
+
+
+class ArtifactOutcome(Enum):
     applied = "applied"
     denied = "denied"
 
@@ -57,6 +63,32 @@ class BoardCardReference(BaseModel):
     column_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
+class Status(Enum):
+    available = "available"
+    unavailable = "unavailable"
+    ambiguous = "ambiguous"
+
+
+class Artifact(Enum):
+    proposal = "proposal"
+    design = "design"
+    tasks = "tasks"
+    specs = "specs"
+
+
+class OpenspecReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    change: str = Field(..., max_length=128, min_length=1, pattern="^[^/\\\\\\x00-\\x1f\\x7f]+$")
+    archived: bool
+    artifact: Artifact | None = None
+    capability: str | None = Field(
+        None, max_length=128, min_length=1, pattern="^[^/\\\\\\x00-\\x1f\\x7f]+$"
+    )
+    section: str | None = Field(None, pattern="\\S")
+
+
 class BoardRelationPreview(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -81,6 +113,39 @@ class BoardRelationPreview(BaseModel):
     source_worker_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
 
 
+class TaskArtifactReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: Literal["openspec"]
+    reference: OpenspecReference
+    created_at: AwareDatetime
+    change_created: date | None = None
+    reason: str | None = Field(None, pattern="\\S")
+    origin_session_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    origin_message_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    section_heading: str | None = Field(None, min_length=1)
+    status: Status
+
+
+class BoardArtifactPreview(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["board_artifact"]
+    preview_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_name: str = Field(..., pattern="\\S")
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_name: str = Field(..., pattern="\\S")
+    operation: Literal["remove"]
+    card: BoardCardReference
+    card_revision: int = Field(..., ge=1)
+    artifact: TaskArtifactReference
+    reason: str = Field(..., pattern="\\S")
+
+
 class ToolApprovalResolution(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -96,3 +161,5 @@ class ToolApprovalResolution(BaseModel):
         description=("Created reusable approval, present only for allow_in_session."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
+    artifact_preview: BoardArtifactPreview | None = None
+    artifact_outcome: ArtifactOutcome | None = None

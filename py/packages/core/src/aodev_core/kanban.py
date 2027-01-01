@@ -23,6 +23,7 @@ from aodev_core.scenario_runs import ScenarioPhase, ScenarioProgress, ScenarioSt
 from aodev_core.skill_refs import SkillRef
 
 if TYPE_CHECKING:
+    from aodev_core.board_artifacts import ArtifactBatch, BoardWorkArtifact
     from aodev_core.board_relations import BoardWorkRelation, RelationInput
 
 
@@ -194,6 +195,7 @@ class BoardWorkSnapshot:
     description: str | None
     result_ceiling: int
     relations: tuple[BoardWorkRelation, ...] = ()
+    artifacts: tuple[BoardWorkArtifact, ...] = ()
 
     def __post_init__(self) -> None:
         if self.result_ceiling < 0:
@@ -610,6 +612,7 @@ class ProjectBoardStore(Protocol):
         description: str | None = None,
         task_type: BoardTaskType = BoardTaskType.TASK,
         relations: tuple[RelationInput, ...] = (),
+        artifacts: ArtifactBatch = (),
     ) -> BoardCard: ...
 
     async def take_board_card(

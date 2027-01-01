@@ -2,10 +2,12 @@ import type { MouseEventHandler, ReactNode } from "react";
 import { useId, useState } from "react";
 import type { createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import type { OpenSpecSelection } from "../../app/routes";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
-import { Button, IconButton } from "../../components/ui";
+import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { BoardArtifactsSection } from "./BoardArtifacts";
 import { BoardBlockerStrip, BoardLinksSection } from "./BoardRelations";
 import {
   BoardRunHistoryList,
@@ -40,6 +42,7 @@ export function BoardCardContent({
   pending,
   move,
   cardHref,
+  openspecHref,
   runEnabled = false,
   ideasEnabled = false,
   reviewEnabled = false,
@@ -60,6 +63,7 @@ export function BoardCardContent({
   workspaceId: string;
   pending: boolean;
   cardHref: (id: string) => string;
+  openspecHref?: (selection: OpenSpecSelection) => string;
   ideasEnabled?: boolean;
   reviewEnabled?: boolean;
   debateEnabled?: boolean;
@@ -221,6 +225,7 @@ export function BoardCardContent({
           card={card}
           cardHref={cardHref}
           sessionHref={sessionHref}
+          openspecHref={openspecHref}
         />
       )}
       {options.relations && (
@@ -230,31 +235,22 @@ export function BoardCardContent({
           cardHref={cardHref}
         />
       )}
+      {options.artifacts && (
+        <BoardArtifactsSection
+          artifacts={card.input_artifacts}
+          openspecHref={openspecHref}
+        />
+      )}
       {preview && (
         <section className="board-card-sessions" aria-label={ui.linkedSessions}>
-          <div className="board-card-session-controls">
-            <BoardSessionPreview
-              previews={sessionPreview.previews}
-              count={sessionPreview.count}
-              linked
-              expanded={expanded}
-              controls={sessionsId}
-              toggle={togglePreview}
-            />
-            {sessionPreview.overflow === 0 && (
-              <Button
-                size="sm"
-                aria-controls={sessionsId}
-                aria-expanded={expanded}
-                aria-label={
-                  expanded ? ui.hideLinkedSessions : ui.linkedSessions
-                }
-                onClick={togglePreview}
-              >
-                {expanded ? ui.hideLinkedSessions : ui.linkedSessions}
-              </Button>
-            )}
-          </div>
+          <BoardSessionPreview
+            previews={sessionPreview.previews}
+            count={sessionPreview.count}
+            linked
+            expanded={expanded}
+            controls={sessionsId}
+            toggle={togglePreview}
+          />
           <div id={sessionsId} hidden={!expanded}>
             {expanded && (
               <ExpandedBoardLinkedSessions

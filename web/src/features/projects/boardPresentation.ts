@@ -9,6 +9,9 @@ export type BoardTaskType = components["schemas"]["ProjectBoardTaskType"];
 export type BoardWorker = components["schemas"]["ProjectBoardWorker"];
 export type BoardWorkerOrigin = BoardWorker["origin"];
 export type BoardCardResult = components["schemas"]["ProjectBoardCardResult"];
+export type BoardResultPreview = components["schemas"]["BoardResultPreview"];
+export type BoardOutputPreview = components["schemas"]["BoardOutputPreview"];
+export type BoardArtifact = components["schemas"]["TaskArtifactReference"];
 export type BoardRelation = components["schemas"]["BoardRelationProjection"];
 export type BoardCardReference = components["schemas"]["BoardCardReference"];
 export type BoardRelationDirection = BoardRelation["direction"];
@@ -181,5 +184,6 @@ export function boardCapabilities(capabilities: readonly string[]) {
     taskResultHistory: capabilities.includes("task-result-history"),
     taskRunSkill: capabilities.includes("task-run-skill"),
     relations: capabilities.includes("task-relations"),
+    artifacts: capabilities.includes("task-artifact-references"),
   };
 }

@@ -861,6 +861,10 @@ it("shows recent lineage, searches hidden ancestors, and reveals older rows per 
     target: { value: "" },
   });
   const reveal = screen.getByRole("button", { name: "Older sessions in One" });
+  const today = screen.getByRole("heading", { name: "Today" });
+  expect(
+    today.compareDocumentPosition(reveal) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   const user = userEvent.setup();
   reveal.focus();
   await user.keyboard("{Enter}");

@@ -14,19 +14,21 @@ import os
 import re
 import stat
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
-from aodev_core.domain import Session
+from aodev_core.domain import Project, Session
 from aodev_core.openspec import (
     SUPPORTED_OPENSPEC_VERSIONS,
+    OpenSpecProbe,
     OpenSpecProbeResult,
     is_supported_openspec_version,
 )
+from aodev_core.openspec import is_openspec_reference_name as is_openspec_reference_name
 from aodev_core.protocols import ProjectManagementStore, ProjectStore, SessionStore
 from markdown_it import MarkdownIt
 
@@ -41,7 +43,6 @@ _SAFE_ENVIRONMENT = frozenset(
 )
 _TASK = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([^\]]*)\]\s*(.*?)\s*$")
 _CALENDAR_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_REFERENCE_NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,128}")
 _NUMBERED_SECTION = re.compile(r"([0-9]*[1-9][0-9]*)\.\s")
 _KNOWN_SCHEMA = "spec-driven"
 _ARTIFACT_FILES = {"proposal": "proposal.md", "design": "design.md", "tasks": "tasks.md"}
@@ -346,10 +347,6 @@ def action_payloads(templates: Mapping[str, object], *, exec_enabled: bool) -> l
     return actions
 
 
-def is_openspec_reference_name(name: str) -> bool:
-    return name not in {".", ".."} and _REFERENCE_NAME.fullmatch(name) is not None
-
-
 def _is_safe_entry(parent: Path, name: str) -> Path | None:
     if not name or name in {".", ".."} or "/" in name or "\\" in name or "\x00" in name:
         return None
@@ -591,6 +588,31 @@ def _change_names(base: Path) -> list[str]:
     return names
 
 
+async def eligible_openspec(
+    project: Project, probe: OpenSpecProbe
+) -> tuple[Path, OpenSpecProbeResult]:
+    if not project.openspec_enabled or project.directory is None:
+        raise OpenSpecUnavailable("OpenSpec support is not enabled for this project.")
+    root = Path(project.directory)
+    if not await asyncio.to_thread(root.is_dir):
+        raise OpenSpecUnavailable("Project directory is not available.")
+    compatibility = await probe.check(str(root))
+    if not compatibility.available:
+        raise OpenSpecCliUnavailable(compatibility.detail)
+    if not compatibility.supported:
+        raise OpenSpecVersionUnsupported(
+            compatibility.version or "unknown", compatibility.supported_range
+        )
+    return root, compatibility
+
+
+@dataclass(frozen=True, slots=True)
+class OpenSpecArchiveOccurrence:
+    name: str
+    created: date | None
+    archived_on: date | None
+
+
 class OpenSpecReader:
     """Reads a project's OpenSpec tree without leaving its own directory."""
 
@@ -617,24 +639,54 @@ class OpenSpecReader:
             raise OpenSpecChangeNotFound(name)
         return change
 
-    def _lookup_archive(self, name: str, created: date | None) -> tuple[Path, date | None]:
+    def _archive_occurrences(
+        self, name: str, *, strict: bool = False
+    ) -> Iterator[tuple[Path, OpenSpecArchiveOccurrence]]:
         archive = self._archive_base()
         if archive is None:
-            raise OpenSpecChangeNotFound(name)
-        matches: list[tuple[Path, date | None]] = []
-        for candidate in _change_names(archive):
-            if not is_openspec_reference_name(candidate):
+            if strict and (changes := self._changes_base()) is not None:
+                try:
+                    (changes / "archive").lstat()
+                except FileNotFoundError:
+                    return
+                except OSError as exc:
+                    raise OpenSpecUnavailable("OpenSpec archive is not accessible.") from exc
+                raise OpenSpecUnavailable("OpenSpec archive is not an accessible directory.")
+            return
+        try:
+            entries = sorted(archive.iterdir())
+        except OSError as exc:
+            if strict:
+                raise OpenSpecUnavailable("OpenSpec archive is not accessible.") from exc
+            return
+        for entry in entries:
+            candidate = entry.name
+            if candidate == "archive" or not is_openspec_reference_name(candidate):
                 continue
-            if candidate != name and (
-                candidate[10:] != f"-{name}" or _creation_date(candidate[:10]) is None
-            ):
+            archived_on = _creation_date(candidate[:10])
+            if candidate != name and (candidate[10:] != f"-{name}" or archived_on is None):
                 continue
             change_dir = _safe_directory(archive, candidate)
             if change_dir is None:
                 continue
             declared = _creation_date(_metadata(change_dir).get("created"))
-            if created is None or declared is None or declared == created:
-                matches.append((change_dir, declared))
+            yield (
+                change_dir,
+                OpenSpecArchiveOccurrence(
+                    candidate, declared, None if candidate == name else archived_on
+                ),
+            )
+
+    def archive_occurrences(self, name: str) -> tuple[OpenSpecArchiveOccurrence, ...]:
+        """Find same-name entries, including archives with no board references."""
+        return tuple(item for _, item in self._archive_occurrences(name, strict=True))
+
+    def _lookup_archive(self, name: str, created: date | None) -> tuple[Path, date | None]:
+        matches = [
+            (path, item.created)
+            for path, item in self._archive_occurrences(name)
+            if created is None or item.created is None or item.created == created
+        ]
         if len(matches) > 1:
             raise OpenSpecArchiveAmbiguous(
                 [{"name": directory.name, "created": declared} for directory, declared in matches]
@@ -810,8 +862,11 @@ def openspec_fingerprint(project_root: Path) -> str | None:
 class OpenSpecChangeObserver:
     """Records ``openspec.updated`` when a turn's tool calls change the tree."""
 
-    def __init__(self, store: SessionStore) -> None:
+    def __init__(
+        self, store: SessionStore, reconcile: Callable[[Project], Awaitable[None]] | None = None
+    ) -> None:
         self._store = store
+        self._reconcile = reconcile
         self._fingerprints: dict[str, str | None] = {}
 
     async def baseline(self, project_id: str, project_root: Path) -> None:
@@ -838,3 +893,5 @@ class OpenSpecChangeObserver:
             return
         self._fingerprints[project.id] = fingerprint
         await self._store.record_openspec_event(project.id)
+        if self._reconcile is not None:
+            await self._reconcile(project)

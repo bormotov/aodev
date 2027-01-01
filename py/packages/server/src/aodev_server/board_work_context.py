@@ -3,6 +3,7 @@
 import json
 from dataclasses import asdict
 
+from aodev_core.board_artifacts import BoardWorkArtifact
 from aodev_core.board_results import BoardResult, BoardWorkStore
 from aodev_core.domain import Turn
 from aodev_core.kanban import BoardAssignment, BoardWorker, BoardWorkerConflict
@@ -39,6 +40,33 @@ def assignment_payload(
         "can_finish": finish_available and not worker.scenario_controlled,
         "admitted_for_input": admitted_for_input,
     }
+
+
+def snapshot_artifact_payload(
+    links: tuple[BoardWorkArtifact, ...], result_id: str | None = None
+) -> list[dict]:
+    return [
+        {
+            "id": link.id,
+            "kind": "openspec",
+            "reference": {
+                key: value for key, value in asdict(link.reference).items() if value is not None
+            },
+            **({"reason": link.reason} if link.reason is not None else {}),
+        }
+        for link in links
+        if link.result_id == result_id
+    ]
+
+
+def snapshot_result_reference(
+    result: BoardResult, artifacts: tuple[BoardWorkArtifact, ...]
+) -> dict:
+    entry = task_result_reference(result)
+    outputs = snapshot_artifact_payload(artifacts, result.id)
+    if outputs:
+        entry["output_artifacts"] = outputs
+    return entry
 
 
 def task_result_reference(result: BoardResult) -> dict:
@@ -110,9 +138,22 @@ async def admitted_task_context(
                 for link in snapshot.relations
             ],
         }
+        inputs = snapshot_artifact_payload(snapshot.artifacts)
+        if inputs:
+            included = []
+            for reference in inputs:
+                size = len(json.dumps(reference, ensure_ascii=False).encode("utf-8"))
+                if size > remaining:
+                    item["artifact_note"] = (
+                        "More input references are available in the worker snapshot."
+                    )
+                    break
+                included.append(reference)
+                remaining -= size
+            item["input_artifacts"] = included
         suffix = []
         for result in page.items:
-            entry = task_result_reference(result)
+            entry = snapshot_result_reference(result, page.artifacts)
             size = len(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
             if size > remaining:
                 break

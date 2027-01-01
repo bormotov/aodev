@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
+from typing import Protocol, runtime_checkable
 
+from aodev_core.board_artifacts import ArtifactRemovalPreview
 from aodev_core.board_edits import BoardEditOutcome, BoardEditPreview, BoardEditReceipt
 from aodev_core.board_relations import BoardRelationPreview, CardReference, RelationOutcome
+from aodev_core.domain import Author
+from aodev_core.errors import ToolApprovalDecisionConflict
 
 
 class ToolApprovalRequestStatus(StrEnum):
@@ -40,6 +44,8 @@ class ToolApprovalRequest:
     relation_preview: BoardRelationPreview | None = None
     relation_outcome: RelationOutcome | None = None
     relation_cycle: tuple[CardReference, ...] = ()
+    artifact_preview: ArtifactRemovalPreview | None = None
+    artifact_outcome: BoardEditOutcome | None = None
 
     def __post_init__(self) -> None:
         if not all(
@@ -61,12 +67,25 @@ class ToolApprovalRequest:
             raise ValueError("tool approval request status must be typed")
         if self.decision not in (None, "allow_once", "allow_in_session", "deny"):
             raise ValueError("invalid tool approval decision")
-        if self.preview is not None and self.relation_preview is not None:
-            raise ValueError("edit and relation previews are mutually exclusive")
-        if (self.preview is not None or self.relation_preview is not None) and (
-            self.eligible_for_reuse
+        previews = (self.preview, self.relation_preview, self.artifact_preview)
+        if sum(value is not None for value in previews) > 1:
+            raise ValueError("approval previews are mutually exclusive")
+        if any(value is not None for value in previews) and self.eligible_for_reuse:
+            raise ValueError("board review requests cannot be reused")
+        if self.artifact_preview is not None and self.artifact_preview.preview_id != self.id:
+            raise ValueError("approval and artifact preview identities must match")
+
+    @property
+    def artifact_terminal_outcome(self) -> BoardEditOutcome | None:
+        if self.artifact_outcome is not None or self.artifact_preview is None:
+            return self.artifact_outcome
+        if self.status in (
+            ToolApprovalRequestStatus.cancelled,
+            ToolApprovalRequestStatus.failed,
+            ToolApprovalRequestStatus.expired,
         ):
-            raise ValueError("board edit requests cannot be reused")
+            return BoardEditOutcome(self.status.value)
+        return None
 
     @property
     def board_edit_outcome(self) -> BoardEditOutcome | None:
@@ -93,3 +112,54 @@ class ToolApprovalResolution:
     relation_preview: BoardRelationPreview | None = None
     relation_outcome: RelationOutcome | None = None
     cycle: tuple[CardReference, ...] = ()
+    artifact_preview: ArtifactRemovalPreview | None = None
+    artifact_outcome: BoardEditOutcome | None = None
+
+
+def validate_artifact_decision(
+    request: ToolApprovalRequest, decision: str, preview_id: str | None
+) -> bool:
+    if decision == "allow_in_session":
+        raise ToolApprovalDecisionConflict("tool is not eligible for reusable approval")
+    if decision not in ("allow_once", "deny") or preview_id != request.id:
+        raise ValueError("the answer must match the artifact preview")
+    if request.status is ToolApprovalRequestStatus.pending:
+        return True
+    if request.status is ToolApprovalRequestStatus.answered and request.decision == decision:
+        return False
+    raise ToolApprovalDecisionConflict(request.status.value)
+
+
+def settle_artifact_decision(
+    request: ToolApprovalRequest, decision: str, applied: bool, updated_at: str
+) -> ToolApprovalRequest:
+    outcome = (
+        BoardEditOutcome.denied
+        if decision == "deny"
+        else (BoardEditOutcome.applied if applied else BoardEditOutcome.stale)
+    )
+    pending_conflict = outcome is BoardEditOutcome.stale
+    return replace(
+        request,
+        status=ToolApprovalRequestStatus.failed
+        if pending_conflict
+        else ToolApprovalRequestStatus.answered,
+        decision=None if pending_conflict else decision,
+        updated_at=updated_at,
+        artifact_outcome=outcome,
+    )
+
+
+@runtime_checkable
+class ArtifactApprovalStore(Protocol):
+    async def resolve_artifact_approval(
+        self,
+        session_id: str,
+        request_id: str,
+        user: Author,
+        decision: str,
+        preview_id: str | None,
+        updated_at: str,
+        *,
+        current: bool,
+    ) -> ToolApprovalRequest | None: ...

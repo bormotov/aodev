@@ -1,11 +1,11 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { Components } from "react-markdown";
 import { ApiError } from "../../api/client";
 import type { components } from "../../api/schema";
 import { SafeMarkdown } from "../../components/MarkdownText";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { ProblemNotice } from "../../components/ProblemNotice";
-import { Button } from "../../components/ui";
+import { Badge, Button } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { OpenSpecView } from "./useOpenSpecView";
 
@@ -165,6 +165,80 @@ export function OpenSpecChangeMeta({
       <p>{ui.openspecTaskProgress(item.completed_tasks, item.total_tasks)}</p>
       {compatibility && <OpenSpecCompatibility compatibility={compatibility} />}
     </div>
+  );
+}
+
+/**
+ * Collapsible reverse navigation from the selected change to board cards.
+ *
+ * Every card is a plain route link: following one creates no session and
+ * submits no turn. The section stays absent when either project feature or the
+ * capability is unavailable, so the document remains readable on its own.
+ */
+export function OpenSpecLinkedTasks({ view }: { view: OpenSpecView }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const { linkedTasks, linkedTasksEnabled, cardHref } = view;
+  if (!linkedTasksEnabled || !cardHref) return null;
+  if (linkedTasks.isError) {
+    if (
+      linkedTasks.error instanceof ApiError &&
+      [403, 404].includes(linkedTasks.error.status)
+    )
+      return null;
+    return (
+      <ProblemNotice
+        message={ui.linkedBoardTasksLoadError}
+        onRetry={() => void linkedTasks.refetch()}
+      />
+    );
+  }
+  const items = linkedTasks.data?.items;
+  if (!items?.length) return null;
+  return (
+    <section className="openspec-linked-tasks" aria-label={ui.linkedBoardTasks}>
+      <button
+        type="button"
+        className="chip board-links-toggle"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <MaterialSymbol name="task_alt" size={16} />
+        <span>{ui.linkedBoardTasksCount(items.length)}</span>
+      </button>
+      <div id={id} hidden={!open}>
+        {open && (
+          <ul className="board-link-list openspec-linked-task-list">
+            {items.map((item) => (
+              <li key={item.card_id} className="board-link-item">
+                <a className="board-link-peer" href={cardHref(item.card_id)}>
+                  {item.title}
+                </a>
+                <span className="board-link-column">
+                  {ui.linkedBoardTaskColumn(item.column_id)}
+                </span>
+                {item.roles.map((role) => (
+                  <Badge
+                    key={role}
+                    tone={role === "input" ? "info" : "success"}
+                  >
+                    {role === "input"
+                      ? ui.linkedBoardTaskRoleInput
+                      : ui.linkedBoardTaskRoleResult}
+                  </Badge>
+                ))}
+                {item.result_ids.length > 0 && (
+                  <span className="openspec-linked-results">
+                    {ui.linkedBoardTaskResults(item.result_ids.length)}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
   );
 }
 

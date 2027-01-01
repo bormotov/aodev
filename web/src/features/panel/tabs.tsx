@@ -104,6 +104,7 @@ const openspecTab: PanelTabDefinition = {
         changeHref={context.changeHref}
         selectionHref={context.selectionHref}
         openspecHref={context.openspecHref}
+        cardHref={context.cardHref}
         submitText={context.submitText}
       />
     );

@@ -87,7 +87,8 @@
           "session-roles",
           "task-result-history",
           "task-run-skill",
-          "task-relations"
+          "task-relations",
+          "task-artifact-references"
         ]
       },
       "uniqueItems": true
@@ -283,6 +284,45 @@
             "contains": {
               "const": "openspec"
             }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "contains": {
+              "const": "task-artifact-references"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "allOf": [
+              {
+                "contains": {
+                  "const": "task-result-history"
+                }
+              },
+              {
+                "contains": {
+                  "const": "project-kanban-board"
+                }
+              },
+              {
+                "contains": {
+                  "const": "project-board-edit-approval"
+                }
+              },
+              {
+                "contains": {
+                  "const": "openspec-artifact-references"
+                }
+              }
+            ]
           }
         }
       }

@@ -75,6 +75,7 @@ from aodev_server.api.models import (
 from aodev_server.api.models import (
     turn as turn_models,
 )
+from aodev_server.board_artifacts import artifact_preview_payload
 from aodev_server.board_relations_view import relation_preview_payload
 
 
@@ -399,6 +400,11 @@ def tool_approval_request_to_json(request: ToolApprovalRequest) -> dict:
         "tool_name": request.tool_name,
         "eligible_for_reuse": request.eligible_for_reuse,
         "status": request.status.value,
+        **(
+            {"artifact_preview": artifact_preview_payload(request.artifact_preview)}
+            if request.artifact_preview is not None
+            else {}
+        ),
         **({"preview": asdict(request.preview)} if request.preview is not None else {}),
         **(
             {"relation_preview": relation_preview_payload(request.relation_preview)}

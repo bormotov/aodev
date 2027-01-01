@@ -57,6 +57,13 @@
       "type": "string",
       "minLength": 1,
       "description": "Requested Skill name captured at admission."
+    },
+    "output_artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/task_artifact_reference.json"
+      },
+      "description": "Present on reads with task-artifact-references, empty when the owner has no links."
     }
   },
   "if": {

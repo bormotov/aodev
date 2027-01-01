@@ -7,7 +7,7 @@ import {
   type Problem,
 } from "../../api/client";
 import type { components } from "../../api/schema";
-import { routeHref } from "../../app/routes";
+import { type OpenSpecSelection, routeHref } from "../../app/routes";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, IconButton } from "../../components/ui";
@@ -98,6 +98,15 @@ export function BoardTab({
       window.location.hash = sessionHref(id);
     },
   });
+  const openspecHref = session
+    ? (selection: OpenSpecSelection) =>
+        routeHref({
+          name: "session",
+          sessionId: session.id,
+          panelTab: "openspec",
+          ...selection,
+        })
+    : undefined;
   const [editor, setEditor] = useState<
     { kind: "create" } | { kind: "rename"; columnId: string } | null
   >(null);
@@ -383,6 +392,7 @@ export function BoardTab({
                 pending={mutation.isPending}
                 move={move}
                 cardHref={cardHref}
+                openspecHref={openspecHref}
                 onFinish={(target, opener) => openFinish(target, opener)}
                 href={cardHref(card.id)}
                 takeIntoChat={
@@ -520,6 +530,7 @@ export function BoardTab({
                             pending={mutation.isPending || !!editor}
                             move={move}
                             cardHref={cardHref}
+                            openspecHref={openspecHref}
                             onFinish={(target, opener) =>
                               openFinish(target, opener)
                             }

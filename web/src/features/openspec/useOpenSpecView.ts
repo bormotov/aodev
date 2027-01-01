@@ -4,10 +4,12 @@ import type { components } from "../../api/schema";
 import type { OpenSpecArtifact, OpenSpecSelection } from "../../app/routes";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { useBoardOpenSpecTasks } from "../projects/useProjectBoard";
 import {
   projectWorkspaceId,
   supportsOpenSpec,
   supportsOpenSpecArtifactReferences,
+  supportsProjectBoard,
 } from "../projects/useProjects";
 import {
   useOpenSpecArchive,
@@ -33,6 +35,7 @@ export interface OpenSpecViewProps {
   changeHref: (name: string) => string;
   selectionHref?: (selection: OpenSpecSelection | null) => string;
   openspecHref: string;
+  cardHref?: (cardId: string) => string;
 }
 
 export interface OpenSpecSectionIssue {
@@ -142,6 +145,25 @@ export function useOpenSpecView(props: OpenSpecViewProps) {
     : targetArchived
       ? (localArchivedName ?? undefined)
       : changeName;
+
+  const target = canonicalChangeName
+    ? { changeName: canonicalChangeName, archived: targetArchived }
+    : null;
+  const linkedTasksEnabled =
+    enabled &&
+    supportsProjectBoard(connection) &&
+    connection.capabilities.includes("task-artifact-references") &&
+    !!props.cardHref &&
+    target !== null;
+  const linkedTasks = useBoardOpenSpecTasks(
+    api,
+    connection.baseUrl,
+    workspaceId,
+    projectId,
+    target?.changeName ?? "",
+    target?.archived ?? false,
+    linkedTasksEnabled,
+  );
 
   const change = useOpenSpecChange(
     api,
@@ -287,6 +309,7 @@ export function useOpenSpecView(props: OpenSpecViewProps) {
     )
       void artifactText.refetch();
     if (detail && deltaEnabled) void delta.refetch();
+    if (linkedTasksEnabled) void linkedTasks.refetch();
   };
 
   const navigate = (selection: OpenSpecSelection | null) => {
@@ -386,9 +409,10 @@ export function useOpenSpecView(props: OpenSpecViewProps) {
     changeName: targetArchived ? undefined : canonicalChangeName,
     archivedName,
     isArchived,
-    target: canonicalChangeName
-      ? { changeName: canonicalChangeName, archived: targetArchived }
-      : null,
+    target,
+    linkedTasks,
+    linkedTasksEnabled,
+    cardHref: props.cardHref,
     openChange,
     setArchivedName,
     artifact,

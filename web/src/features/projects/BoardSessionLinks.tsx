@@ -7,6 +7,7 @@ import { ProblemNotice } from "../../components/ProblemNotice";
 import { Button, IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { BoardCard, BoardTaskType } from "./boardPresentation";
+import { InlineCollectionRow } from "./InlineCollection";
 import { RequestedSkill } from "./RequestedSkill";
 import { ScenarioResultDisclosure } from "./ScenarioResult";
 import { linkedOriginLabels } from "./TaskLinks";
@@ -48,6 +49,25 @@ function previewOrigins(item: PreviewItem): readonly TaskSessionOrigin[] {
   return "origins" in item ? item.origins : [];
 }
 
+function sessionRank(
+  item: Pick<PreviewItem, "available" | "active_turn_id" | "waiting_for_user">,
+): number {
+  if (!item.available) return 3;
+  if (item.waiting_for_user) return 0;
+  if (item.active_turn_id) return 1;
+  return 2;
+}
+
+/** Stable activity priority: waiting, running, then every other session. */
+export function prioritizeSessionPreviews<T extends PreviewItem>(
+  items: readonly T[],
+): T[] {
+  return items
+    .map((item, index) => ({ item, index, rank: sessionRank(item) }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ item }) => item);
+}
+
 export function boardSessionPreview(
   card: Pick<
     BoardCard,
@@ -65,12 +85,11 @@ export function boardSessionPreview(
   const count = linked
     ? (card.linked_session_count ?? all.length)
     : (card.session_count ?? all.length);
-  const previews = all.slice(0, 3);
+  const previews = prioritizeSessionPreviews(all).slice(0, 3);
   return {
     linked,
     previews,
     count,
-    overflow: Math.max(0, count - previews.length),
     show: previews.length > 0 || count > 0,
   };
 }
@@ -90,68 +109,73 @@ export function BoardSessionPreview({
   controls: string;
   toggle: () => void;
 }) {
-  const overflow = Math.max(0, count - previews.length);
-  if (!previews.length && !overflow) return null;
-  return (
-    <>
-      {previews.map((link) => {
-        const activity = sessionActivity(link);
-        const time = launchTime(previewTime(link));
-        const origins = linked ? linkedOriginLabels(previewOrigins(link)) : [];
-        const hint = [
-          link.available ? link.title || ui.untitled : ui.boardRunUnavailable,
-          time,
-          ...origins,
-          activity,
-        ]
-          .filter(Boolean)
-          .join(" · ");
-        return link.available ? (
-          <a
-            key={link.session_id}
-            className="icon-btn board-session-preview"
-            href={sessionHref(link.session_id)}
-            title={hint}
-            aria-label={hint}
-          >
-            <MaterialSymbol name="description" />
-            {activity && (
-              <span
-                aria-hidden="true"
-                className={
-                  link.waiting_for_user ? "board-waiting-marker" : "running"
-                }
-              />
-            )}
-          </a>
-        ) : (
-          <IconButton
-            className="board-session-preview"
-            key={link.session_id}
-            label={hint}
-            variant="secondary"
-            disabled
-          >
-            <MaterialSymbol name="description" />
-          </IconButton>
-        );
-      })}
-      {overflow > 0 && (
-        <Button
-          size="sm"
-          aria-label={
-            linked
-              ? ui.showLinkedSessions(overflow)
-              : ui.boardSessionOverflow(overflow)
-          }
-          aria-controls={controls}
-          aria-expanded={expanded}
-          onClick={toggle}
+  if (!previews.length && count === 0) return null;
+  const items = previews.map((link) => {
+    const activity = sessionActivity(link);
+    const time = launchTime(previewTime(link));
+    const origins = linked ? linkedOriginLabels(previewOrigins(link)) : [];
+    const hint = [
+      link.available ? link.title || ui.untitled : ui.boardRunUnavailable,
+      time,
+      ...origins,
+      activity,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      key: link.session_id,
+      node: link.available ? (
+        <a
+          className="icon-btn board-session-preview"
+          href={sessionHref(link.session_id)}
+          title={hint}
+          aria-label={hint}
         >
-          +{overflow}
-        </Button>
-      )}
-    </>
+          <MaterialSymbol name="forum" />
+          {activity && (
+            <span
+              aria-hidden="true"
+              className={
+                link.waiting_for_user ? "board-waiting-marker" : "running"
+              }
+            />
+          )}
+        </a>
+      ) : (
+        <IconButton
+          className="board-session-preview"
+          label={hint}
+          variant="secondary"
+          disabled
+        >
+          <MaterialSymbol name="forum" />
+        </IconButton>
+      ),
+    };
+  });
+  return (
+    <InlineCollectionRow
+      label={linked ? ui.linkedSessions : ui.boardRunHistory}
+      labelTitle={
+        linked ? ui.linkedSessionsCount(count) : ui.boardRunHistoryCount(count)
+      }
+      labelExpanded={expanded}
+      labelControls={controls}
+      onLabelToggle={toggle}
+      groups={[
+        {
+          key: "sessions",
+          name: linked
+            ? ui.linkedSessionsCollection
+            : ui.boardRunHistoryCollection,
+          items,
+          total: count,
+          expanded,
+          controls,
+          toggle,
+        },
+      ]}
+    />
   );
 }
 
@@ -321,7 +345,7 @@ export function LinkedSessionItem({
       <div className="board-linked-session-line">
         {item.available ? (
           <a href={href(item.session_id)} title={label} aria-label={label}>
-            <MaterialSymbol name="description" />
+            <MaterialSymbol name="forum" />
             <span>{item.title || ui.untitled}</span>
           </a>
         ) : (
@@ -331,7 +355,7 @@ export function LinkedSessionItem({
             role="img"
             aria-label={label}
           >
-            <MaterialSymbol name="description" />
+            <MaterialSymbol name="forum" />
             <span>{ui.boardRunUnavailable}</span>
           </span>
         )}

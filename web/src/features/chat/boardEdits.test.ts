@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { components } from "../../api/schema";
 import {
+  artifactReviewFromEvent,
+  artifactReviewFromResolution,
+  type BoardArtifact,
+  type BoardArtifactPreview,
   type BoardEditPreview,
   buildBoardEditPlan,
+  isArtifactApproval,
   isBoardEditApproval,
+  parseArtifactPreview,
+  parseArtifactReference,
   parseBoardEditPreview,
   reviewFromEvent,
   reviewFromResolution,
@@ -341,10 +348,175 @@ describe("board edit transcript planning", () => {
     expect(plan.byMessage.get("message-1")?.get("call-1")).toHaveLength(1);
     expect(
       plan.unplaced.map((entry) =>
-        entry.kind === "terminal" || entry.kind === "relation-terminal"
-          ? entry.review.request_id
-          : entry.request.id,
+        "review" in entry ? entry.review.request_id : entry.request.id,
       ),
     ).toEqual(["review-a", "review-b", "pending-a", "pending-b"]);
+  });
+});
+
+const artifact: BoardArtifact = {
+  id: "link-1",
+  kind: "openspec",
+  reference: {
+    change: "2026-12-20-add-greeting",
+    archived: true,
+    artifact: "tasks",
+    section: "2",
+  },
+  created_at: "2026-12-10T12:00:00Z",
+  reason: "Use the verification checklist.",
+  section_heading: "2. Verify greeting",
+  status: "available",
+};
+
+const artifactPreview = (
+  overrides: Partial<BoardArtifactPreview> = {},
+): BoardArtifactPreview => ({
+  kind: "board_artifact",
+  preview_id: "artifact-preview-1",
+  project_id: "project-1",
+  project_name: "Release plan",
+  agent_id: "agent-1",
+  agent_name: "Writer",
+  operation: "remove",
+  card: { id: "card-1", title: "Write release notes", column_id: "doing" },
+  card_revision: 3,
+  artifact,
+  reason: "Verification is complete.",
+  ...overrides,
+});
+
+const artifactRequest = (
+  overrides: Partial<ToolApprovalRequest> = {},
+): ToolApprovalRequest => {
+  const item = request({
+    id: "artifact-1",
+    tool_id: "project_board_detach",
+    tool_name: "project_board_detach",
+    ...overrides,
+  });
+  delete item.preview;
+  item.artifact_preview = artifactPreview();
+  return item;
+};
+
+describe("artifact removal validation", () => {
+  it("recognizes preview-bearing and canonical detach requests", () => {
+    expect(isArtifactApproval(artifactRequest())).toBe(true);
+    expect(
+      isArtifactApproval(
+        request({
+          id: "artifact-2",
+          tool_id: "project_board_detach",
+          tool_name: "project_board_detach",
+          preview: undefined,
+        }),
+      ),
+    ).toBe(true);
+    expect(isArtifactApproval(request())).toBe(false);
+  });
+
+  it("accepts a complete reference and preview", () => {
+    expect(parseArtifactReference(artifact)).toEqual(artifact);
+    expect(parseArtifactPreview(artifactPreview())).toEqual(artifactPreview());
+    expect(
+      parseArtifactPreview(artifactPreview({ reason: "Broken target" })),
+    ).not.toBeNull();
+  });
+
+  it("rejects malformed references and previews", () => {
+    expect(
+      parseArtifactReference({ ...artifact, reference: { change: "" } }),
+    ).toBeNull();
+    expect(
+      parseArtifactReference({
+        ...artifact,
+        reference: { ...artifact.reference, archived: "yes" },
+      }),
+    ).toBeNull();
+    expect(
+      parseArtifactReference({
+        ...artifact,
+        reference: { ...artifact.reference, artifact: "notes" },
+      }),
+    ).toBeNull();
+    expect(
+      parseArtifactReference({ ...artifact, status: "unknown" }),
+    ).toBeNull();
+    expect(
+      parseArtifactPreview({ ...artifactPreview(), kind: "other" }),
+    ).toBeNull();
+    expect(
+      parseArtifactPreview({ ...artifactPreview(), preview_id: " " }),
+    ).toBeNull();
+    expect(
+      parseArtifactPreview({ ...artifactPreview(), card_revision: 0 }),
+    ).toBeNull();
+    expect(
+      parseArtifactPreview({ ...artifactPreview(), card: { id: "card-1" } }),
+    ).toBeNull();
+    expect(
+      parseArtifactPreview({
+        ...artifactPreview(),
+        artifact: { ...artifact, id: "" },
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("artifact removal outcomes", () => {
+  it("uses the artifact outcome before the generic approval outcome", () => {
+    const review = artifactReviewFromEvent(
+      event({ artifact_outcome: "denied", approval_outcome: "allow_once" }),
+      artifactRequest(),
+    );
+    expect(review?.outcome).toBe("denied");
+    expect(
+      artifactReviewFromEvent(
+        event({ artifact_outcome: "failed" }),
+        artifactRequest(),
+      )?.outcome,
+    ).toBe("failed");
+  });
+
+  it("falls back to the approval outcome and ignores incomplete previews", () => {
+    expect(
+      artifactReviewFromEvent(
+        event({ artifact_outcome: undefined }),
+        artifactRequest(),
+      )?.outcome,
+    ).toBe("applied");
+    expect(
+      artifactReviewFromEvent(
+        event({ approval_outcome: "cancelled", artifact_outcome: undefined }),
+        artifactRequest(),
+      )?.outcome,
+    ).toBe("failed");
+    const missing = artifactRequest();
+    missing.artifact_preview = undefined;
+    expect(artifactReviewFromEvent(event(), missing)).toBeNull();
+  });
+
+  it("converts answer resolutions using the artifact outcome", () => {
+    expect(
+      artifactReviewFromResolution(
+        artifactRequest(),
+        {
+          request_id: "artifact-1",
+          turn_id: "turn-1",
+          outcome: "allow_once",
+          artifact_preview: artifactPreview(),
+          artifact_outcome: "applied",
+        },
+        "allow_once",
+      )?.outcome,
+    ).toBe("applied");
+    expect(
+      artifactReviewFromResolution(
+        artifactRequest(),
+        { request_id: "artifact-1", turn_id: "turn-1", outcome: "denied" },
+        "deny",
+      )?.outcome,
+    ).toBe("denied");
   });
 });

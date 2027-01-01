@@ -423,11 +423,11 @@ it("shows linked-session previews and a deduplicated paginated view with origins
     }),
   ).toBeNull();
   const overflow = within(article).getByRole("button", {
-    name: "Show linked sessions (+2)",
+    name: "Show sessions (+2)",
   });
   overflow.click();
   const section = await within(article).findByRole("region", {
-    name: "Linked sessions",
+    name: "Sessions",
   });
   await waitFor(() =>
     expect(within(section).getAllByRole("listitem")).toHaveLength(3),
@@ -478,8 +478,161 @@ it("shows linked-session previews and a deduplicated paginated view with origins
   expect(within(historySection).getByText("Ideas result")).toBeVisible();
   expect(getCount(launchPath)).toBe(1);
   expect(
-    within(article).getByRole("region", { name: "Linked sessions" }),
+    within(article).getByRole("region", { name: "Sessions" }),
   ).toBeVisible();
+});
+
+it("prioritizes waiting and running linked sessions before other previews", async () => {
+  const state = structuredClone(board);
+  Object.assign(state.cards[0], {
+    linked_session_count: 4,
+    linked_sessions: [
+      {
+        session_id: "idle",
+        available: true,
+        latest_at: launchDate,
+        origins: ["run"],
+        title: "Idle chat",
+        active_turn_id: null,
+        waiting_for_user: false,
+      },
+      {
+        session_id: "deleted",
+        available: false,
+        latest_at: launchDate,
+        origins: ["run"],
+      },
+      {
+        session_id: "running",
+        available: true,
+        latest_at: launchDate,
+        origins: ["run"],
+        title: "Running chat",
+        active_turn_id: "turn",
+      },
+      {
+        session_id: "waiting",
+        available: true,
+        latest_at: launchDate,
+        origins: ["take"],
+        title: "Waiting chat",
+        active_turn_id: "turn",
+        waiting_for_user: true,
+      },
+    ],
+  });
+  setup(() => Response.json(state), {
+    capabilities: [...runsCapability, "task-session-links"],
+  });
+  const article = await screen.findByRole("article", { name: "Write notes" });
+  const previews = article.querySelectorAll(".board-session-preview");
+  expect(previews).toHaveLength(3);
+  expect(previews[0]).toHaveAttribute("href", "#/sessions/waiting");
+  expect(previews[1]).toHaveAttribute("href", "#/sessions/running");
+  expect(previews[2]).toHaveAttribute("href", "#/sessions/idle");
+  const overflow = within(article).getByRole("button", {
+    name: "Show sessions (+1)",
+  });
+  expect(overflow).toHaveAttribute("title", "Show sessions (+1)");
+});
+
+const artifact = (
+  id: string,
+  patch: Partial<components["schemas"]["TaskArtifactReference"]> = {},
+): components["schemas"]["TaskArtifactReference"] => ({
+  id,
+  kind: "openspec",
+  reference: {
+    change: "add-greeting",
+    archived: false,
+    artifact: "tasks",
+    section: "2",
+  },
+  created_at: launchDate,
+  status: "available",
+  ...patch,
+});
+
+it("renders bounded result sheets and output paperclips without fetching history", async () => {
+  const state = structuredClone(board);
+  Object.assign(state.cards[0], {
+    result_count: 2,
+    recent_results: [
+      {
+        id: "new",
+        created_at: launchDate,
+        outcome: "completed",
+        summary_excerpt: "Newest summary",
+        author: { kind: "human", id: "reviewer" },
+      },
+      {
+        id: "old",
+        created_at: "2026-12-26T12:00:00Z",
+        outcome: "failed",
+      },
+    ],
+    output_artifact_count: 3,
+    recent_output_artifacts: [
+      { result_id: "new", artifact: artifact("out-1") },
+      {
+        result_id: "new",
+        artifact: artifact("out-2", {
+          reference: {
+            change: "add-greeting",
+            archived: false,
+            artifact: "design",
+          },
+        }),
+      },
+      {
+        result_id: "old",
+        artifact: artifact("out-3", {
+          reference: {
+            change: "2026-12-20-finished",
+            archived: true,
+            artifact: "proposal",
+          },
+        }),
+      },
+    ],
+  });
+  const { getCount } = setup(() => Response.json(state), {
+    capabilities: [...runsCapability, "task-result-history"],
+  });
+  const article = await screen.findByRole("article", { name: "Write notes" });
+  expect(article.querySelectorAll(".board-result-preview")).toHaveLength(2);
+  expect(article.querySelectorAll(".board-output-preview")).toHaveLength(3);
+  expect(within(article).queryByRole("button", { name: /^Show / })).toBeNull();
+  const newest = within(article).getByRole("button", {
+    name: /Newest summary/,
+  });
+  expect(newest).toHaveAttribute(
+    "title",
+    expect.stringContaining("By Human reviewer"),
+  );
+  expect(newest).toHaveAttribute(
+    "title",
+    expect.stringContaining(new Date(launchDate).toLocaleString()),
+  );
+  const failed = within(article).getByRole("button", { name: /Failed/ });
+  expect(failed).toHaveAttribute("title", expect.stringContaining("Failed"));
+  expect(
+    within(article).getByRole("link", {
+      name: /add-greeting · Tasks · Section 2/,
+    }),
+  ).toHaveAttribute(
+    "href",
+    "#/projects/p/openspec/changes/add-greeting/tasks/2",
+  );
+  expect(
+    within(article).getByRole("link", {
+      name: /finished · Proposal · Archived/,
+    }),
+  ).toHaveAttribute(
+    "href",
+    "#/projects/p/openspec/archive/2026-12-20-finished/proposal",
+  );
+  expect(getCount(`${boardPath}/cards/card/results`)).toBe(0);
 });
 
 it("keeps legacy previews and launch history without requests to new link endpoints when links are unsupported", async () => {
@@ -542,7 +695,7 @@ it("keeps legacy previews and launch history without requests to new link endpoi
     ),
   ).toBe(false);
   expect(
-    within(article).queryByRole("button", { name: /Linked sessions/ }),
+    within(article).queryByRole("button", { name: /Sessions/ }),
   ).toBeNull();
 });
 
@@ -571,10 +724,14 @@ it("puts the named agent marker before the linked sessions", async () => {
     name: "Taken by agent (Helper Agent)",
   });
   expect(marker).toHaveAttribute("title", "Taken by agent (Helper Agent)");
-  expect(marker.nextElementSibling).toHaveAttribute(
-    "href",
-    "#/sessions/waiting",
-  );
+  const sessionLink = within(article).getByRole("link", {
+    name: /Old waiting chat/,
+  });
+  expect(sessionLink).toHaveAttribute("href", "#/sessions/waiting");
+  expect(
+    marker.compareDocumentPosition(sessionLink) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
 });
 
 it.each([
@@ -855,12 +1012,94 @@ it("locks blocked cards with every blocker, keeps Finish, and orders free cards 
   ).toEqual(["Free work", "Blocked work"]);
 });
 
-it("keeps relation controls absent on older servers", async () => {
+it("keeps relation and artifact controls absent on older servers", async () => {
+  const state = structuredClone(board);
+  state.cards[0].input_artifacts = [
+    {
+      id: "input-1",
+      kind: "openspec",
+      reference: { change: "add-greeting", archived: false },
+      created_at: launchDate,
+      status: "available",
+    },
+  ];
   setup(async (request) => {
-    if (request.method === "GET") return Response.json(board);
+    if (request.method === "GET") return Response.json(state);
     return Response.json({});
   });
   const article = await screen.findByRole("article", { name: "Write notes" });
   expect(within(article).queryByRole("note")).toBeNull();
   expect(within(article).queryByRole("button", { name: /Links/ })).toBeNull();
+  expect(
+    within(article).queryByRole("button", { name: /Artifacts/ }),
+  ).toBeNull();
+});
+
+it("groups card inputs and per-result outputs and links exact OpenSpec selections", async () => {
+  const state = structuredClone(board);
+  state.cards[0].input_artifacts = [
+    {
+      id: "input-1",
+      kind: "openspec",
+      reference: {
+        change: "add-greeting",
+        archived: false,
+        artifact: "tasks",
+        section: "2",
+      },
+      created_at: launchDate,
+      section_heading: "2. Verify greeting",
+      status: "available",
+    },
+  ];
+  state.cards[0].result_count = 1;
+  setup(
+    async (request, path) => {
+      if (path.endsWith("/cards/card/results")) {
+        return Response.json({
+          items: [
+            {
+              id: "result-1",
+              created_at: launchDate,
+              outcome: "completed",
+              output_artifacts: [
+                {
+                  id: "output-1",
+                  kind: "openspec",
+                  reference: {
+                    change: "2026-12-20-add-greeting",
+                    archived: true,
+                    artifact: "specs",
+                    capability: "greeting",
+                  },
+                  created_at: launchDate,
+                  status: "unavailable",
+                },
+              ],
+            },
+          ],
+          next_cursor: null,
+        });
+      }
+      if (request.method === "GET") return Response.json(state);
+      return Response.json({});
+    },
+    { capabilities: ["task-result-history", "task-artifact-references"] },
+  );
+
+  const article = within(
+    await screen.findByRole("article", { name: "Write notes" }),
+  );
+  fireEvent.click(article.getByRole("button", { name: "Artifacts (1)" }));
+  expect(
+    article.getByRole("link", { name: /Tasks · 2\. Verify greeting/ }),
+  ).toHaveAttribute(
+    "href",
+    "#/projects/p/openspec/changes/add-greeting/tasks/2",
+  );
+
+  fireEvent.click(article.getByRole("button", { name: "Results" }));
+  expect(await article.findByText("Artifact outputs")).toBeVisible();
+  expect(article.getByText("Specs · greeting")).toBeVisible();
+  expect(article.getByText("Unavailable")).toBeVisible();
 });

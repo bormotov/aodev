@@ -95,6 +95,57 @@ export function boardCardKey(
   ] as const;
 }
 
+export function boardOpenSpecTasksKey(
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  change: string,
+  archived: boolean,
+) {
+  return [
+    ...boardKey(baseUrl, workspaceId, projectId),
+    "openspec-tasks",
+    change,
+    archived,
+  ] as const;
+}
+
+/** Reverse navigation from an exact OpenSpec change to linked board cards. */
+export function useBoardOpenSpecTasks(
+  api: Api,
+  baseUrl: string,
+  workspaceId: string,
+  projectId: string,
+  change: string,
+  archived: boolean,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: boardOpenSpecTasksKey(
+      baseUrl,
+      workspaceId,
+      projectId,
+      change,
+      archived,
+    ),
+    queryFn: enabled
+      ? async ({ signal }) => {
+          const result = await api.GET(`${boardPath}/openspec/tasks`, {
+            params: {
+              path: { workspace_id: workspaceId, project_id: projectId },
+              query: { change, archived },
+            },
+            signal,
+          });
+          if (!result.data)
+            throw new ApiError(result.response.status, result.error);
+          return result.data;
+        }
+      : skipToken,
+    refetchOnMount: "always",
+  });
+}
+
 export function useBoardCard(
   api: Api,
   baseUrl: string,

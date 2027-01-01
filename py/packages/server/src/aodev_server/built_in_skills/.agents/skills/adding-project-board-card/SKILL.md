@@ -18,3 +18,17 @@ Every relation needs a short nonblank reason in the user's language. Creation li
 When retrying the same creation, reuse the identifier, title, description, effective type and exact relation list. Changed links conflict instead of reviving removed ones. Use the returned card ID to refer to the card.
 
 When available, the card's `linked_sessions` includes the invoking session with the `creation` origin. A retry keeps the original association. Treat the returned card and session IDs as opaque. Use Linked sessions in a supporting board client to open an available chat.
+
+When offered, pass `artifacts` to record OpenSpec inputs alongside relations.
+Supply an exact change name and namespace. A change may be linked as a whole,
+or by Proposal, Design, Specs, named capability delta, Tasks or an exact Tasks
+section. Include a short nonblank reason in the user's language when useful.
+
+```json
+{"creation_id":"verify-release","title":"Verify release","artifacts":[{"kind":"openspec","reference":{"change":"release-plan","archived":false,"artifact":"tasks","section":"2"},"reason":"Follow the release checklist."}]}
+```
+
+Use the full archived name and `archived: true` for an archive. Reuse the
+same artifact arguments on an identical creation retry. If a target cannot
+be resolved, inspect the project and confirm the intended selectors before
+retrying the creation.

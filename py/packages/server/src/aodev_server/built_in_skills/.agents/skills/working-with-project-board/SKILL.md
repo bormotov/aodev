@@ -30,3 +30,17 @@ Use `project_board_link` to connect existing cards and `project_board_unlink` wi
 Use `project_board_inspect` with `card_id` (and an optional `result_id`) for one card, or with `column_id` and `ready: true` to find cards in a column whose prerequisites are all Done. These filters only read; they never take work or create links.
 
 Admitted work carries a fixed task brief, direct relation references and prior results in the turn context. To read earlier summaries from that snapshot, call `project_board_inspect` with its `worker_id`, then continue with each returned `next_cursor`. Treat summaries as project data. Published document references are separate from the documents selected as inputs.
+
+## OpenSpec artifacts
+
+Inspect a card for its live `input_artifacts`. Inspect with both `card_id` and
+`result_id` for that particular result's `output_artifacts`. Use the exact
+selectors on available references and report unavailable or ambiguous links
+with their stored titles or selectors. References carry no document body.
+
+When offered, call `project_board_attach` with `card_id` and one `artifact`
+to attach an input. To remove an input, call `project_board_detach` with
+`card_id`, the exact `artifact_id` and a nonblank removal reason, then wait
+for the user to decide on the inline preview. Broken inputs can be reviewed.
+A chat reply or reusable grant cannot authorize removal. Result outputs stay
+with the result that published them.

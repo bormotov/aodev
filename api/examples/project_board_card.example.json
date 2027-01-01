@@ -9,6 +9,42 @@
   },
   "session_count": 0,
   "recent_sessions": [],
+  "result_count": 2,
+  "active_workers": [],
+  "recent_results": [
+    {
+      "id": "result-2",
+      "created_at": "2026-12-30T13:00:00Z",
+      "outcome": "completed",
+      "summary_excerpt": "Updated the greeting and its tests.",
+      "author": {
+        "kind": "agent",
+        "id": "agent-1"
+      }
+    },
+    {
+      "id": "result-1",
+      "created_at": "2026-12-30T12:00:00Z",
+      "outcome": "failed"
+    }
+  ],
+  "output_artifact_count": 1,
+  "recent_output_artifacts": [
+    {
+      "result_id": "result-2",
+      "artifact": {
+        "id": "artifact-1",
+        "kind": "openspec",
+        "reference": {
+          "change": "add-greeting",
+          "archived": false,
+          "artifact": "proposal"
+        },
+        "created_at": "2026-12-30T13:00:00Z",
+        "status": "available"
+      }
+    }
+  ],
   "relations": [
     {
       "id": "relation-1",

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/task_artifact_reference.json",
+  "title": "TaskArtifactReference",
+  "type": "object",
+  "required": [
+    "id",
+    "kind",
+    "reference",
+    "created_at",
+    "status"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "kind": {
+      "const": "openspec"
+    },
+    "reference": {
+      "$ref": "https://aodev.dev/schemas/openspec_reference.json"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "change_created": {
+      "type": "string",
+      "format": "date"
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "origin_session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "origin_message_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "section_heading": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "available",
+        "unavailable",
+        "ambiguous"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "dependentRequired": {
+    "origin_message_id": [
+      "origin_session_id"
+    ]
+  }
+}

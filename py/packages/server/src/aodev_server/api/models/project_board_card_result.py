@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import Enum
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -61,6 +63,32 @@ class ProjectBoardResultDocumentRef(BaseModel):
     kind: Kind
 
 
+class Status(Enum):
+    available = "available"
+    unavailable = "unavailable"
+    ambiguous = "ambiguous"
+
+
+class Artifact(Enum):
+    proposal = "proposal"
+    design = "design"
+    tasks = "tasks"
+    specs = "specs"
+
+
+class OpenspecReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    change: str = Field(..., max_length=128, min_length=1, pattern="^[^/\\\\\\x00-\\x1f\\x7f]+$")
+    archived: bool
+    artifact: Artifact | None = None
+    capability: str | None = Field(
+        None, max_length=128, min_length=1, pattern="^[^/\\\\\\x00-\\x1f\\x7f]+$"
+    )
+    section: str | None = Field(None, pattern="\\S")
+
+
 class ProjectBoardWorker(BaseModel):
     id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     origin: Origin
@@ -72,6 +100,22 @@ class ProjectBoardWorker(BaseModel):
     launch_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
     session_available: bool | None = None
     scenario_controlled: bool
+
+
+class TaskArtifactReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: Literal["openspec"]
+    reference: OpenspecReference
+    created_at: AwareDatetime
+    change_created: date | None = None
+    reason: str | None = Field(None, pattern="\\S")
+    origin_session_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    origin_message_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    section_heading: str | None = Field(None, min_length=1)
+    status: Status
 
 
 class ProjectBoardCardResult(BaseModel):
@@ -88,4 +132,10 @@ class ProjectBoardCardResult(BaseModel):
     skill_ref: str | None = Field(None, min_length=2, pattern="^/")
     skill_name: str | None = Field(
         None, description=("Requested Skill name captured at admission."), min_length=1
+    )
+    output_artifacts: list[TaskArtifactReference] | None = Field(
+        None,
+        description=(
+            "Present on reads with task-artifact-references, empty when the owner has no links."
+        ),
     )

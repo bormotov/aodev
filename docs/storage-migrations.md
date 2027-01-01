@@ -504,3 +504,30 @@ For a 54 → 55 rollback, stop the server and restore the verified
 `<database>.bak-54` with version 54 code. If the upgrade crossed multiple
 versions, use the original-version backup and matching code. Restoration
 discards later session database writes. The memory database is unaffected.
+
+## Session database version 56
+
+Version 56 adds project-scoped OpenSpec associations for board inputs and
+result outputs, together with attachment call receipts. Existing cards,
+results and work snapshots start with empty artifact collections. Existing
+creation and Finish requests keep their original fingerprints when the
+artifact list is absent or empty. Pending approvals and scenario documents
+retain their stored values.
+
+The migration uses the verified WAL-consistent backup of the starting schema.
+For a 55 → 56 rollback, stop the server and restore the verified
+`<database>.bak-55` with version 55 code. An upgrade across multiple versions
+uses the backup and code for the original version. Restoring it discards
+subsequent session database writes. OpenSpec files and the separate memory
+database are unaffected.
+
+## Session database version 57
+
+Version 57 stores one-use artifact removal previews and outcomes with their
+tool approval requests. Existing approvals keep their original review types
+and decisions. Running workers gain a field for fixed artifact references.
+Existing workers and older admission receipts have empty artifact snapshots.
+
+For a 56 → 57 rollback, stop the server and restore the verified
+`<database>.bak-56` with version 56 code. Restoring the backup discards later
+session database writes. The OpenSpec tree and memory database are unaffected.

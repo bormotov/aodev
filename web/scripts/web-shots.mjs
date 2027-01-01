@@ -311,6 +311,106 @@ const boardEditRequest = {
   preview: boardEditPreview,
   status: "pending",
 };
+const artifactEditSession = {
+  ...convSession,
+  id: "sess-artifact-edit",
+  title: "Review the archived release checklist",
+  message_count: 2,
+  session_participants: [
+    {
+      kind: "agent",
+      id: "writer-member",
+      agent_id: agent.id,
+      display_name: "Writer",
+    },
+  ],
+};
+const artifactEditPreview = {
+  kind: "board_artifact",
+  preview_id: "preview-artifact-edit",
+  project_id: "release-plan",
+  project_name: "Release plan",
+  agent_id: "agent-writer",
+  agent_name: "Writer",
+  operation: "remove",
+  card: {
+    id: "launch-notes",
+    title: "Draft launch notes",
+    column_id: "backlog",
+  },
+  card_revision: 4,
+  artifact: {
+    id: "link-artifact-edit",
+    kind: "openspec",
+    reference: {
+      change: "2026-12-01-readable-archive",
+      archived: true,
+      artifact: "tasks",
+      section: "1",
+    },
+    created_at: T("2026-01-10T09:15:00Z"),
+    change_created: "2026-11-28",
+    reason: "Use the archived review checklist.",
+    section_heading: "1. Review",
+    status: "available",
+  },
+  reason: "The archived checklist is complete.",
+};
+const artifactEditRequest = {
+  id: "request-artifact-edit",
+  turn_id: "artifact-edit-turn",
+  participant_id: "writer-member",
+  tool_call_id: "artifact-edit-call",
+  tool_id: "project_board_detach",
+  tool_name: "project_board_detach",
+  eligible_for_reuse: false,
+  artifact_preview: artifactEditPreview,
+  status: "pending",
+};
+const artifactEditMessages = {
+  items: [
+    {
+      id: "artifact-edit-user",
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: "Remove the archived checklist from the launch notes card.",
+        },
+      ],
+      author: { kind: "human", id: "local-human" },
+      created_at: T("2026-01-15T11:45:00Z"),
+      participant_id: "local-human",
+      turn_id: "artifact-edit-turn",
+    },
+    {
+      id: "artifact-edit-assistant",
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: "I prepared the input removal for your review.",
+        },
+      ],
+      author: { kind: "agent", id: agent.id },
+      created_at: T("2026-01-15T11:45:05Z"),
+      tool_calls: [
+        {
+          id: "artifact-edit-call",
+          name: "project_board_detach",
+          arguments: {
+            card_id: "launch-notes",
+            artifact_id: "link-artifact-edit",
+            reason: "The archived checklist is complete.",
+          },
+        },
+      ],
+      participant_id: "writer-member",
+      turn_id: "artifact-edit-turn",
+    },
+  ],
+  next_cursor: null,
+};
 const boardEditMessages = {
   items: [
     {
@@ -953,6 +1053,49 @@ const boardWithHistory = {
       ...board.cards[0],
       active_workers: [],
       result_count: 2,
+      input_artifacts: [
+        {
+          id: "artifact-input-current",
+          kind: "openspec",
+          reference: {
+            change: "add-openspec-panel",
+            archived: false,
+            artifact: "design",
+          },
+          created_at: T("2026-01-14T09:10:00Z"),
+          change_created: "2026-12-09",
+          reason: "Follow the panel layout decisions.",
+          status: "available",
+        },
+        {
+          id: "artifact-input-archived",
+          kind: "openspec",
+          reference: {
+            change: "2026-12-01-readable-archive",
+            archived: true,
+            artifact: "tasks",
+            section: "1",
+          },
+          created_at: T("2026-01-14T09:12:00Z"),
+          change_created: "2026-11-28",
+          reason: "Keep the archived review checklist.",
+          section_heading: "1. Review",
+          status: "available",
+        },
+        {
+          id: "artifact-input-ambiguous",
+          kind: "openspec",
+          reference: {
+            change: "add-openspec-panel",
+            archived: false,
+            artifact: "specs",
+            capability: "removed-capability",
+          },
+          created_at: T("2026-01-14T09:14:00Z"),
+          reason: "The delta is no longer unique.",
+          status: "ambiguous",
+        },
+      ],
       relations: [
         {
           id: "relation-dependency",
@@ -1040,6 +1183,32 @@ const cardHistoryResults = {
       launch_id: "launch-history",
       skill_ref: "/!/openspec-explore",
       skill_name: "openspec-explore",
+      output_artifacts: [
+        {
+          id: "artifact-output-proposal",
+          kind: "openspec",
+          reference: {
+            change: "add-openspec-panel",
+            archived: false,
+            artifact: "proposal",
+          },
+          created_at: T("2026-01-15T11:45:00Z"),
+          reason: "Published the revised proposal.",
+          status: "available",
+        },
+        {
+          id: "artifact-output-unavailable",
+          kind: "openspec",
+          reference: {
+            change: "2026-12-20-add-greeting",
+            archived: true,
+            artifact: "tasks",
+            section: "2",
+          },
+          created_at: T("2026-01-15T11:45:00Z"),
+          status: "unavailable",
+        },
+      ],
     },
     {
       id: "history-2",
@@ -1354,11 +1523,32 @@ function fixtures(url) {
   )
     return currentShot.startsWith("board-skill-history")
       ? boardRunResults
-      : { items: [], next_cursor: null };
+      : currentShot.startsWith("board-artifacts")
+        ? cardHistoryResults
+        : { items: [], next_cursor: null };
   if (
     path === `${projectApiPath}/${project.id}/board/cards/launch-notes/sessions`
   )
     return { items: linkedSessionDetails, next_cursor: null };
+  if (path === `${projectApiPath}/${project.id}/board/openspec/tasks`)
+    return {
+      items: [
+        {
+          card_id: "launch-notes",
+          title: "Draft launch notes",
+          column_id: "backlog",
+          roles: ["input", "result"],
+          result_ids: ["history-3"],
+        },
+        {
+          card_id: "review-dates",
+          title: "Confirm release dates",
+          column_id: "building",
+          roles: ["input"],
+          result_ids: [],
+        },
+      ],
+    };
   if (path === openspecPath) return openspecState;
   if (path === `${openspecPath}/resolve`)
     return openspecReferenceFixture(url.searchParams);
@@ -1403,9 +1593,17 @@ function fixtures(url) {
   if (path === "/v1/sessions") {
     if (url.searchParams.has("agent_id")) return affectedSessions;
     if (currentShot.startsWith("project-tasks")) return projectTaskSessions;
-    return currentShot.startsWith("board-edit-review")
-      ? { items: [boardEditSession, ...sessions.items], next_cursor: null }
-      : sessions;
+    if (currentShot.startsWith("board-edit-review"))
+      return {
+        items: [boardEditSession, ...sessions.items],
+        next_cursor: null,
+      };
+    if (currentShot.startsWith("artifact-edit-review"))
+      return {
+        items: [artifactEditSession, ...sessions.items],
+        next_cursor: null,
+      };
+    return sessions;
   }
   if (path === "/v1/sessions/sess-conv/tasks")
     return { items: linkedTaskDetails, next_cursor: null };
@@ -1415,6 +1613,15 @@ function fixtures(url) {
   if (path === "/v1/sessions/sess-commands/commands/invocations")
     return commandHistory;
   if (path === "/v1/sessions/sess-board-edit") return boardEditSession;
+  if (path === "/v1/sessions/sess-artifact-edit") return artifactEditSession;
+  if (path === "/v1/sessions/sess-artifact-edit/messages")
+    return artifactEditMessages;
+  if (path === "/v1/sessions/sess-artifact-edit/tool-approval-requests")
+    return { items: [artifactEditRequest] };
+  if (path === "/v1/sessions/sess-artifact-edit/board-edit-reviews")
+    return { items: [], next_cursor: null };
+  if (path === "/v1/sessions/sess-artifact-edit/tool-approvals")
+    return { items: [] };
   if (path === "/v1/sessions/sess-board-edit/messages")
     return boardEditMessages;
   if (path === "/v1/sessions/sess-board-edit/tool-approval-requests")
@@ -1709,6 +1916,58 @@ const SUBJECTS = [
     viewport: { width: 390, height: 1800 },
   },
   {
+    name: "board-artifacts",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    history: true,
+    artifacts: true,
+    action: "open-board-artifacts",
+    waitSelector: ".board-artifact-groups",
+    viewport: { width: 1280, height: 1400 },
+  },
+  {
+    name: "board-artifacts-narrow",
+    hash: "#/projects/release-plan/board",
+    projectBoard: true,
+    history: true,
+    artifacts: true,
+    action: "open-board-artifacts",
+    waitSelector: ".board-artifact-groups",
+    viewport: { width: 390, height: 2000 },
+  },
+  {
+    name: "openspec-linked-tasks",
+    hash: `#/projects/release-plan/openspec/archive/${archivedOpenSpecChange.name}`,
+    projectOpenSpec: true,
+    artifacts: true,
+    openspecReferences: true,
+    action: "open-linked-tasks",
+    waitSelector: ".openspec-linked-task-list",
+    viewport: { width: 1280, height: 1000 },
+  },
+  {
+    name: "openspec-linked-tasks-narrow",
+    hash: `#/projects/release-plan/openspec/archive/${archivedOpenSpecChange.name}`,
+    projectOpenSpec: true,
+    artifacts: true,
+    openspecReferences: true,
+    action: "open-linked-tasks",
+    waitSelector: ".openspec-linked-task-list",
+    viewport: { width: 390, height: 1100 },
+  },
+  {
+    name: "artifact-edit-review",
+    hash: "#/sessions/sess-artifact-edit",
+    waitSelector: ".board-edit-card",
+    viewport: { width: 1280, height: 1200 },
+  },
+  {
+    name: "artifact-edit-review-narrow",
+    hash: "#/sessions/sess-artifact-edit",
+    waitSelector: ".board-edit-card",
+    viewport: { width: 390, height: 1400 },
+  },
+  {
     name: "board-finish",
     hash: "#/projects/release-plan/board",
     projectBoard: true,
@@ -1997,6 +2256,7 @@ async function main() {
             "task-result-history",
             "task-run-skill",
             "task-session-links",
+            "task-artifact-references",
             "session-panel",
             "openspec",
             "openspec-artifact-references",
@@ -2021,6 +2281,17 @@ async function main() {
         info.capabilities.push("agent-roles");
       if (subject.name.startsWith("board-edit-review"))
         info.capabilities.push("tool-approvals", "project-board-edit-approval");
+      if (subject.name.startsWith("artifact-edit-review"))
+        info.capabilities.push(
+          "tool-approvals",
+          "project-board-edit-approval",
+          "task-artifact-references",
+        );
+      if (subject.artifacts)
+        info.capabilities.push(
+          "task-artifact-references",
+          "project-kanban-board",
+        );
       if (subject.projectBoard)
         info.capabilities.push(
           "projects",
@@ -2193,6 +2464,18 @@ async function main() {
             await card.getByRole("button", { name: "Results (3)" }).click();
             await card.locator(".board-worker-list").waitFor();
             await card.locator(".board-result-list").waitFor();
+          } else if (subject.action === "open-board-artifacts") {
+            const card = page.getByRole("article", {
+              name: "Draft launch notes",
+            });
+            await card.getByRole("button", { name: /Artifacts \(/ }).click();
+            await card.locator(".board-artifact-groups").waitFor();
+            await card.getByRole("button", { name: /^Results \(/ }).click();
+            await card.locator(".board-result-list").waitFor();
+          } else if (subject.action === "open-linked-tasks") {
+            await page
+              .getByRole("button", { name: /^Linked tasks \(/ })
+              .click();
           } else if (subject.action === "open-board-links") {
             const card = page.getByRole("article", {
               name: "Draft launch notes",

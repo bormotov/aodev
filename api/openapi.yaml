@@ -3015,7 +3015,7 @@ paths:
         - projects
       operationId: getProjectBoard
       summary: Get the project board
-      description: Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions. With task-result-history, every card includes active_workers and result_count. With task-relations, every card includes relations and blockers.
+      description: Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions. With task-result-history, every card includes active_workers and result_count. With task-relations, every card includes relations and blockers. With task-artifact-references, every card includes input_artifacts. Preview providers also include up to three newest results as recent_results and, with task-artifact-references, the authorized output_artifact_count with up to three recent_output_artifacts. Older providers omit previews.
       security:
         - bearerAuth: []
       responses:
@@ -3214,7 +3214,7 @@ paths:
         - projects
       operationId: getProjectBoardCard
       summary: Get a board card
-      description: Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions. With task-result-history, it includes active_workers and result_count. With task-relations, it includes relations and blockers.
+      description: Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions. With task-result-history, it includes active_workers and result_count. With task-relations, it includes relations and blockers. With task-artifact-references, it includes input_artifacts. Preview providers also include up to three newest results as recent_results and, with task-artifact-references, the authorized output_artifact_count with up to three recent_output_artifacts. Older providers omit previews.
       security:
         - bearerAuth: []
       responses:
@@ -3408,6 +3408,74 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /workspaces/{workspace_id}/projects/{project_id}/board/openspec/tasks:
+    parameters:
+      - $ref: '#/components/parameters/workspaceIdPath'
+      - $ref: '#/components/parameters/projectIdPath'
+    get:
+      tags: [projects]
+      operationId: listProjectBoardOpenSpecTasks
+      summary: List board tasks linked to an exact OpenSpec change
+      description: |
+        Requires task-artifact-references and access to both the enabled board and OpenSpec
+        in this project. Each query field must appear exactly once. Unknown fields are rejected.
+        Use the full change directory name in the selected namespace. Each linked card appears
+        once with its current title and column, all applicable roles and distinct matching result IDs.
+        A verified change may have links to unavailable documents or sections. Links whose change
+        identity is uncertain are excluded. An eligible change with no links returns an empty list.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: change
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[^/\\\x00-\x1f\x7f]+$'
+            not: {enum: [".", ".."]}
+        - name: archived
+          in: query
+          required: true
+          schema: {type: boolean}
+      responses:
+        '200':
+          description: Tasks linked to this exact change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBoardOpenSpecTasks'
+              example:
+                items:
+                  - card_id: card-1
+                    title: Verify greeting
+                    column_id: done
+                    roles: [input, result]
+                    result_ids: [result-1]
+        '400':
+          description: Missing, repeated, unknown or invalid query field (validation_error)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProjectRequest'
+        '404':
+          description: Unknown workspace, project or change, or unavailable board, OpenSpec or capability
+            (workspace_not_found, project_not_found, project_board_unavailable, openspec_unavailable,
+            or openspec_change_not_found)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: CLI unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
   /workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/results:
     parameters:
     - $ref: '#/components/parameters/workspaceIdPath'
@@ -3421,6 +3489,7 @@ paths:
       description: Requires task-result-history and access to the enabled board and card. History is ordered
         newest committed first. A cursor is opaque and bound to the card and its project. Newer inserts
         do not change the continuation. Missing legacy summaries and authors are omitted.
+        With task-artifact-references, each result includes output_artifacts.
       security:
       - bearerAuth: []
       parameters:
@@ -6077,6 +6146,12 @@ paths:
         returns 409 tool_approval_not_pending, or board_dependency_cycle with
         the complete cycle when the proposed edge now closes one. The terminal
         tool_approval.resolved event includes the relation outcome and any cycle.
+        Artifact removal requires the exact preview_id for allow_once and deny.
+        Both decisions return artifact_preview and artifact_outcome. Missing or
+        mismatched IDs return 400 validation_error. Reusable decisions return
+        409 tool_approval_ineligible. A stale or interrupted review returns
+        409 tool_approval_not_pending. The terminal tool_approval.resolved event
+        includes the outcome and the bound preview under approval_request.
       security:
         - bearerAuth: []
       parameters:
@@ -11732,6 +11807,82 @@ components:
           - ideas
           - review
           - debate
+    BoardResultPreview:
+      type: object
+      required:
+      - id
+      - created_at
+      - outcome
+      properties:
+        id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        created_at:
+          type: string
+          format: date-time
+        outcome:
+          enum:
+          - completed
+          - failed
+          - cancelled
+        summary_excerpt:
+          type: string
+          maxLength: 120
+          description: >-
+            First 120 Unicode code points of the summary, or the complete shorter summary.
+            Absent when the result has no summary.
+        author:
+          $ref: '#/components/schemas/Author'
+        worker:
+          $ref: '#/components/schemas/ProjectBoardWorker'
+    BoardOutputPreview:
+      type: object
+      required:
+      - result_id
+      - artifact
+      properties:
+        result_id:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+          description: Owning result of this published output link.
+        artifact:
+          $ref: '#/components/schemas/TaskArtifactReference'
+    TaskArtifactReference:
+      type: object
+      required: ["id", "kind", "reference", "created_at", "status"]
+      additionalProperties: false
+      properties:
+        id: {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        kind: {"const": "openspec"}
+        reference: {"$ref": "#/components/schemas/OpenSpecReference"}
+        created_at: {"type": "string", "format": "date-time"}
+        change_created: {"type": "string", "format": "date"}
+        reason: {"type": "string", "pattern": "\\S"}
+        origin_session_id: {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        origin_message_id: {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        section_heading: {"type": "string", "minLength": 1}
+        status: {"enum": ["available", "unavailable", "ambiguous"]}
+      dependentRequired: {"origin_message_id": ["origin_session_id"]}
+    ProjectBoardOpenSpecTask:
+      type: object
+      required: ["card_id", "title", "column_id", "roles", "result_ids"]
+      additionalProperties: false
+      properties:
+        card_id: {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        title: {"type": "string", "pattern": "\\S"}
+        column_id: {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        roles: {"type": "array", "items": {"enum": ["input", "result"]}, "minItems": 1, "uniqueItems": true}
+        result_ids: {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "uniqueItems": true}
+      if: {"properties": {"roles": {"contains": {"const": "result"}}}}
+      then: {"properties": {"result_ids": {"minItems": 1}}}
+      else: {"properties": {"result_ids": {"maxItems": 0}}}
+    ProjectBoardOpenSpecTasks:
+      type: object
+      required: ["items"]
+      additionalProperties: false
+      properties:
+        items: {"type": "array", "items": {"$ref": "#/components/schemas/ProjectBoardOpenSpecTask"}}
+
     ProjectBoardCardResult:
       type: object
       required:
@@ -11739,6 +11890,10 @@ components:
       - created_at
       - outcome
       properties:
+        output_artifacts:
+          type: array
+          items: {$ref: '#/components/schemas/TaskArtifactReference'}
+          description: Present on reads with task-artifact-references, empty when the owner has no links.
         id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
@@ -11960,6 +12115,31 @@ components:
     ProjectBoardCard:
       type: object
       properties:
+        input_artifacts:
+          type: array
+          items: {$ref: '#/components/schemas/TaskArtifactReference'}
+          description: Present on reads with task-artifact-references, empty when the owner has no links.
+        recent_results:
+          type: array
+          maxItems: 3
+          items: {$ref: '#/components/schemas/BoardResultPreview'}
+          description: >-
+            First min(3, result_count) results in newest-first history order.
+            Present on reads with task-result-history when the provider supports previews;
+            older providers omit it.
+        output_artifact_count:
+          type: integer
+          minimum: 0
+          description: >-
+            Authorized published output links across every result, excluding inputs.
+            Present on reads with task-artifact-references when the provider supports previews.
+        recent_output_artifacts:
+          type: array
+          maxItems: 3
+          items: {$ref: '#/components/schemas/BoardOutputPreview'}
+          description: >-
+            First three or fewer outputs in history then per-result output order.
+            Present with output_artifact_count.
         relations:
           type: array
           items:
@@ -12033,6 +12213,9 @@ components:
           - linked_session_count
         session_count: [recent_sessions]
         recent_sessions: [session_count]
+        recent_results: [result_count]
+        output_artifact_count: [recent_output_artifacts]
+        recent_output_artifacts: [output_artifact_count]
       required:
         - id
         - column_id
@@ -14133,6 +14316,7 @@ components:
       type: object
       required: [type]
       allOf:
+        - {"if": {"properties": {"type": {"const": "tool_approval.resolved"}, "approval_request": {"required": ["artifact_preview"]}}}, "then": {"required": ["artifact_outcome"], "properties": {"edit_outcome": false, "relation_outcome": false, "cycle": false}}, "else": {"properties": {"artifact_outcome": false}}}
         - if:
             properties:
               type: {enum: [memory.recalled, model.requested, model.delta, model.responded, model.interrupted, tool.called, tool.returned]}
@@ -14308,6 +14492,7 @@ components:
         approval_request:
           $ref: '#/components/schemas/ToolApprovalRequest'
           description: Runtime-issued approval request (tool_approval events only).
+        artifact_outcome: {"type": "string", "enum": ["applied", "denied", "stale", "cancelled", "failed", "expired"]}
         relation_outcome:
           type: string
           enum:
@@ -14586,10 +14771,30 @@ components:
             source_result_id: false
       additionalProperties: false
 
+    BoardArtifactPreview:
+      type: object
+      additionalProperties: false
+      required: ["kind", "preview_id", "project_id", "project_name", "agent_id", "agent_name", "operation", "card", "card_revision", "artifact", "reason"]
+      properties:
+        kind: {"const": "board_artifact"}
+        preview_id: {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        project_id: {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        project_name: {"type": "string", "pattern": "\\S"}
+        agent_id: {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        agent_name: {"type": "string", "pattern": "\\S"}
+        operation: {"const": "remove"}
+        card: {"$ref": "#/components/schemas/BoardCardReference"}
+        card_revision: {"type": "integer", "minimum": 1}
+        artifact: {"$ref": "#/components/schemas/TaskArtifactReference"}
+        reason: {"type": "string", "pattern": "\\S"}
+
     ToolApprovalRequest:
       type: object
       required: [id, turn_id, participant_id, tool_call_id, tool_id, tool_name, eligible_for_reuse, status]
+      allOf:
+        - {"if": {"required": ["artifact_preview"]}, "then": {"properties": {"eligible_for_reuse": {"const": false}, "preview": false, "relation_preview": false}}}
       properties:
+        artifact_preview: {$ref: '#/components/schemas/BoardArtifactPreview'}
         relation_preview:
           $ref: '#/components/schemas/BoardRelationPreview'
         id:
@@ -14641,7 +14846,7 @@ components:
         preview_id:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,128}$
-          description: Exact preview being reviewed. Required for accepting a board edit and for either decision on a relation preview.
+          description: Exact preview being reviewed. Required for accepting a board edit and for either decision on a relation or artifact preview.
         decision:
           type: string
           enum: [allow_once, allow_in_session, deny]
@@ -14651,7 +14856,11 @@ components:
     ToolApprovalResolution:
       type: object
       required: [request_id, turn_id, outcome]
+      allOf:
+        - {"if": {"required": ["artifact_outcome"]}, "then": {"properties": {"outcome": {"enum": ["allow_once", "denied"]}, "edit_outcome": false, "relation_outcome": false, "approval_id": false}, "allOf": [{"if": {"properties": {"artifact_outcome": {"const": "applied"}}}, "then": {"properties": {"outcome": {"const": "allow_once"}}}, "else": {"properties": {"outcome": {"const": "denied"}}}}]}}
       properties:
+        artifact_preview: {$ref: '#/components/schemas/BoardArtifactPreview'}
+        artifact_outcome: {enum: [applied, denied]}
         relation_preview:
           $ref: '#/components/schemas/BoardRelationPreview'
         relation_outcome:
@@ -14679,6 +14888,8 @@ components:
       additionalProperties: false
 
       dependentRequired:
+        artifact_preview: [artifact_outcome]
+        artifact_outcome: [artifact_preview]
         relation_preview:
         - relation_outcome
         relation_outcome:
@@ -14866,7 +15077,7 @@ components:
           description: MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Task-session-links enables bidirectional task links and literal Take into chat and requires projects and project-kanban-board. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop.
           items:
             type: string
-            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, session-project-move, project-kanban-board, task-result-history, task-run-skill, task-relations, task-session-links, project-board-edit-approval, project-board-runs, project-board-session-summaries, scenario-runs-ideas, scenario-runs-review, scenario-runs-debate, session-panel, openspec, openspec-artifact-references, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
+            enum: [sessions, turns, turn-events-resume, backends, system-inventory, system-configuration, system-configuration-write, agents, agent-roles, session-roles, agent-scope, agent-system-information, backend-model-catalog, skills, disk-skills, built-in-skills, skill-references, catalog-name-sort, skill-installation, projects, session-project-move, project-kanban-board, task-result-history, task-run-skill, task-relations, task-artifact-references, task-session-links, project-board-edit-approval, project-board-runs, project-board-session-summaries, scenario-runs-ideas, scenario-runs-review, scenario-runs-debate, session-panel, openspec, openspec-artifact-references, project-skill-catalog, memory, built-in-documentation, memory-scope-filter, memory-write-v2, memory-permissions-v2, integrations, mcp-integrations, agent-memory-tools, agent-memory-save-events, user-input, tool-approvals, stream-repetition-detection, openrouter-backend, opencode-backend, change-plans, change-plan-review, change-plan-edits, tool-call-labels, session-commands, session-branching, subagent-delegation, session-backend-errors, multi-agent-chats, group-chat-mentions]
           uniqueItems: true
         active_workspace_id:
           type: ["string", "null"]
@@ -14875,6 +15086,17 @@ components:
       additionalProperties: false
 
       allOf:
+        - if:
+            properties:
+              capabilities: {contains: {const: task-artifact-references}}
+          then:
+            properties:
+              capabilities:
+                allOf:
+                  - {contains: {const: task-result-history}}
+                  - {contains: {const: project-kanban-board}}
+                  - {contains: {const: project-board-edit-approval}}
+                  - {contains: {const: openspec-artifact-references}}
         - if:
             properties:
               capabilities: {contains: {const: openspec-artifact-references}}

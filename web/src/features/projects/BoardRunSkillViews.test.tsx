@@ -509,7 +509,7 @@ async function assertHistoryView(kind: "project" | "session") {
   expect(plainRun.querySelector(".board-requested-skill")).toBeNull();
   expect(plainRun).not.toHaveTextContent("Requested Skill");
 
-  fireEvent.click(within(article).getByRole("button", { name: "Results (3)" }));
+  fireEvent.click(within(article).getByRole("button", { name: "Results" }));
   expect(await within(article).findByText("Alpha done")).toBeVisible();
   const results = within(article)
     .getByText("Alpha done")

@@ -101,6 +101,8 @@ def test_project_board_tools_use_session_scope_and_original_taker(tmp_path: Path
                 inspected = json.loads(results["inspect"])
                 assert inspected["project_id"] == self.project_id
                 assert [card["id"] for card in inspected["cards"]] == [self.taken_id]
+                assert "recent_results" not in inspected["cards"][0]
+                assert "output_artifact_count" not in inspected["cards"][0]
                 assert json.loads(results["finish"])["taker"] == self.human
                 self.added = json.loads(results["add"])
                 yield ToolCallChunk(ToolCall("take", TAKE, {"card_id": self.added["id"]}))
@@ -701,7 +703,7 @@ def test_tracked_chat_delivers_context_outside_the_literal_input(tmp_path: Path)
             ),
         )
         events = client.get(f"/v1/sessions/{session['id']}/turns/{receipt.turn.id}/events").text
-        assert "event: turn.finished" in events and backend.calls == 1
+        assert "event: turn.finished" in events and backend.calls == 1, events
         current = client.portal.call(store.get_board_card, workspace, project, card_id)
         assert current.result_count == 1 and len(current.active_workers) == 1
 

@@ -104,6 +104,37 @@ and session actions in the current conversation.
 - Use a popover for short contextual details or a few related actions, such as conversation metadata and its copy action. Use a details panel for longer content that needs room or persistent access while working.
 - Put platform-wide information, such as server capabilities and backend readiness, on System. Use a confirmation dialog for deletion, with focus initially on Cancel. Return focus to the trigger or a surviving control when the trigger is removed.
 
+### Inline collection previews
+
+Use one row per card to preview related collections before opening them. The collection
+label is a button that opens the complete collection. Each group then shows up to three
+newest entries as interactive icons in the collection's own order. Give every overflowing
+group its own visible + immediately after its last icon; never merge two groups behind one
+control. A + names its collection and hidden count in its tooltip and accessible name, and
+toggles only that group. Expanded lists stay independent: opening or closing one leaves the
+others and the full collection in their prior state.
+
+```
+Results   [sheet][sheet][sheet][+]   [clip][clip][clip][+]
+Sessions  [chat][chat]
+```
+
+Keep the displayed order meaningful. Previews follow the same order as the expanded
+collection, except where a product rule prioritizes entries; for example Sessions places
+waiting sessions first, then running ones, then the rest. When a group wraps in a narrow
+panel, keep its + with its last icon rather than at the end of the row.
+
+Every icon carries a native title with the same facts as its accessible name, including time,
+status and available attribution. Sheet hints add a short summary excerpt or the outcome when
+no summary exists. Paperclip hints identify the change, document and applicable selector.
+Interactive icons are buttons or links with a visible keyboard focus ring, and unavailable
+entries stay muted and disabled with their explanation. Omit the whole group when the server
+omits its preview data instead of fabricating icons or totals.
+
+Keep each label short. Show the collection name as the visible text and put its total in the
+native title rather than a badge or a visible count. Prefer plain icon and label treatments
+over pill or box chrome so the row reads as one line of related entries.
+
 ### Form actions
 
 Place final actions in one bottom-right row at their natural widths. Start with a filled

@@ -12,3 +12,16 @@ Write the summary so the next reader can act on it: the outcome, checks performe
 Finishing does not require prerequisites to be Done again. A prerequisite may reopen while a worker runs; that worker can still finish, but new starts on the dependent card stay blocked until its prerequisites finish again.
 
 On an older board, confirm that the live transitions offer Finish and call the tool with the card ID.
+
+When offered, supply optional `artifacts` for OpenSpec material produced by
+this worker. The summary still explains the actual work. Every artifact uses
+the exact OpenSpec change name and namespace, plus any artifact, capability or
+section selectors. Give a short nonblank reason when it helps.
+
+```json
+{"card_id":"release","worker_id":"release-worker","summary":"Verified the release checklist.","artifacts":[{"kind":"openspec","reference":{"change":"release-plan","archived":false,"artifact":"specs","capability":"release-checks"}}]}
+```
+
+Published outputs belong to the new result. Inspect that result for the live
+destinations. An unresolved target rejects the fresh finish and leaves the
+worker active. Confirm the correct target before trying again.

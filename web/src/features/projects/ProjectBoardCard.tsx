@@ -7,11 +7,13 @@ import {
   useState,
 } from "react";
 import type { createApi } from "../../api/client";
+import type { OpenSpecSelection } from "../../app/routes";
 import { MaterialSymbol } from "../../components/MaterialSymbol";
 import { Menu } from "../../components/overlays";
 import { IconButton } from "../../components/ui";
 import { text as ui } from "../../strings";
 import type { ConnectionInfo } from "../connection/Connection";
+import { BoardArtifactsSection } from "./BoardArtifacts";
 import { type CardAction, useBoardCardLink } from "./BoardCardContent";
 import { BoardBlockerStrip, BoardLinksSection } from "./BoardRelations";
 import { BoardSessionPreview, boardSessionPreview } from "./BoardSessionLinks";
@@ -46,6 +48,7 @@ export function ProjectBoardCard({
   cardRef,
   href,
   cardHref,
+  openspecHref,
   selected,
   extraActions,
   summaries,
@@ -69,6 +72,7 @@ export function ProjectBoardCard({
   cardRef?: Ref<HTMLElement>;
   href: string;
   cardHref: (id: string) => string;
+  openspecHref?: (selection: OpenSpecSelection) => string;
   selected: boolean;
   extraActions?: ReactNode;
   summaries: boolean;
@@ -260,10 +264,17 @@ export function ProjectBoardCard({
           projectId={projectId}
           card={card}
           cardHref={cardHref}
+          openspecHref={openspecHref}
         />
       )}
       {options.relations && (
         <BoardLinksSection card={card} columns={columns} cardHref={cardHref} />
+      )}
+      {options.artifacts && (
+        <BoardArtifactsSection
+          artifacts={card.input_artifacts}
+          openspecHref={openspecHref}
+        />
       )}
       {hasLinkedSessions && (
         <section

@@ -4,9 +4,14 @@ import type { createApi } from "../../api/client";
 import type { components } from "../../api/schema";
 import { text as ui } from "../../strings";
 import {
+  type ArtifactReview,
+  artifactReviewFromEvent,
+  artifactReviewFromResolution,
   type BoardEditReview,
+  isArtifactApproval,
   isBoardEditApproval,
   isRelationApproval,
+  parseArtifactPreview,
   parseBoardEditPreview,
   parseRelationPreview,
   type RelationReview,
@@ -25,6 +30,7 @@ export interface ToolApprovalsController {
   pending: ToolApprovalRequest[];
   reviews: BoardEditReview[];
   relationReviews: RelationReview[];
+  artifactReviews: ArtifactReview[];
   busy: Record<string, boolean>;
   errors: Record<string, string>;
   historyError: string;
@@ -63,6 +69,9 @@ export function useToolApprovals({
   const [localRelationReviews, setLocalRelationReviews] = useState<
     Record<string, RelationReview>
   >({});
+  const [localArtifactReviews, setLocalArtifactReviews] = useState<
+    Record<string, ArtifactReview>
+  >({});
   const [history, setHistory] = useState<BoardEditReview[]>([]);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -71,6 +80,9 @@ export function useToolApprovals({
   const pendingRef = useRef<ToolApprovalRequest[]>([]);
   const localReviewsRef = useRef<Map<string, BoardEditReview>>(new Map());
   const localRelationReviewsRef = useRef<Map<string, RelationReview>>(
+    new Map(),
+  );
+  const localArtifactReviewsRef = useRef<Map<string, ArtifactReview>>(
     new Map(),
   );
   const historyRef = useRef<BoardEditReview[]>([]);
@@ -146,6 +158,21 @@ export function useToolApprovals({
     [setPending],
   );
 
+  const rememberArtifactReview = useCallback(
+    (review: ArtifactReview) => {
+      closedRef.current.add(review.request_id);
+      localArtifactReviewsRef.current.set(review.request_id, review);
+      setLocalArtifactReviews((previous) => ({
+        ...previous,
+        [review.request_id]: review,
+      }));
+      setPending(
+        pendingRef.current.filter((item) => item.id !== review.request_id),
+      );
+    },
+    [setPending],
+  );
+
   const loadHistory = useCallback(async () => {
     if (!boardEditEnabled) return;
     const seq = ++historySeq.current;
@@ -174,6 +201,7 @@ export function useToolApprovals({
         ...all.map((item) => item.request_id),
         ...localReviewsRef.current.keys(),
         ...localRelationReviewsRef.current.keys(),
+        ...localArtifactReviewsRef.current.keys(),
         ...closedRef.current,
       ]);
       setPending(
@@ -204,6 +232,7 @@ export function useToolApprovals({
         ...historyRef.current.map((item) => item.request_id),
         ...localReviewsRef.current.keys(),
         ...localRelationReviewsRef.current.keys(),
+        ...localArtifactReviewsRef.current.keys(),
         ...closedRef.current,
       ]);
       const next = items.filter((item) => !terminalIds.has(item.id));
@@ -229,8 +258,20 @@ export function useToolApprovals({
       if (!request || busyRef.current.has(requestId)) return;
       const edit = isBoardEditApproval(request);
       const relation = isRelationApproval(request);
+      const artifact = isArtifactApproval(request);
       let body: ToolApprovalAnswer;
-      if (relation) {
+      if (artifact) {
+        if (decision === "allow_in_session") {
+          setError(requestId, ui.boardArtifactReusableUnavailable);
+          return;
+        }
+        const preview = parseArtifactPreview(request.artifact_preview);
+        if (!preview) {
+          setError(requestId, ui.boardArtifactPreviewUnavailable);
+          return;
+        }
+        body = { decision, preview_id: preview.preview_id };
+      } else if (relation) {
         const preview = parseRelationPreview(request.relation_preview);
         if (decision === "allow_in_session") {
           setError(requestId, ui.boardEditReusableUnavailable);
@@ -282,6 +323,13 @@ export function useToolApprovals({
               decision,
             );
             if (review) rememberRelationReview(review);
+          } else if (artifact) {
+            const review = artifactReviewFromResolution(
+              request,
+              result.data,
+              decision,
+            );
+            if (review) rememberArtifactReview(review);
           }
           void cache.invalidateQueries({
             queryKey: ["tool-approvals", sessionId],
@@ -314,13 +362,14 @@ export function useToolApprovals({
           );
           return;
         }
-        if (edit || relation) {
+        if (edit || relation || artifact) {
           // A lost or ambiguous response may still follow a committed decision.
           // Read pending and terminal state before presenting a retry.
           await Promise.all([discover(), ...(edit ? [loadHistory()] : [])]);
           if (
             localReviewsRef.current.has(requestId) ||
             localRelationReviewsRef.current.has(requestId) ||
+            localArtifactReviewsRef.current.has(requestId) ||
             historyRef.current.some((review) => review.request_id === requestId)
           ) {
             return;
@@ -329,16 +378,17 @@ export function useToolApprovals({
         setError(
           requestId,
           result.error?.detail ||
-            (edit || relation
+            (edit || relation || artifact
               ? ui.boardEditSubmitFailed
               : ui.toolApprovalSubmitFailed),
         );
       } catch {
-        if (edit || relation) {
+        if (edit || relation || artifact) {
           await Promise.all([discover(), ...(edit ? [loadHistory()] : [])]);
           if (
             localReviewsRef.current.has(requestId) ||
             localRelationReviewsRef.current.has(requestId) ||
+            localArtifactReviewsRef.current.has(requestId) ||
             historyRef.current.some((review) => review.request_id === requestId)
           ) {
             return;
@@ -346,7 +396,7 @@ export function useToolApprovals({
         }
         setError(
           requestId,
-          edit || relation
+          edit || relation || artifact
             ? ui.boardEditSubmitFailed
             : ui.toolApprovalSubmitFailed,
         );
@@ -360,6 +410,7 @@ export function useToolApprovals({
       closeRequest,
       discover,
       loadHistory,
+      rememberArtifactReview,
       rememberRelationReview,
       rememberReview,
       sessionId,
@@ -374,10 +425,13 @@ export function useToolApprovals({
       if (event.type === "tool_approval.requested" && event.approval_request) {
         const request = event.approval_request;
         if (
-          (isBoardEditApproval(request) || isRelationApproval(request)) &&
+          (isBoardEditApproval(request) ||
+            isRelationApproval(request) ||
+            isArtifactApproval(request)) &&
           !closedRef.current.has(request.id) &&
           !localReviewsRef.current.has(request.id) &&
           !localRelationReviewsRef.current.has(request.id) &&
+          !localArtifactReviewsRef.current.has(request.id) &&
           !historyRef.current.some(
             (review) => review.request_id === request.id,
           ) &&
@@ -399,6 +453,10 @@ export function useToolApprovals({
           closeRequest(request.id);
           const review = relationReviewFromEvent(event, request);
           if (review) rememberRelationReview(review);
+        } else if (isArtifactApproval(request)) {
+          closeRequest(request.id);
+          const review = artifactReviewFromEvent(event, request);
+          if (review) rememberArtifactReview(review);
         }
         void discover();
       }
@@ -408,6 +466,7 @@ export function useToolApprovals({
       discover,
       enabled,
       loadHistory,
+      rememberArtifactReview,
       rememberRelationReview,
       rememberReview,
       setPending,
@@ -421,12 +480,14 @@ export function useToolApprovals({
     pendingRef.current = [];
     localReviewsRef.current = new Map();
     localRelationReviewsRef.current = new Map();
+    localArtifactReviewsRef.current = new Map();
     historyRef.current = [];
     busyRef.current = new Set();
     closedRef.current = new Set();
     setPendingState([]);
     setLocalReviews({});
     setLocalRelationReviews({});
+    setLocalArtifactReviews({});
     setHistory([]);
     setBusy({});
     setErrors({});
@@ -461,10 +522,19 @@ export function useToolApprovals({
     );
   }, [localRelationReviews]);
 
+  const artifactReviews = useMemo(() => {
+    return [...Object.values(localArtifactReviews)].sort((left, right) =>
+      `${left.resolved_at}\u0000${left.request_id}`.localeCompare(
+        `${right.resolved_at}\u0000${right.request_id}`,
+      ),
+    );
+  }, [localArtifactReviews]);
+
   return {
     pending,
     reviews,
     relationReviews,
+    artifactReviews,
     busy,
     errors,
     historyError,

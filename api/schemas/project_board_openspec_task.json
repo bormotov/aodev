@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aodev.dev/schemas/project_board_openspec_task.json",
+  "title": "ProjectBoardOpenSpecTask",
+  "type": "object",
+  "required": [
+    "card_id",
+    "title",
+    "column_id",
+    "roles",
+    "result_ids"
+  ],
+  "properties": {
+    "card_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "title": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "column_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "input",
+          "result"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "result_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "roles": {
+        "contains": {
+          "const": "result"
+        }
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "result_ids": {
+        "minItems": 1
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "result_ids": {
+        "maxItems": 0
+      }
+    }
+  }
+}

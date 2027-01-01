@@ -183,6 +183,9 @@ export function ProjectWorkspace({
           changeHref={(changeName) =>
             routeHref({ ...destination, tab: "openspec", changeName })
           }
+          cardHref={(cardId) =>
+            routeHref({ ...destination, tab: "board", cardId })
+          }
           selectionHref={(selection) =>
             routeHref({
               ...destination,

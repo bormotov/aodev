@@ -69,6 +69,7 @@ class Capability(Enum):
     task_result_history = "task-result-history"
     task_run_skill = "task-run-skill"
     task_relations = "task-relations"
+    task_artifact_references = "task-artifact-references"
 
 
 class Info(BaseModel):

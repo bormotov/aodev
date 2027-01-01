@@ -174,6 +174,28 @@ uses standard pagination in descending commit order. Cursors belong to the
 requested card and project. History includes textual failures and cancellations.
 Only published scenario documents are eligible as launch attachments.
 
+Preview providers add bounded read-only previews so a collapsed card is useful
+before history is opened. With `task-result-history`, `recent_results` holds the
+first `min(3, result_count)` entries in the same newest-first order as `/results`,
+including failed and cancelled entries. Each entry has `id`, `created_at`,
+`outcome`, available `author` and `worker` attribution, and `summary_excerpt`:
+the first 120 Unicode code points of the summary, or the whole shorter summary.
+A result without a summary omits the excerpt but keeps its slot.
+
+With `task-artifact-references`, `output_artifact_count` counts authorized
+published output links across every result, excluding inputs, and
+`recent_output_artifacts` holds the first three or fewer in history then
+per-result output order. Each entry names its owning `result_id` and carries the
+resolved `artifact` reference with the same access rules and statuses as history.
+Document bodies, snapshots and transcripts are never included. The independent
+windows mean one result can contribute several links, and an older result's
+outputs stay visible after newer results.
+
+Both collections are arrays when supported, including empty ones. Field
+presence signals preview support; older servers omit the fields, so clients keep
+the existing count and on-demand history. Servers without artifact support omit
+both output fields without hiding `recent_results`.
+
 Check `GET /v1/info` for `project-kanban-board` and use the returned
 `active_workspace_id`. Project boards start disabled, including on projects
 with no directory. Send `{"board_enabled":true}` with
@@ -1007,3 +1029,48 @@ review. The accepted response includes `relation_preview` and
 same preview in `approval_request`, the relation outcome, and the complete
 `cycle` when a concurrent dependency closes a cycle. In that case an approval
 answer returns HTTP 409 `board_dependency_cycle` with the same path.
+
+## Task artifact references
+
+`task-artifact-references` requires `task-result-history`, `project-kanban-board`,
+`project-board-edit-approval` and `openspec-artifact-references`. Authorized board
+and card reads include `input_artifacts`. Result history and nested card results
+include `output_artifacts` for the exact result. A supported owner with no links
+has an empty array. Older servers may omit these fields.
+
+An input belongs to its card. An output belongs to a particular result. A link
+contains its stable ID, creation time, `kind: openspec`, canonical `reference`
+and `status`. A reference such as
+`{"change":"add-greeting","archived":false,"artifact":"tasks","section":"2"}`
+addresses the exact Tasks section in Current. After a verified archive move,
+the canonical reference carries the full archive name and `archived: true`.
+`change_created`, `reason`, accessible origin IDs and `section_heading` are
+optional. Status is `available`, `unavailable` for an inaccessible target, or
+`ambiguous` when identity or the selector cannot be resolved uniquely.
+
+GET `/v1/workspaces/{workspace_id}/projects/{project_id}/board/openspec/tasks?change=add-greeting&archived=false`
+requires access to both project features. Provide each of the two selectors
+exactly once. Invalid queries return `400 validation_error`. A missing change
+returns `404 openspec_change_not_found`. Disabled features return
+`project_board_unavailable` or `openspec_unavailable` with HTTP 404. CLI
+compatibility failures use the OpenSpec HTTP 409 Problems. Each item includes
+`card_id`, current `title` and `column_id`, distinct `roles` and matching
+`result_ids`. The same card appears once even if several selectors match.
+A missing artifact on an identified change still counts. Uncertain change
+identity is excluded. An unlinked eligible change returns `{"items":[]}`.
+
+Agent tools manage links. The human Create and Finish schemas keep their
+existing fields. Exact input removal review is exposed as `artifact_preview`
+on the pending approval and `tool_approval.requested` event. The preview
+contains the agent, project, card and revision, the displayed input, and the
+removal reason. This preview is exclusive with `preview` and
+`relation_preview`. Supply the matching `preview_id` and `allow_once` or
+`deny` to the approval answer endpoint. Missing or mismatched IDs return
+`400 validation_error`. Reusable grants return `409 tool_approval_ineligible`
+and stale or interrupted reviews return `409 tool_approval_not_pending`.
+An identical retry of an accepted decision returns the recorded resolution.
+It includes the preview and `artifact_outcome` of `applied` or `denied`.
+The terminal `tool_approval.resolved` event carries the preview under
+`approval_request` and its specific `artifact_outcome`, including terminal
+failures. Each effective mutation or reconciliation batch emits one durable
+`board.updated`. Retries and no-ops emit none.

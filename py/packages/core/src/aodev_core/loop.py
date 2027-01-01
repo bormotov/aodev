@@ -94,6 +94,8 @@ from aodev_core.participant_context import (
     view,
 )
 from aodev_core.protocols import (
+    BoardArtifactApprovalHandler,
+    BoardArtifactReviewTool,
     BoardEditApprovalHandler,
     BoardEditReviewTool,
     BoardRelationApprovalHandler,
@@ -726,6 +728,20 @@ class AgentLoop:
                 ):
                     try:
                         reviewed_result = await self._review_board_relation(
+                            resolved[0],
+                            labeled_call,
+                            resolved[1],
+                            session_id=session_id,
+                            turn_id=resolved_turn_id,
+                            participant_id=agent_participant_id,
+                        )
+                    except (ToolApprovalDenied, ToolArgumentError) as exc:
+                        resolved = exc
+                elif not isinstance(resolved, Exception) and isinstance(
+                    resolved[0], BoardArtifactReviewTool
+                ):
+                    try:
+                        reviewed_result = await self._review_board_artifact(
                             resolved[0],
                             labeled_call,
                             resolved[1],
@@ -1418,6 +1434,20 @@ class AgentLoop:
                                 )
                             except (ToolApprovalDenied, ToolArgumentError) as exc:
                                 resolved = exc
+                        elif not isinstance(resolved, Exception) and isinstance(
+                            resolved[0], BoardArtifactReviewTool
+                        ):
+                            try:
+                                reviewed_result = await self._review_board_artifact(
+                                    resolved[0],
+                                    labeled_call,
+                                    resolved[1],
+                                    session_id=session_id,
+                                    turn_id=turn_id,
+                                    participant_id=participant_id,
+                                )
+                            except (ToolApprovalDenied, ToolArgumentError) as exc:
+                                resolved = exc
                         elif (
                             self._tool_approval_handler is not None
                             and participant_id is not None
@@ -1622,6 +1652,32 @@ class AgentLoop:
             links = await board_tool_session_references(self._sessions, [receipt.card.id])
             payload["linked_sessions"] = links[receipt.card.id]
         return ToolResult(call.id, json.dumps(payload, ensure_ascii=False), tool_author)
+
+    async def _review_board_artifact(
+        self,
+        tool: BoardArtifactReviewTool,
+        call: ToolCall,
+        tool_author: Author,
+        *,
+        session_id: str,
+        turn_id: str,
+        participant_id: str | None,
+    ) -> ToolResult:
+        handler = self._tool_approval_handler
+        if participant_id is None or not isinstance(handler, BoardArtifactApprovalHandler):
+            raise ToolArgumentError("Removing an input requires an interactive user approval.")
+        preview = await tool.prepare_artifact_removal(call, self._ids.new_id())
+        await handler.approve_board_artifact(
+            call,
+            tool_author,
+            session_id=session_id,
+            turn_id=turn_id,
+            participant_id=participant_id,
+            preview=preview,
+        )
+        return ToolResult(
+            call.id, json.dumps({"artifact_id": preview.link.id, "outcome": "applied"}), tool_author
+        )
 
     async def _review_board_relation(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -12,6 +13,18 @@ from aodev_core.agent_roles import (
     AgentRole,
     AgentRoleReference,
     RoleId,
+)
+from aodev_core.board_artifacts import (
+    ArtifactBatch,
+    ArtifactInput,
+    ArtifactMove,
+    ArtifactReconciliation,
+    BoardArtifact,
+    BoardWorkArtifact,
+    PreparedArtifact,
+    artifact_requests,
+    duplicate_artifact,
+    require_prepared_artifacts,
 )
 from aodev_core.board_edits import (
     BoardEditOutcome,
@@ -39,7 +52,13 @@ from aodev_core.board_relations import (
     validate_relation,
     validate_relation_decision,
 )
-from aodev_core.board_results import BoardResult, BoardWorkFinishReceipt
+from aodev_core.board_results import (
+    BoardCollectionPreview,
+    BoardResult,
+    BoardResultPreview,
+    BoardWorkFinishReceipt,
+    BoardWorkResultPage,
+)
 from aodev_core.catalog_order import name_id_page
 from aodev_core.command_history import (
     CommandEvent,
@@ -147,7 +166,12 @@ from aodev_core.task_session_links import (
     task_chat_text,
     validate_task_chat_admission,
 )
-from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
+from aodev_core.tool_approvals import (
+    ToolApprovalRequest,
+    ToolApprovalRequestStatus,
+    settle_artifact_decision,
+    validate_artifact_decision,
+)
 from aodev_core.user_input import (
     UserInputAnswer,
     UserInputCheckpoint,
@@ -165,6 +189,7 @@ from aodev_store.backend_error_history import (
     failure_key,
     history_entry,
 )
+from aodev_store.board_artifacts import MemoryArtifactIndex, verify_attach_replay
 from aodev_store.board_relations import (
     MemoryRelationIndex,
     StoredRelationReview,
@@ -241,6 +266,7 @@ class _BoardCardRecord:
     created: BoardCard
     revision: int = 1
     initial_relations: tuple[RelationInput, ...] = ()
+    initial_artifacts: tuple[ArtifactInput, ...] = ()
 
 
 class InMemorySessionStore:
@@ -267,7 +293,7 @@ class InMemorySessionStore:
             tuple[tuple[str | None, ...], BoardWorkStartReceipt],
         ] = {}
         self._board_finish_receipts: dict[
-            tuple[str, Author, str], tuple[str, BoardWorkFinishReceipt]
+            tuple[str, Author, str], tuple[str, tuple[ArtifactInput, ...], BoardWorkFinishReceipt]
         ] = {}
         self._board_card_ids: set[str] = set()
         self._board_card_owners: dict[str, str] = {}
@@ -280,6 +306,8 @@ class InMemorySessionStore:
         self._board_columns: dict[str, dict[ColumnRole, BoardColumn]] = {}
         self._board_cards: dict[str, dict[str, _BoardCardRecord]] = {}
         self._board_relations: dict[str, MemoryRelationIndex] = {}
+        self._board_artifacts: dict[str, MemoryArtifactIndex] = {}
+        self._board_artifact_ids: set[str] = set()
         self._board_relation_ids: set[str] = set()
         self._relation_reviews: dict[str, StoredRelationReview] = {}
         self._board_creations: dict[str, dict[str, str]] = {}
@@ -439,6 +467,7 @@ class InMemorySessionStore:
         del self._projects[project_id]
         self._board_columns.pop(project_id, None)
         self._board_relations.pop(project_id, None)
+        self._board_artifacts.pop(project_id, None)
         self._relation_reviews = {
             key: review
             for key, review in self._relation_reviews.items()
@@ -926,6 +955,159 @@ class InMemorySessionStore:
             self._record_board_event(project_id)
         return RelationResolution(RelationOutcome.APPLIED)
 
+    def _require_board_artifact_targets(
+        self, project_id: str, artifacts: ArtifactBatch
+    ) -> tuple[PreparedArtifact, ...]:
+        if artifacts and not self._require_project(project_id).openspec_enabled:
+            raise BoardUnavailable("project OpenSpec is disabled")
+        return require_prepared_artifacts(project_id, artifacts)
+
+    def _prepare_artifact_links(
+        self,
+        project_id: str,
+        card_id: str,
+        artifacts: tuple[PreparedArtifact, ...],
+        source: TaskLinkSource | None,
+    ) -> tuple[BoardArtifact, ...]:
+        if not artifacts:
+            return ()
+        reserved = self._board_artifact_ids.copy()
+        links: list[BoardArtifact] = []
+        for artifact in artifacts:
+            link = BoardArtifact(
+                self._allocate_resource_id(reserved),
+                project_id,
+                card_id,
+                None,
+                artifact,
+                artifact.requested.reference,
+                self._clock.now(),
+                source,
+            )
+            if duplicate_artifact(links, link) is None:
+                reserved.add(link.id)
+                links.append(link)
+        return tuple(links)
+
+    def _write_artifact_links(self, project_id: str, links: tuple[BoardArtifact, ...]) -> None:
+        if links:
+            index = self._board_artifacts.setdefault(project_id, MemoryArtifactIndex())
+            for link in links:
+                self._board_artifact_ids.add(link.id)
+                index.insert(link)
+
+    def _card_artifacts(self, project_id: str, card_id: str) -> tuple[BoardArtifact, ...]:
+        index = self._board_artifacts.get(project_id)
+        if index is None:
+            return ()
+        return tuple(
+            sorted(
+                (
+                    index.links[item]
+                    for (owner, _), ids in index.by_owner.items()
+                    if owner == card_id
+                    for item in ids
+                ),
+                key=lambda link: (link.created_at, link.id),
+            )
+        )
+
+    async def list_board_artifacts(
+        self, workspace_id: str, project_id: str, *, card_id: str | None = None
+    ) -> tuple[BoardArtifact, ...]:
+        self._require_enabled_board(workspace_id, project_id)
+        if card_id is not None:
+            self._board_card_record(workspace_id, project_id, card_id)
+        index = self._board_artifacts.get(project_id)
+        if index is None:
+            return ()
+        links = (
+            index.links.values()
+            if card_id is None
+            else (
+                index.links[identifier]
+                for (owner, _), identifiers in index.by_owner.items()
+                if owner == card_id
+                for identifier in identifiers
+            )
+        )
+        return tuple(sorted(links, key=lambda link: (link.created_at, link.id)))
+
+    async def get_board_artifact_snapshot(
+        self, workspace_id: str, project_id: str, change: str, *, archived: bool
+    ) -> tuple[ProjectBoard, tuple[BoardArtifact, ...]]:
+        board = await self.get_board(workspace_id, project_id)
+        index = self._board_artifacts.get(project_id)
+        if index is None:
+            return board, ()
+        links = (
+            index.links[identifier] for identifier in index.by_change.get((archived, change), ())
+        )
+        return board, tuple(sorted(links, key=lambda link: (link.created_at, link.id)))
+
+    async def attach_board_artifact(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        artifact: ArtifactInput | PreparedArtifact,
+        origin: TaskLinkSource,
+    ) -> BoardArtifact:
+        self._board_card_record(workspace_id, project_id, card_id)
+        self._require_task_link_membership(origin.session_id, project_id)
+        (request,) = artifact_requests((artifact,))
+        index = self._board_artifacts.setdefault(project_id, MemoryArtifactIndex())
+        key = (origin.session_id, origin.operation_id)
+        if prior := index.attach_receipts.get(key):
+            return verify_attach_replay(prior[1], prior[0], card_id, request)
+        prepared = self._require_board_artifact_targets(project_id, (artifact,))
+        (candidate,) = self._prepare_artifact_links(project_id, card_id, prepared, origin)
+        existing = (index.links[link_id] for link_id in index.by_owner.get((card_id, None), ()))
+        existing_link = duplicate_artifact(existing, candidate)
+        if existing_link is None:
+            self._write_artifact_links(project_id, (candidate,))
+            self._record_board_event(project_id)
+        link = existing_link or candidate
+        index.attach_receipts[key] = (request, link)
+        return link
+
+    async def remove_board_input_artifact(
+        self, workspace_id: str, expected: BoardArtifact, *, card_revision: int
+    ) -> bool:
+        if expected.result_id is not None:
+            raise ValueError("result artifact membership is immutable")
+        record = self._board_card_record(workspace_id, expected.project_id, expected.card_id)
+        index = self._board_artifacts.get(expected.project_id)
+        if (
+            index is None
+            or record.revision != card_revision
+            or index.links.get(expected.id) != expected
+        ):
+            return False
+        index.remove(expected)
+        self._record_board_event(expected.project_id)
+        return True
+
+    async def reconcile_board_artifacts(
+        self, workspace_id: str, project_id: str, moves: tuple[ArtifactMove, ...], *, directory: str
+    ) -> bool:
+        self._require_enabled_board(workspace_id, project_id)
+        project = self._require_project(project_id, workspace_id)
+        index = self._board_artifacts.get(project_id)
+        if index is None or not project.openspec_enabled or project.directory != directory:
+            return False
+        updates: dict[str, tuple[BoardArtifact, BoardArtifact]] = {}
+        for move in moves:
+            before = move.before
+            if index.links.get(before.id) == before:
+                updates[before.id] = before, before.archive(move.archive_name)
+        for before, after in updates.values():
+            index.remove(before)
+            index.insert(after)
+        if updates:
+            self._record_board_event(project_id)
+        return bool(updates)
+
     async def create_board_card(
         self,
         workspace_id: str,
@@ -937,6 +1119,7 @@ class InMemorySessionStore:
         task_type: BoardTaskType = BoardTaskType.TASK,
         source: TaskLinkSource | None = None,
         relations: tuple[RelationInput, ...] = (),
+        artifacts: ArtifactBatch = (),
     ) -> BoardCard:
         self._require_enabled_board(workspace_id, project_id)
         if not creation_id.strip():
@@ -946,6 +1129,7 @@ class InMemorySessionStore:
         cards = self._board_cards[project_id]
         if source is not None:
             self._require_task_link_membership(source.session_id, project_id)
+        requested_artifacts = artifact_requests(artifacts)
         if creation_id in creations:
             record = cards[creations[creation_id]]
             original = record.created
@@ -954,11 +1138,13 @@ class InMemorySessionStore:
                 original.description,
                 original.task_type,
                 record.initial_relations,
+                record.initial_artifacts,
             ) != (
                 title,
                 description,
                 task_type,
                 tuple(relations),
+                requested_artifacts,
             ):
                 raise BoardCreationConflict("creation identifier already used with different input")
             return record.current
@@ -981,10 +1167,15 @@ class InMemorySessionStore:
                 )
                 initial.setdefault(link.identity, link)
                 reserved_ids.add(link.id)
+        targets = self._require_board_artifact_targets(project_id, artifacts)
+        prepared = self._prepare_artifact_links(project_id, card.id, targets, source)
         self._board_card_ids.add(card.id)
         self._board_card_owners[card.id] = project_id
         creations[creation_id] = card.id
-        cards[card.id] = _BoardCardRecord(card, card, initial_relations=tuple(relations))
+        cards[card.id] = _BoardCardRecord(
+            card, card, initial_relations=tuple(relations), initial_artifacts=requested_artifacts
+        )
+        self._write_artifact_links(project_id, prepared)
         if initial:
             index = self._board_relations.setdefault(project_id, MemoryRelationIndex())
             for link in initial.values():
@@ -1077,6 +1268,10 @@ class InMemorySessionStore:
                 card.description,
                 card.result_count,
                 snapshot_relations(card.id, index.incident(card.id)) if index else (),
+                tuple(
+                    BoardWorkArtifact.capture(link)
+                    for link in self._card_artifacts(project_id, card.id)
+                ),
             ),
             turn_id,
             input_message_id,
@@ -1099,6 +1294,7 @@ class InMemorySessionStore:
         participant_id: str | None = None,
         turn_id: str | None = None,
         agent_name: str | None = None,
+        reconciliation: ArtifactReconciliation | None = None,
     ) -> BoardWorkStartReceipt:
         if not request_id.strip():
             raise ValueError("request ID must be nonblank")
@@ -1146,6 +1342,17 @@ class InMemorySessionStore:
             participant_id=participant_id,
         )
         receipt = self._prepare_board_work(card, project_id, worker, turn_id=turn_id)
+        if reconciliation is not None and await self.reconcile_board_artifacts(
+            workspace_id, project_id, reconciliation.moves, directory=reconciliation.directory
+        ):
+            snapshot = replace(
+                receipt.work.snapshot,
+                artifacts=tuple(
+                    BoardWorkArtifact.capture(link)
+                    for link in self._card_artifacts(project_id, card.id)
+                ),
+            )
+            receipt = replace(receipt, work=replace(receipt.work, snapshot=snapshot))
         self._commit_board_work(project_id, receipt)
         if source is not None and event is not None:
             self._write_task_link(project_id, card, source, event)
@@ -1199,6 +1406,7 @@ class InMemorySessionStore:
         request_id: str,
         summary: str,
         *,
+        artifacts: ArtifactBatch = (),
         source: TaskLinkSource | None = None,
     ) -> BoardWorkFinishReceipt:
         if not request_id.strip() or not summary.strip():
@@ -1206,19 +1414,30 @@ class InMemorySessionStore:
         card = self._board_card_record(workspace_id, project_id, card_id).current
         if source is not None:
             self._require_task_link_membership(source.session_id, project_id)
+        requested_artifacts = artifact_requests(artifacts)
         key = (project_id, actor, request_id)
         if prior := self._board_finish_receipts.get(key):
-            original_summary, previous = prior
+            original_summary, original_artifacts, previous = prior
             worker = previous.result.worker
-            if (previous.card.id, worker.id if worker else None, original_summary) != (
+            if (
+                previous.card.id,
+                worker.id if worker else None,
+                original_summary,
+                original_artifacts,
+            ) != (
                 card.id,
                 worker_id,
                 summary,
+                requested_artifacts,
             ):
                 raise BoardWorkRequestConflict(
                     "request identifier already used with different input"
                 )
             return previous
+        if artifacts and actor.kind != "agent":
+            raise ValueError("only an agent can publish artifact outputs")
+        targets = self._require_board_artifact_targets(project_id, artifacts)
+        prepared = self._prepare_artifact_links(project_id, card_id, targets, source)
         receipt = self._settle_board_work(
             project_id,
             card,
@@ -1227,7 +1446,10 @@ class InMemorySessionStore:
             summary,
             actor,
         )
-        self._board_finish_receipts[key] = (summary, receipt)
+        self._write_artifact_links(
+            project_id, tuple(replace(link, result_id=receipt.result.id) for link in prepared)
+        )
+        self._board_finish_receipts[key] = (summary, requested_artifacts, receipt)
         return receipt
 
     async def get_turn_board_work(self, turn: Turn) -> tuple[BoardWork, ...]:
@@ -1282,7 +1504,7 @@ class InMemorySessionStore:
         limit: int = 50,
         newest: bool = False,
         board_scope: tuple[str, str] | None = None,
-    ) -> Page[BoardResult]:
+    ) -> BoardWorkResultPage:
         if not 1 <= limit <= 200 or (after is not None and after < 0):
             raise ValueError("invalid task snapshot page")
         entry = self._board_work.get(worker_id)
@@ -1300,7 +1522,16 @@ class InMemorySessionStore:
             items = tuple(reversed(history[max(start, ceiling - limit) : ceiling]))
         else:
             items = tuple(history[start : min(start + limit, ceiling)])
-        return Page(items, str(items[-1].sequence) if ceiling - start > limit else None)
+        result_ids = {item.id for item in items}
+        return BoardWorkResultPage(
+            items,
+            str(items[-1].sequence) if ceiling - start > limit else None,
+            tuple(
+                link
+                for link in work.snapshot.artifacts
+                if link.result_id is None or link.result_id in result_ids
+            ),
+        )
 
     def _settle_turn_board_work(
         self,
@@ -1357,6 +1588,52 @@ class InMemorySessionStore:
         lower = max(upper - limit, 0)
         items = tuple(reversed(history[lower:upper]))
         return Page(items, str(items[-1].sequence) if lower else None)
+
+    async def list_board_previews(
+        self,
+        workspace_id: str,
+        project_id: str,
+        *,
+        card_ids: tuple[str, ...] | None = None,
+    ) -> dict[str, BoardCollectionPreview]:
+        self._require_enabled_board(workspace_id, project_id)
+        if card_ids is None:
+            card_ids = tuple(self._board_cards.get(project_id, {}))
+        previews = {}
+        for card_id in card_ids:
+            self._board_card_record(workspace_id, project_id, card_id)
+            history = self._board_results.get(card_id, ())
+            previews[card_id] = BoardCollectionPreview(
+                tuple(BoardResultPreview.from_result(item) for item in reversed(history[-3:]))
+            )
+        sequence = {
+            result.id: result.sequence
+            for card_id in card_ids
+            for result in self._board_results.get(card_id, ())
+        }
+        index = self._board_artifacts.get(project_id)
+        if index is not None:
+            outputs = sorted(
+                (
+                    link
+                    for link in index.links.values()
+                    if link.result_id is not None
+                    and link.card_id in previews
+                    and link.result_id in sequence
+                ),
+                key=lambda link: (-(sequence[link.result_id] or 0), link.created_at, link.id),
+            )
+            counts = Counter(link.card_id for link in outputs)
+            selected: dict[str, list[BoardArtifact]] = {}
+            for link in outputs:
+                bucket = selected.setdefault(link.card_id, [])
+                if len(bucket) < 3:
+                    bucket.append(link)
+            for card_id, count in counts.items():
+                previews[card_id] = BoardCollectionPreview(
+                    previews[card_id].recent_results, count, tuple(selected[card_id])
+                )
+        return previews
 
     async def take_board_card(
         self,
@@ -3674,6 +3951,39 @@ class InMemorySessionStore:
             )
         )
 
+    async def resolve_artifact_approval(
+        self,
+        session_id: str,
+        request_id: str,
+        user: Author,
+        decision: str,
+        preview_id: str | None,
+        updated_at: str,
+        *,
+        current: bool,
+    ) -> ToolApprovalRequest | None:
+        request = await self.get_tool_approval_request(session_id, request_id)
+        if (
+            request is None
+            or (preview := request.artifact_preview) is None
+            or preview.reviewer != user
+        ):
+            return None
+        if not validate_artifact_decision(request, decision, preview_id):
+            return request
+        applied = False
+        if decision == "allow_once" and current:
+            try:
+                self._require_task_link_membership(session_id, preview.link.project_id)
+                applied = await self.remove_board_input_artifact(
+                    preview.workspace_id, preview.link, card_revision=preview.card_revision
+                )
+            except (LookupError, TaskChatProjectMismatch):
+                pass
+        saved = settle_artifact_decision(request, decision, applied, updated_at)
+        self._tool_approval_requests[request_id] = saved
+        return saved
+
     async def resolve_tool_approval_request(
         self,
         session_id: str,
@@ -3685,7 +3995,7 @@ class InMemorySessionStore:
         request = await self.get_tool_approval_request(session_id, request_id)
         if request is None:
             return None
-        if request.preview is not None or request.relation_preview is not None:
+        if any((request.preview, request.relation_preview, request.artifact_preview)):
             raise ValueError("board edit requests require an exact review decision")
         if request.status is not ToolApprovalRequestStatus.pending:
             if (

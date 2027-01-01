@@ -1243,7 +1243,7 @@ export interface paths {
         };
         /**
          * Get the project board
-         * @description Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions. With task-result-history, every card includes active_workers and result_count. With task-relations, every card includes relations and blockers.
+         * @description Requires project-kanban-board. Returns the current board snapshot. When project-board-session-summaries is advertised, every card includes session_count and recent_sessions. With task-session-links, cards also expose linked_session_count and linked_sessions. With task-result-history, every card includes active_workers and result_count. With task-relations, every card includes relations and blockers. With task-artifact-references, every card includes input_artifacts. Preview providers also include up to three newest results as recent_results and, with task-artifact-references, the authorized output_artifact_count with up to three recent_output_artifacts. Older providers omit previews.
          */
         get: operations["getProjectBoard"];
         put?: never;
@@ -1320,7 +1320,7 @@ export interface paths {
         };
         /**
          * Get a board card
-         * @description Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions. With task-result-history, it includes active_workers and result_count. With task-relations, it includes relations and blockers.
+         * @description Requires project-kanban-board. Returns a card from this board. When project-board-session-summaries is advertised, it includes session_count and recent_sessions. With task-session-links, it also exposes linked_session_count and linked_sessions. With task-result-history, it includes active_workers and result_count. With task-relations, it includes relations and blockers. With task-artifact-references, it includes input_artifacts. Preview providers also include up to three newest results as recent_results and, with task-artifact-references, the authorized output_artifact_count with up to three recent_output_artifacts. Older providers omit previews.
          */
         get: operations["getProjectBoardCard"];
         put?: never;
@@ -1395,6 +1395,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{workspace_id}/projects/{project_id}/board/openspec/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List board tasks linked to an exact OpenSpec change
+         * @description Requires task-artifact-references and access to both the enabled board and OpenSpec
+         *     in this project. Each query field must appear exactly once. Unknown fields are rejected.
+         *     Use the full change directory name in the selected namespace. Each linked card appears
+         *     once with its current title and column, all applicable roles and distinct matching result IDs.
+         *     A verified change may have links to unavailable documents or sections. Links whose change
+         *     identity is uncertain are excluded. An eligible change with no links returns an empty list.
+         */
+        get: operations["listProjectBoardOpenSpecTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspaces/{workspace_id}/projects/{project_id}/board/cards/{card_id}/results": {
         parameters: {
             query?: never;
@@ -1410,7 +1440,7 @@ export interface paths {
         };
         /**
          * List task result history
-         * @description Requires task-result-history and access to the enabled board and card. History is ordered newest committed first. A cursor is opaque and bound to the card and its project. Newer inserts do not change the continuation. Missing legacy summaries and authors are omitted.
+         * @description Requires task-result-history and access to the enabled board and card. History is ordered newest committed first. A cursor is opaque and bound to the card and its project. Newer inserts do not change the continuation. Missing legacy summaries and authors are omitted. With task-artifact-references, each result includes output_artifacts.
          */
         get: operations["listProjectBoardCardResults"];
         put?: never;
@@ -2652,6 +2682,12 @@ export interface paths {
          *     returns 409 tool_approval_not_pending, or board_dependency_cycle with
          *     the complete cycle when the proposed edge now closes one. The terminal
          *     tool_approval.resolved event includes the relation outcome and any cycle.
+         *     Artifact removal requires the exact preview_id for allow_once and deny.
+         *     Both decisions return artifact_preview and artifact_outcome. Missing or
+         *     mismatched IDs return 400 validation_error. Reusable decisions return
+         *     409 tool_approval_ineligible. A stale or interrupted review returns
+         *     409 tool_approval_not_pending. The terminal tool_approval.resolved event
+         *     includes the outcome and the bound preview under approval_request.
          */
         post: operations["answerToolApprovalRequest"];
         delete?: never;
@@ -4586,7 +4622,51 @@ export interface components {
             /** @enum {unknown} */
             kind: "ideas" | "review" | "debate";
         };
+        BoardResultPreview: {
+            id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @enum {unknown} */
+            outcome: "completed" | "failed" | "cancelled";
+            /** @description First 120 Unicode code points of the summary, or the complete shorter summary. Absent when the result has no summary. */
+            summary_excerpt?: string;
+            author?: components["schemas"]["Author"];
+            worker?: components["schemas"]["ProjectBoardWorker"];
+        };
+        BoardOutputPreview: {
+            /** @description Owning result of this published output link. */
+            result_id: string;
+            artifact: components["schemas"]["TaskArtifactReference"];
+        };
+        TaskArtifactReference: {
+            id: string;
+            /** @constant */
+            kind: "openspec";
+            reference: components["schemas"]["OpenSpecReference"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date */
+            change_created?: string;
+            reason?: string;
+            origin_session_id?: string;
+            origin_message_id?: string;
+            section_heading?: string;
+            /** @enum {unknown} */
+            status: "available" | "unavailable" | "ambiguous";
+        };
+        ProjectBoardOpenSpecTask: {
+            card_id: string;
+            title: string;
+            column_id: string;
+            roles: ("input" | "result")[];
+            result_ids: string[];
+        };
+        ProjectBoardOpenSpecTasks: {
+            items: components["schemas"]["ProjectBoardOpenSpecTask"][];
+        };
         ProjectBoardCardResult: {
+            /** @description Present on reads with task-artifact-references, empty when the owner has no links. */
+            output_artifacts?: components["schemas"]["TaskArtifactReference"][];
             id: string;
             /** Format: date-time */
             created_at: string;
@@ -4659,6 +4739,14 @@ export interface components {
             cycle: components["schemas"]["BoardRelationCycle"];
         };
         ProjectBoardCard: {
+            /** @description Present on reads with task-artifact-references, empty when the owner has no links. */
+            input_artifacts?: components["schemas"]["TaskArtifactReference"][];
+            /** @description First min(3, result_count) results in newest-first history order. Present on reads with task-result-history when the provider supports previews; older providers omit it. */
+            recent_results?: components["schemas"]["BoardResultPreview"][];
+            /** @description Authorized published output links across every result, excluding inputs. Present on reads with task-artifact-references when the provider supports previews. */
+            output_artifact_count?: number;
+            /** @description First three or fewer outputs in history then per-result output order. Present with output_artifact_count. */
+            recent_output_artifacts?: components["schemas"]["BoardOutputPreview"][];
             /** @description Direct relations, present on reads with task-relations. */
             relations?: components["schemas"]["BoardRelationProjection"][];
             /** @description All unfinished direct prerequisites, present on reads with task-relations. */
@@ -5714,6 +5802,8 @@ export interface components {
             /** @description Runtime-issued approval request (tool_approval events only). */
             approval_request?: components["schemas"]["ToolApprovalRequest"];
             /** @enum {string} */
+            artifact_outcome?: "applied" | "denied" | "stale" | "cancelled" | "failed" | "expired";
+            /** @enum {string} */
             relation_outcome?: "applied" | "denied" | "stale" | "cancelled" | "failed" | "expired";
             cycle?: components["schemas"]["BoardRelationCycle"];
             /**
@@ -5728,7 +5818,7 @@ export interface components {
             approval_outcome?: "allow_once" | "allow_in_session" | "denied" | "cancelled" | "failed" | "expired";
             /** @description The Turn resource (terminal events only). */
             turn?: components["schemas"]["Turn"];
-        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         UserInputOption: {
             /** @description Opaque option identifier. */
             id: string;
@@ -5798,7 +5888,23 @@ export interface components {
             source_result_id?: string;
             source_worker_id?: string;
         } & (unknown & unknown & unknown & unknown);
+        BoardArtifactPreview: {
+            /** @constant */
+            kind: "board_artifact";
+            preview_id: string;
+            project_id: string;
+            project_name: string;
+            agent_id: string;
+            agent_name: string;
+            /** @constant */
+            operation: "remove";
+            card: components["schemas"]["BoardCardReference"];
+            card_revision: number;
+            artifact: components["schemas"]["TaskArtifactReference"];
+            reason: string;
+        };
         ToolApprovalRequest: {
+            artifact_preview?: components["schemas"]["BoardArtifactPreview"];
             relation_preview?: components["schemas"]["BoardRelationPreview"];
             /** @description Runtime-issued request identifier. */
             id: string;
@@ -5819,9 +5925,9 @@ export interface components {
              * @enum {string}
              */
             status: "pending" | "answered" | "cancelled" | "failed" | "expired";
-        };
+        } & unknown;
         ToolApprovalAnswer: {
-            /** @description Exact preview being reviewed. Required for accepting a board edit and for either decision on a relation preview. */
+            /** @description Exact preview being reviewed. Required for accepting a board edit and for either decision on a relation or artifact preview. */
             preview_id?: string;
             /**
              * @description User decision for this pending call.
@@ -5830,6 +5936,9 @@ export interface components {
             decision: "allow_once" | "allow_in_session" | "deny";
         };
         ToolApprovalResolution: {
+            artifact_preview?: components["schemas"]["BoardArtifactPreview"];
+            /** @enum {unknown} */
+            artifact_outcome?: "applied" | "denied";
             relation_preview?: components["schemas"]["BoardRelationPreview"];
             /** @enum {string} */
             relation_outcome?: "applied" | "denied";
@@ -5844,7 +5953,7 @@ export interface components {
             edit_outcome?: "applied" | "denied";
             /** @description Created reusable approval, present only for allow_in_session. */
             approval_id?: string;
-        };
+        } & unknown;
         ToolApproval: {
             id: string;
             participant_id: string;
@@ -5916,10 +6025,10 @@ export interface components {
             /** @description Implementation name (e.g. python-mvp, rust-cluster). */
             implementation: string;
             /** @description MCP-integrations enables operator-managed MCP connections and requires integrations and agents. Agent-roles enables global roles and layered agent settings. Session-roles enables per-session role assignments that add to the agent's roles. Includes backend-model-catalog when model discovery is supported and agent-scope when workspace-bound agents are supported. Agent-system-information enables the read-only, session-scoped system information tools for opted-in Agents. Projects enables project management and project sessions. Project-kanban-board enables project board settings and card workflow. Task-session-links enables bidirectional task links and literal Take into chat and requires projects and project-kanban-board. Session-panel stores a per-session panel open state and tab, and delivers board.updated session events. Project-skill-catalog enables contextual Skill discovery. Catalog-name-sort enables optional name ordering for paginated directories. Memory enables entry management, contextual queries and live memory statistics. Built-in-documentation enables read-only packaging of the application's documentation through the existing Memory operations. Memory-scope-filter builds on memory and enables exact scope binding filters in list and search. Memory-write-v2 enables the versioned Memory write operations. Agent-memory-tools enables per-agent selection of built-in memory tools. User-input enables structured user input discovery, answer and dismissal. Tool-approvals enables durable pending requests, authenticated decisions, active approval listing and revocation, and per-call attribution. Stream-repetition-detection enables streamed repetition detection, the model.interrupted event, and the reserved /repeat conformance fixture. Openrouter-backend indicates support for configuring OpenRouter, including before any OpenRouter backend is configured. Opencode-backend indicates support for the OpenCode inference backend kind. Change-plans enables change plan review, decisions, audit reads, and session events. Change-plan-review adds structured proposals, advisory conflict previews, and full session plan history. Tool-call-labels attaches a short harness-resolved display label to tool calls and persists it with assistant messages. Subagent-delegation enables durable worker assignments, individual parent deliveries and assignment-level stop. */
-            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "task-result-history" | "task-run-skill" | "task-relations" | "task-session-links" | "project-board-edit-approval" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "openspec-artifact-references" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
+            capabilities: ("sessions" | "turns" | "turn-events-resume" | "backends" | "system-inventory" | "system-configuration" | "system-configuration-write" | "agents" | "agent-roles" | "session-roles" | "agent-scope" | "agent-system-information" | "backend-model-catalog" | "skills" | "disk-skills" | "built-in-skills" | "skill-references" | "catalog-name-sort" | "skill-installation" | "projects" | "session-project-move" | "project-kanban-board" | "task-result-history" | "task-run-skill" | "task-relations" | "task-artifact-references" | "task-session-links" | "project-board-edit-approval" | "project-board-runs" | "project-board-session-summaries" | "scenario-runs-ideas" | "scenario-runs-review" | "scenario-runs-debate" | "session-panel" | "openspec" | "openspec-artifact-references" | "project-skill-catalog" | "memory" | "built-in-documentation" | "memory-scope-filter" | "memory-write-v2" | "memory-permissions-v2" | "integrations" | "mcp-integrations" | "agent-memory-tools" | "agent-memory-save-events" | "user-input" | "tool-approvals" | "stream-repetition-detection" | "openrouter-backend" | "opencode-backend" | "change-plans" | "change-plan-review" | "change-plan-edits" | "tool-call-labels" | "session-commands" | "session-branching" | "subagent-delegation" | "session-backend-errors" | "multi-agent-chats" | "group-chat-mentions")[];
             /** @description Opaque active workspace ID. Present with agent-scope or projects. With projects it is nonnull. */
             active_workspace_id?: string | null;
-        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         /** @description Runtime component inventory and sanitized startup configuration snapshot. */
         Inventory: {
             /** @description The running storage implementation. */
@@ -10433,6 +10542,80 @@ export interface operations {
             };
             /** @description Source resource missing or unavailable. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listProjectBoardOpenSpecTasks: {
+        parameters: {
+            query: {
+                change: string;
+                archived: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Opaque workspace identifier. */
+                workspace_id: components["parameters"]["workspaceIdPath"];
+                /** @description Opaque project identifier. */
+                project_id: components["parameters"]["projectIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tasks linked to this exact change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "card_id": "card-1",
+                     *           "title": "Verify greeting",
+                     *           "column_id": "done",
+                     *           "roles": [
+                     *             "input",
+                     *             "result"
+                     *           ],
+                     *           "result_ids": [
+                     *             "result-1"
+                     *           ]
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ProjectBoardOpenSpecTasks"];
+                };
+            };
+            /** @description Missing, repeated, unknown or invalid query field (validation_error) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            401: components["responses"]["UnauthorizedProjectRequest"];
+            /** @description Unknown workspace, project or change, or unavailable board, OpenSpec or capability (workspace_not_found, project_not_found, project_board_unavailable, openspec_unavailable, or openspec_change_not_found) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description CLI unavailable or unsupported (openspec_cli_unavailable or openspec_version_unsupported) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

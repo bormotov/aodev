@@ -164,3 +164,17 @@ The scripted `conformance` backend supports JSON arguments for `/board-add`,
 and Take into chat. The group case uses `/slow` to keep one answer active while
 checking admission rejection. All tests use disposable boards and conversations
 and observe them through HTTP.
+
+### Task artifact references
+
+The task artifact suite requires `task-artifact-references` and the
+deterministic `conformance` backend. It submits normal agent turns with JSON
+arguments to `/board-add`, `/board-attach`, `/board-inspect`, `/board-take`,
+`/board-finish` and `/board-detach`. It reads the board, result history and
+reverse OpenSpec links, and answers input removal through the approval API.
+
+The archive case uses the disposable `task-artifact-archive-fixture` directory.
+It contains a current `archive-sample` with Tasks section `2` and an older
+unlinked archive of the same name. In this profile,
+`/tool conformance_archive_task_artifact move` moves that seeded change into
+the dated archive and creates a new current change of the same name.

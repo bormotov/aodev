@@ -1,0 +1,11 @@
+{
+  "items": [
+    {
+      "card_id": "card-1",
+      "title": "Verify greeting",
+      "column_id": "done",
+      "roles": ["input", "result"],
+      "result_ids": ["result-1"]
+    }
+  ]
+}

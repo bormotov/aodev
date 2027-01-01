@@ -785,7 +785,8 @@
         "session-roles",
         "task-result-history",
         "task-run-skill",
-        "task-relations"
+        "task-relations",
+        "task-artifact-references"
       ]
     }
   },

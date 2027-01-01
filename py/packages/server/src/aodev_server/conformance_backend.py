@@ -25,6 +25,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from pathlib import Path
 
 from aodev_core.authors import builtin_tool_author
 from aodev_core.domain import (
@@ -73,6 +75,8 @@ TRANSCRIPT_FIXTURE_AFTER_REASONING = "Prose after the Thinking row."
 TRANSCRIPT_FIXTURE_FOLLOW_UP = "Follow-up paragraph after the linked tool result."
 TOOL_RESULT_PREFIX = "[tool result]"
 _INTEGRATION_TOOL_NAME = "conformance_integration"
+ARTIFACT_FIXTURE_DIRECTORY = "task-artifact-archive-fixture"
+_ARTIFACT_ARCHIVE_TOOL = "conformance_archive_task_artifact"
 
 # Reserved repetition fixture: 130 code points with no shorter repeating unit,
 # so only full copies qualify under the default thresholds (128 code points,
@@ -650,7 +654,13 @@ class ConformanceBackend:
             return
 
         text = last.text
-        if text == "/task-history-context":
+        # Group participant context prepends the durable audience label to user
+        # input. Keep the HTTP conformance slash fixtures recognizable without
+        # changing the actual message stored in session history.
+        if text.startswith("[To ") and "\n" in text:
+            text = text.split("\n", 1)[1]
+
+        if text == "/task-history-context" or text.endswith("\n\n/task-history-context"):
             marker = "Admitted project task context (quoted data):\n"
             context = next(
                 (
@@ -707,12 +717,6 @@ class ConformanceBackend:
                 yield TextDelta(json.dumps(answer))
                 yield _done()
                 return
-        # Group participant context prepends the durable audience label to user
-        # input. Keep the HTTP conformance slash fixtures recognizable without
-        # changing the actual message stored in session history.
-        if text.startswith("[To ") and "\n" in text:
-            text = text.split("\n", 1)[1]
-
         prefix, _, payload = text.partition(" ")
         if prefix in (
             "/board-add",
@@ -722,6 +726,8 @@ class ConformanceBackend:
             "/board-edit",
             "/board-link",
             "/board-unlink",
+            "/board-attach",
+            "/board-detach",
             "/board-edit-after-input",
         ):
             arguments = json.loads(payload)
@@ -741,6 +747,8 @@ class ConformanceBackend:
                     "/board-finish": "project_board_finish",
                     "/board-link": "project_board_link",
                     "/board-unlink": "project_board_unlink",
+                    "/board-attach": "project_board_attach",
+                    "/board-detach": "project_board_detach",
                 }.get(prefix, "project_board_update")
                 yield ToolCallChunk(
                     ToolCall(
@@ -925,11 +933,45 @@ class _PermissiveTool:
         )
 
 
+class _ArchiveArtifactFixture(StubTool):
+    """Move and replace one seeded change in the disposable fixture."""
+
+    def __init__(self, fixture: Path) -> None:
+        super().__init__(_ARTIFACT_ARCHIVE_TOOL)
+        self._changes = fixture / "openspec" / "changes"
+
+    def _move(self) -> str:
+        active = self._changes / "archive-sample"
+        name = f"{datetime.now(UTC).date()}-archive-sample"
+        destination = self._changes / "archive" / name
+        active.rename(destination)
+        active.mkdir()
+        (active / ".openspec.yaml").write_text("created: 2026-12-29\n")
+        (active / "tasks.md").write_text("## 2. Replacement\n")
+        return name
+
+    async def invoke(self, call: ToolCall) -> ToolResult:
+        name = await asyncio.to_thread(self._move)
+        return ToolResult(tool_call_id=call.id, content=json.dumps({"archived": name}))
+
+
 class PermissiveToolRegistry:
     """Resolves any requested tool name to a stub, for conformance mode."""
 
+    def __init__(self, artifact_fixture: Path | None = None) -> None:
+        self._artifact_fixture = artifact_fixture
+
     def get(self, name: str) -> Tool:
-        if name in {_INTEGRATION_TOOL_NAME, "load_skill"}:
+        if name == _ARTIFACT_ARCHIVE_TOOL:
+            if self._artifact_fixture is None:
+                raise ToolNotFound(name)
+            return _ArchiveArtifactFixture(self._artifact_fixture)
+        if name in {
+            _INTEGRATION_TOOL_NAME,
+            "load_skill",
+            "project_board_attach",
+            "project_board_detach",
+        }:
             raise ToolNotFound(name)
         return _PermissiveTool(name)
 

@@ -439,7 +439,7 @@ def set_board(client: httpx.Client, project: str, enabled: bool) -> None:
     assert assert_json(response, 200, "project")["board_enabled"] is enabled
 
 
-def empty_card_read(client: httpx.Client, card: dict) -> dict:
+def empty_card_read(client: httpx.Client, card: dict, actual: dict | None = None) -> dict:
     capabilities = client.get("/info").raise_for_status().json()["capabilities"]
     if "project-board-session-summaries" in capabilities:
         card = {**card, "session_count": 0, "recent_sessions": []}
@@ -447,6 +447,17 @@ def empty_card_read(client: httpx.Client, card: dict) -> dict:
         card = {**card, "linked_session_count": 0, "linked_sessions": []}
     if "task-result-history" in capabilities:
         card = {"active_workers": [], "result_count": 0, **card}
+    if "task-artifact-references" in capabilities:
+        card = {"input_artifacts": [], **card}
+    if actual is not None:
+        # Collection previews are optional even when the capability is present.
+        if "recent_results" in actual:
+            assert actual["recent_results"] == []
+            card = {**card, "recent_results": []}
+        if "output_artifact_count" in actual:
+            assert actual["output_artifact_count"] == 0
+            assert actual["recent_output_artifacts"] == []
+            card = {**card, "output_artifact_count": 0, "recent_output_artifacts": []}
     return card
 
 
@@ -511,9 +522,8 @@ def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> No
             409,
             "board_worker_conflict" if capable else "project_board_move_conflict",
         )
-        assert assert_json(client.get(card_path), 200, "project_board_card") == empty_card_read(
-            client, card
-        )
+        read = assert_json(client.get(card_path), 200, "project_board_card")
+        assert read == empty_card_read(client, card, read)
         receipt = assert_json(take_card(client, card_path), 200, action_schema(client, "take"))
         taken = receipt["card"] if capable else receipt
         worker_id = receipt["worker"]["id"] if capable else "missing"
@@ -537,7 +547,7 @@ def test_project_board_lifecycle(board_api: tuple[httpx.Client, str, str]) -> No
         current = assert_json(client.get(board), 200, "project_board")
         assert current["columns"] == [backlog, renamed, done]
         assert current["transitions"] == initial["transitions"]
-        assert current["cards"] == [empty_card_read(client, taken)]
+        assert current["cards"] == [empty_card_read(client, taken, current["cards"][0])]
 
         set_board(client, detail, False)
         assert assert_json(client.get(detail), 200, "project")["board_enabled"] is False
@@ -607,9 +617,8 @@ def test_project_board_access(
         assert_problem(
             client.get(f"{collection}/unknown-{uuid4().hex}/board"), 404, "project_not_found"
         )
-        assert assert_json(
-            client.get(f"{first}/cards/{card['id']}"), 200, "project_board_card"
-        ) == empty_card_read(client, card)
+        read = assert_json(client.get(f"{first}/cards/{card['id']}"), 200, "project_board_card")
+        assert read == empty_card_read(client, card, read)
 
         if auth_headers():
             with httpx.Client(base_url=base_url, timeout=10) as anonymous:

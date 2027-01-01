@@ -18,9 +18,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApi } from "../../api/client";
 import type { components } from "../../api/schema";
+import { resolveRoute } from "../../app/routes";
 import type { ConnectionInfo } from "../connection/Connection";
 import { BoardTab } from "../panel/BoardTab";
 import type {
+  BoardArtifact,
   BoardCard,
   BoardCardResult,
   BoardSnapshot,
@@ -327,7 +329,7 @@ it("renders active workers, group rosters, stalled warnings and historical taker
   expect(within(stalled).queryByRole("button", { name: "Finish" })).toBeNull();
   expect(within(stalled).getByRole("button", { name: "Take" })).toBeEnabled();
   expect(
-    within(stalled).getByRole("button", { name: "Results (2)" }),
+    within(stalled).getByRole("button", { name: "Results" }),
   ).toBeVisible();
 
   const parallel = screen.getByRole("article", { name: "Parallel work" });
@@ -445,7 +447,7 @@ it("shows the same workers, stall warning and shared Finish dialog on the compac
   expect(screen.getByRole("alert")).toHaveTextContent("No active workers");
   fireEvent.click(screen.getByRole("button", { name: "2 active workers" }));
   expect(screen.getByText(/First, Second, Third/)).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Results (1)" }));
+  fireEvent.click(screen.getByTitle("Results (1)"));
   expect(await screen.findByText("Compact history entry")).toBeVisible();
   const finish = screen.getAllByRole("button", { name: "Finish" });
   expect(finish[0]).toHaveClass("btn-primary");
@@ -885,7 +887,7 @@ it("expands newest-first results with pagination, attribution, documents and una
   });
   await screen.findByRole("article", { name: "History card" });
   expect(requests).toHaveLength(0);
-  fireEvent.click(screen.getByRole("button", { name: "Results (3)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Results" }));
   expect(await screen.findByText("Loading results…")).toBeVisible();
   expect(requests).toHaveLength(1);
   await act(async () => {
@@ -1031,7 +1033,7 @@ it("shows loading, retry and empty states for results and refreshes them after F
     return undefined;
   });
   await screen.findByRole("article", { name: "Live results" });
-  fireEvent.click(screen.getByRole("button", { name: "Results (0)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Results" }));
   expect(await screen.findByText("Could not load results.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("No results yet.")).toBeVisible();
@@ -1049,7 +1051,7 @@ it("shows loading, retry and empty states for results and refreshes them after F
   );
   expect(await screen.findByText("Fresh result")).toBeVisible();
   expect(resultCalls).toBeGreaterThanOrEqual(3);
-  expect(screen.getByRole("button", { name: "Results (1)" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Results" })).toBeVisible();
 });
 
 it("keeps Results independent from linked sessions and previous run history", async () => {
@@ -1144,7 +1146,7 @@ it("keeps Results independent from linked sessions and previous run history", as
   const article = await screen.findByRole("article", {
     name: "History card",
   });
-  fireEvent.click(within(article).getByRole("button", { name: "Results (1)" }));
+  fireEvent.click(within(article).getByRole("button", { name: "Results" }));
   expect(await screen.findByText("History stays visible")).toBeVisible();
   await userEvent.click(
     within(article).getByRole("button", {
@@ -1152,10 +1154,10 @@ it("keeps Results independent from linked sessions and previous run history", as
     }),
   );
   await userEvent.click(
-    await screen.findByRole("menuitem", { name: "Linked sessions" }),
+    await screen.findByRole("menuitem", { name: "Sessions" }),
   );
   const linked = await within(article).findByRole("region", {
-    name: "Linked sessions",
+    name: "Sessions",
   });
   expect(
     await within(linked).findByRole("link", { name: /Linked chat/ }),
@@ -1203,7 +1205,7 @@ it("refreshes visible workers and open results on focus", async () => {
     return undefined;
   });
   const article = await screen.findByRole("article", { name: "Fresh card" });
-  fireEvent.click(within(article).getByRole("button", { name: "Results (1)" }));
+  fireEvent.click(within(article).getByRole("button", { name: "Results" }));
   expect(await screen.findByText("Before focus")).toBeVisible();
   refreshed = true;
   board.cards[0] = {
@@ -1252,4 +1254,846 @@ it("uses the v2 Take into chat route on a supporting compact board", async () =>
   await waitFor(() => expect(takes).toHaveLength(1));
   expect(takes[0]).toMatchObject({ session_id: "s1" });
   expect(takes[0].request_id).toMatch(/^[a-f0-9]+$/);
+});
+
+type ResultPreview = NonNullable<BoardCard["recent_results"]>[number];
+type OutputPreview = NonNullable<BoardCard["recent_output_artifacts"]>[number];
+
+const artifact = (patch: Partial<BoardArtifact> = {}): BoardArtifact => ({
+  id: "artifact-1",
+  kind: "openspec",
+  reference: {
+    change: "add-greeting",
+    archived: false,
+    artifact: "tasks",
+    section: "2",
+  },
+  created_at: "2026-12-27T12:00:00Z",
+  status: "available",
+  ...patch,
+});
+
+const resultPreview = (
+  id: string,
+  patch: Partial<ResultPreview> = {},
+): ResultPreview => ({
+  id,
+  created_at: "2026-12-27T12:00:00Z",
+  outcome: "completed",
+  summary_excerpt: `Summary ${id}`,
+  ...patch,
+});
+
+const outputPreview = (
+  id: string,
+  resultId = "r1",
+  patch: Partial<BoardArtifact> = {},
+): OutputPreview => ({
+  result_id: resultId,
+  artifact: artifact({ id, ...patch }),
+});
+
+it("adopts the shared session row in the compact view with activity priority and lazy expansion", async () => {
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Session card",
+      linked_session_count: 5,
+      linked_sessions: [
+        {
+          session_id: "idle",
+          available: true,
+          latest_at: "2026-12-27T12:00:00Z",
+          origins: ["run"],
+          title: "Idle chat",
+          active_turn_id: null,
+          waiting_for_user: false,
+        },
+        {
+          session_id: "deleted",
+          available: false,
+          latest_at: "2026-12-27T12:00:00Z",
+          origins: ["run"],
+        },
+        {
+          session_id: "waiting",
+          available: true,
+          latest_at: "2026-12-27T12:00:00Z",
+          origins: ["take"],
+          title: "Waiting chat",
+          active_turn_id: "turn",
+          waiting_for_user: true,
+        },
+      ],
+    }),
+  ]);
+  const sessionsPath = `${boardPath}/cards/card/sessions`;
+  const { fetch } = setupPanel(
+    board,
+    (request, url) => {
+      if (request.method === "GET" && url.pathname === sessionsPath)
+        return Response.json({ items: [], next_cursor: null });
+      return undefined;
+    },
+    ["project-kanban-board", "task-result-history", "task-session-links"],
+  );
+  await screen.findByRole("heading", { name: "Session card" });
+  const previews = [
+    ...document.querySelectorAll<HTMLElement>(".board-session-preview"),
+  ];
+  expect(previews).toHaveLength(3);
+  expect(previews[0]).toHaveAttribute("href", "#/sessions/waiting");
+  expect(previews[1]).toHaveAttribute("href", "#/sessions/idle");
+  expect(previews[2]).toBeDisabled();
+  expect(previews[2]).toHaveAttribute(
+    "title",
+    expect.stringContaining("Chat unavailable"),
+  );
+  const overflow = screen.getByRole("button", {
+    name: "Show sessions (+2)",
+  });
+  expect(overflow).toHaveAttribute("title", "Show sessions (+2)");
+  expect(overflow).toHaveAttribute("aria-expanded", "false");
+  const sessionCalls = () =>
+    fetch.mock.calls.filter(
+      ([request]) => new URL(request.url).pathname === sessionsPath,
+    ).length;
+  expect(sessionCalls()).toBe(0);
+  await userEvent.click(overflow);
+  expect(overflow).toHaveAttribute("aria-expanded", "true");
+  expect(await screen.findByRole("region", { name: "Sessions" })).toBeVisible();
+  await waitFor(() => expect(sessionCalls()).toBe(1));
+  await userEvent.click(screen.getByRole("button", { name: "Sessions" }));
+  expect(overflow).toHaveAttribute("aria-expanded", "false");
+});
+
+it("renders independent result text and output previews with their own overflow controls", async () => {
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Preview card",
+      result_count: 4,
+      recent_results: [
+        resultPreview("r3", {
+          created_at: "2026-12-27T15:00:00Z",
+          summary_excerpt: "Newest summary",
+          author: author(),
+        }),
+        resultPreview("r2", {
+          created_at: "2026-12-27T14:00:00Z",
+          outcome: "failed",
+          summary_excerpt: undefined,
+        }),
+        resultPreview("r1", {
+          created_at: "2026-12-27T13:00:00Z",
+          outcome: "cancelled",
+          summary_excerpt: "Older summary",
+          worker: humanWorker,
+        }),
+      ],
+      output_artifact_count: 5,
+      recent_output_artifacts: [
+        outputPreview("o1", "r3"),
+        outputPreview("o2", "r3", {
+          reference: {
+            change: "add-greeting",
+            archived: false,
+            artifact: "design",
+          },
+        }),
+        outputPreview("o3", "r2", {
+          reference: {
+            change: "old-change",
+            archived: true,
+            artifact: "proposal",
+          },
+          status: "unavailable",
+        }),
+      ],
+      input_artifacts: [
+        artifact({
+          id: "input",
+          reference: {
+            change: "input-change",
+            archived: false,
+            artifact: "proposal",
+          },
+        }),
+      ],
+    }),
+  ]);
+  const resultsPath = `${boardPath}/cards/card/results`;
+  const { fetch } = setupPanel(
+    board,
+    (request, url) => {
+      if (request.method === "GET" && url.pathname === resultsPath)
+        return Response.json({
+          items: [result({ summary: "Full history entry" })],
+          next_cursor: null,
+        });
+      return undefined;
+    },
+    ["project-kanban-board", "task-result-history", "task-artifact-references"],
+  );
+  await screen.findByRole("heading", { name: "Preview card" });
+  expect(document.querySelectorAll(".board-result-preview")).toHaveLength(3);
+  expect(document.querySelectorAll(".board-output-preview")).toHaveLength(3);
+  const newest = screen.getByRole("button", { name: /Newest summary/ });
+  expect(newest).toHaveAttribute(
+    "title",
+    expect.stringContaining("By Human human-1"),
+  );
+  expect(newest).toHaveAttribute(
+    "title",
+    expect.stringContaining("12/27/2026"),
+  );
+  expect(screen.getByRole("button", { name: /Failed/ })).toHaveAttribute(
+    "title",
+    expect.stringContaining("Failed"),
+  );
+  expect(screen.getByRole("button", { name: /Older summary/ })).toHaveAttribute(
+    "title",
+    expect.stringContaining("Worked on by Human human-1 · Take"),
+  );
+  expect(
+    screen.getByRole("link", { name: /add-greeting · Tasks · Section 2/ }),
+  ).toHaveAttribute(
+    "href",
+    "#/sessions/s1/panel/openspec/changes/add-greeting/tasks/2",
+  );
+  const unavailable = screen.getByRole("button", {
+    name: /old-change · Proposal · Archived · Unavailable/,
+  });
+  expect(unavailable).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Artifacts (1)" })).toBeVisible();
+  const resultsCalls = () =>
+    fetch.mock.calls.filter(
+      ([request]) => new URL(request.url).pathname === resultsPath,
+    ).length;
+  expect(resultsCalls()).toBe(0);
+
+  const texts = screen.getByRole("button", {
+    name: "Show result texts (+1)",
+  });
+  const outputs = screen.getByRole("button", {
+    name: "Show output artifacts (+2)",
+  });
+  expect(texts).toHaveAttribute("title", "Show result texts (+1)");
+  expect(outputs).toHaveAttribute("title", "Show output artifacts (+2)");
+  await userEvent.click(texts);
+  expect(screen.getByRole("region", { name: "Result texts" })).toBeVisible();
+  expect(await screen.findByText("Full history entry")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Output artifacts" })).toBeNull();
+  await userEvent.click(outputs);
+  expect(
+    screen.getByRole("region", { name: "Output artifacts" }),
+  ).toBeVisible();
+  expect(screen.getByRole("region", { name: "Result texts" })).toBeVisible();
+  await waitFor(() => expect(resultsCalls()).toBe(1));
+  await userEvent.click(texts);
+  expect(screen.queryByRole("region", { name: "Result texts" })).toBeNull();
+  expect(
+    screen.getByRole("region", { name: "Output artifacts" }),
+  ).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Results" }));
+  expect(screen.getByText("Full history entry")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Output artifacts" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Results" }));
+  expect(
+    screen.getByRole("region", { name: "Output artifacts" }),
+  ).toBeVisible();
+  expect(resultsCalls()).toBe(1);
+});
+
+it.each([
+  {
+    label: "result texts",
+    patch: {
+      result_count: 4,
+      recent_results: [
+        resultPreview("r3"),
+        resultPreview("r2"),
+        resultPreview("r1"),
+      ],
+      output_artifact_count: 3,
+      recent_output_artifacts: [
+        outputPreview("o1"),
+        outputPreview("o2"),
+        outputPreview("o3"),
+      ],
+    },
+    shown: "Show result texts (+1)",
+    absent: "Show output artifacts",
+  },
+  {
+    label: "output artifacts",
+    patch: {
+      result_count: 2,
+      recent_results: [resultPreview("r2"), resultPreview("r1")],
+      output_artifact_count: 4,
+      recent_output_artifacts: [
+        outputPreview("o1"),
+        outputPreview("o2"),
+        outputPreview("o3"),
+      ],
+    },
+    shown: "Show output artifacts (+1)",
+    absent: "Show result texts",
+  },
+])("shows only the $label overflow control", async ({
+  patch,
+  shown,
+  absent,
+}) => {
+  const board = makeBoard([
+    makeCard({ id: "card", title: "One group", ...patch }),
+  ]);
+  setupPanel(board, () => undefined);
+  await screen.findByRole("heading", { name: "One group" });
+  expect(screen.getByRole("button", { name: shown })).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: new RegExp(`^${absent}`) }),
+  ).toBeNull();
+});
+
+it("keeps input artifacts in the Artifacts section without output paperclips", async () => {
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Inputs only",
+      result_count: 1,
+      recent_results: [resultPreview("r1")],
+      output_artifact_count: 0,
+      recent_output_artifacts: [],
+      input_artifacts: [
+        artifact({
+          id: "input",
+          reference: {
+            change: "input-change",
+            archived: false,
+            artifact: "proposal",
+          },
+        }),
+      ],
+    }),
+  ]);
+  setupPanel(board, () => undefined, [
+    "project-kanban-board",
+    "task-result-history",
+    "task-artifact-references",
+  ]);
+  await screen.findByRole("heading", { name: "Inputs only" });
+  expect(document.querySelectorAll(".board-output-preview")).toHaveLength(0);
+  expect(
+    screen.queryByRole("button", { name: /Show output artifacts/ }),
+  ).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Artifacts (1)" }));
+  expect(
+    await screen.findByRole("link", { name: /input-change/ }),
+  ).toBeVisible();
+});
+
+it("keeps the count Results toggle and lazy history for older responses", async () => {
+  const board = makeBoard([
+    makeCard({ id: "card", title: "Older card", result_count: 2 }),
+  ]);
+  const resultsPath = `${boardPath}/cards/card/results`;
+  const { fetch } = setupPanel(board, (request, url) => {
+    if (request.method === "GET" && url.pathname === resultsPath)
+      return Response.json({
+        items: [result({ summary: "Older history" })],
+        next_cursor: null,
+      });
+    return undefined;
+  });
+  await screen.findByRole("heading", { name: "Older card" });
+  expect(document.querySelector(".board-result-preview")).toBeNull();
+  expect(document.querySelector(".board-output-preview")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
+  const resultsCalls = () =>
+    fetch.mock.calls.filter(
+      ([request]) => new URL(request.url).pathname === resultsPath,
+    ).length;
+  expect(resultsCalls()).toBe(0);
+  await userEvent.click(screen.getByRole("button", { name: "Results" }));
+  expect(await screen.findByText("Older history")).toBeVisible();
+  expect(resultsCalls()).toBe(1);
+});
+
+it("shares one lazy history query between the text and output disclosures", async () => {
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Shared previews",
+      result_count: 4,
+      recent_results: [
+        resultPreview("r3"),
+        resultPreview("r2"),
+        resultPreview("r1"),
+      ],
+      output_artifact_count: 5,
+      recent_output_artifacts: [
+        outputPreview("o1", "r3"),
+        outputPreview("o2", "r3"),
+        outputPreview("o3", "r2"),
+      ],
+    }),
+  ]);
+  const resultsPath = `${cardPath}/results`;
+  let calls = 0;
+  setupPanel(
+    board,
+    (request, url) => {
+      if (request.method === "GET" && url.pathname === resultsPath) {
+        calls += 1;
+        return Response.json({
+          items: [
+            result({
+              id: "r3",
+              summary: "Newest history text",
+              author: author(),
+              output_artifacts: [artifact({ id: "out-a" })],
+            }),
+            result({
+              id: "r2",
+              outcome: "failed",
+              created_at: "2026-12-27T13:00:00Z",
+              summary: "Failed history text",
+              output_artifacts: [
+                artifact({
+                  id: "out-b",
+                  reference: {
+                    change: "old-change",
+                    archived: true,
+                    artifact: "design",
+                  },
+                }),
+              ],
+            }),
+          ],
+          next_cursor: null,
+        });
+      }
+      return undefined;
+    },
+    ["project-kanban-board", "task-result-history", "task-artifact-references"],
+  );
+  await screen.findByRole("heading", { name: "Shared previews" });
+  expect(calls).toBe(0);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Show result texts (+1)" }),
+  );
+  const texts = screen.getByRole("region", { name: "Result texts" });
+  expect(await within(texts).findByText("Newest history text")).toBeVisible();
+  expect(within(texts).getByText("Failed history text")).toBeVisible();
+  expect(within(texts).getByText("Failed")).toBeVisible();
+  expect(within(texts).getByText("By Human human-1")).toBeVisible();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Show output artifacts (+2)" }),
+  );
+  const outputs = screen.getByRole("region", { name: "Output artifacts" });
+  expect(texts).toBeVisible();
+  expect(
+    await within(outputs).findByRole("link", { name: /add-greeting/ }),
+  ).toBeVisible();
+  expect(
+    within(outputs).getByRole("link", { name: /old-change/ }),
+  ).toBeVisible();
+  expect(
+    within(outputs).getAllByText(/By Human human-1/).length,
+  ).toBeGreaterThan(0);
+  expect(calls).toBe(1);
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Show result texts (+1)" }),
+  );
+  expect(screen.queryByRole("region", { name: "Result texts" })).toBeNull();
+  expect(
+    screen.getByRole("region", { name: "Output artifacts" }),
+  ).toBeVisible();
+  expect(calls).toBe(1);
+});
+
+it("restores both filtered lists from the shared cache after the full history", async () => {
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Restored previews",
+      result_count: 4,
+      recent_results: [
+        resultPreview("r3"),
+        resultPreview("r2"),
+        resultPreview("r1"),
+      ],
+      output_artifact_count: 3,
+      recent_output_artifacts: [
+        outputPreview("o1", "r3"),
+        outputPreview("o2", "r3"),
+      ],
+    }),
+  ]);
+  const resultsPath = `${cardPath}/results`;
+  let calls = 0;
+  setupPanel(
+    board,
+    (request, url) => {
+      if (request.method === "GET" && url.pathname === resultsPath) {
+        calls += 1;
+        const cursor = url.searchParams.get("cursor");
+        return cursor
+          ? Response.json({
+              items: [result({ id: "r2", summary: "Second page text" })],
+              next_cursor: null,
+            })
+          : Response.json({
+              items: [
+                result({
+                  id: "r3",
+                  summary: "First page text",
+                  output_artifacts: [artifact({ id: "out-page-1" })],
+                }),
+              ],
+              next_cursor: "p2",
+            });
+      }
+      return undefined;
+    },
+    ["project-kanban-board", "task-result-history", "task-artifact-references"],
+  );
+  await screen.findByRole("heading", { name: "Restored previews" });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Show result texts (+1)" }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Show output artifacts (+1)" }),
+  );
+  expect(await screen.findByText("First page text")).toBeVisible();
+  expect(calls).toBe(1);
+  await userEvent.click(screen.getByRole("button", { name: "Results" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Load more results" }),
+  );
+  expect(await screen.findByText("Second page text")).toBeVisible();
+  expect(calls).toBe(2);
+  await userEvent.click(screen.getByRole("button", { name: "Results" }));
+
+  const texts = screen.getByRole("region", { name: "Result texts" });
+  expect(within(texts).getByText("First page text")).toBeVisible();
+  expect(within(texts).getByText("Second page text")).toBeVisible();
+  const outputs = screen.getByRole("region", { name: "Output artifacts" });
+  expect(
+    within(outputs).getByRole("link", { name: /add-greeting/ }),
+  ).toBeVisible();
+  expect(calls).toBe(2);
+});
+
+it("keeps Load more reachable across pages with no matching texts or outputs", async () => {
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Sparse previews",
+      result_count: 4,
+      recent_results: [
+        resultPreview("r3"),
+        resultPreview("r2"),
+        resultPreview("r1"),
+      ],
+      output_artifact_count: 4,
+      recent_output_artifacts: [outputPreview("o1", "r3")],
+    }),
+  ]);
+  const resultsPath = `${cardPath}/results`;
+  setupPanel(
+    board,
+    (request, url) => {
+      if (request.method === "GET" && url.pathname === resultsPath) {
+        const cursor = url.searchParams.get("cursor");
+        return cursor
+          ? Response.json({
+              items: [
+                result({
+                  id: "r2",
+                  summary: "Found on the later page",
+                  output_artifacts: [artifact({ id: "out-late" })],
+                }),
+              ],
+              next_cursor: null,
+            })
+          : Response.json({ items: [], next_cursor: "p2" });
+      }
+      return undefined;
+    },
+    ["project-kanban-board", "task-result-history", "task-artifact-references"],
+  );
+  await screen.findByRole("heading", { name: "Sparse previews" });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Show result texts (+1)" }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Show output artifacts (+3)" }),
+  );
+  const texts = screen.getByRole("region", { name: "Result texts" });
+  const outputs = screen.getByRole("region", { name: "Output artifacts" });
+  expect(
+    await within(texts).findByText(
+      "No result texts in the loaded results yet.",
+    ),
+  ).toBeVisible();
+  expect(
+    within(outputs).getByText("No output artifacts in the loaded results yet."),
+  ).toBeVisible();
+  expect(
+    within(texts).getByRole("button", { name: "Load more results" }),
+  ).toBeVisible();
+  await userEvent.click(
+    within(outputs).getByRole("button", { name: "Load more results" }),
+  );
+  expect(
+    await within(texts).findByText("Found on the later page"),
+  ).toBeVisible();
+  expect(
+    within(outputs).getByRole("link", { name: /add-greeting/ }),
+  ).toBeVisible();
+  expect(within(texts).getByText("End of results.")).toBeVisible();
+  expect(within(outputs).getByText("End of results.")).toBeVisible();
+  expect(
+    within(texts).queryByRole("button", { name: "Load more results" }),
+  ).toBeNull();
+});
+
+it("retries a failed shared history request from a filtered list", async () => {
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Retried previews",
+      result_count: 4,
+      recent_results: [
+        resultPreview("r3"),
+        resultPreview("r2"),
+        resultPreview("r1"),
+      ],
+    }),
+  ]);
+  const resultsPath = `${cardPath}/results`;
+  let calls = 0;
+  setupPanel(board, (request, url) => {
+    if (request.method === "GET" && url.pathname === resultsPath) {
+      calls += 1;
+      if (calls === 1)
+        return jsonProblem(503, "server_error", "Temporarily unavailable");
+      return Response.json({
+        items: [result({ summary: "Recovered history" })],
+        next_cursor: null,
+      });
+    }
+    return undefined;
+  });
+  await screen.findByRole("heading", { name: "Retried previews" });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Show result texts (+1)" }),
+  );
+  expect(await screen.findByText("Could not load results.")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Recovered history")).toBeVisible();
+  expect(calls).toBe(2);
+});
+
+it.each([
+  "project",
+  "panel",
+] as const)("opens history from a sheet and focuses exactly that result in the %s view", async (view) => {
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Focused previews",
+      result_count: 3,
+      recent_results: [
+        resultPreview("r3"),
+        resultPreview("r2"),
+        resultPreview("r1"),
+      ],
+    }),
+  ]);
+  const resultsPath = `${cardPath}/results`;
+  const handler = (request: Request, url: URL) => {
+    if (request.method !== "GET" || url.pathname !== resultsPath)
+      return undefined;
+    const cursor = url.searchParams.get("cursor");
+    return cursor
+      ? Response.json({
+          items: [result({ id: "r1", summary: "Older target" })],
+          next_cursor: null,
+        })
+      : Response.json({
+          items: [result({ id: "r3", summary: "Newest entry" })],
+          next_cursor: "p2",
+        });
+  };
+  if (view === "project") setupProject(board, handler);
+  else setupPanel(board, handler);
+  const sheet = await screen.findByRole("button", { name: /Summary r1/ });
+  sheet.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(await screen.findByText("Older target")).toBeVisible();
+  await waitFor(() =>
+    expect(document.activeElement).toHaveTextContent("Older target"),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Results" }));
+  expect(screen.getByRole("button", { name: "Results" })).toHaveFocus();
+});
+
+it("offers a refresh instead of focusing a different result when a sheet target is stale", async () => {
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Stale previews",
+      result_count: 2,
+      recent_results: [resultPreview("new"), resultPreview("gone")],
+    }),
+  ]);
+  const resultsPath = `${cardPath}/results`;
+  let refreshed = false;
+  setupPanel(board, (request, url) => {
+    if (request.method !== "GET" || url.pathname !== resultsPath)
+      return undefined;
+    const cursor = url.searchParams.get("cursor");
+    if (cursor)
+      return Response.json({
+        items: refreshed ? [] : [result({ id: "old", summary: "Unrelated" })],
+        next_cursor: null,
+      });
+    return Response.json({
+      items: refreshed
+        ? [result({ id: "gone", summary: "Back again" })]
+        : [result({ id: "new", summary: "Other result" })],
+      next_cursor: refreshed ? null : "p2",
+    });
+  });
+  await screen.findByRole("heading", { name: "Stale previews" });
+  await userEvent.click(screen.getByRole("button", { name: /Summary gone/ }));
+  expect(
+    await screen.findByText(
+      "This result is no longer in the history. Refresh to look for it again.",
+    ),
+  ).toBeVisible();
+  expect(document.activeElement).not.toHaveTextContent("Unrelated");
+  refreshed = true;
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Back again")).toBeVisible();
+  await waitFor(() =>
+    expect(document.activeElement).toHaveTextContent("Back again"),
+  );
+});
+
+it.each([
+  { view: "project", prefix: "#/projects/p/openspec" },
+  { view: "panel", prefix: "#/sessions/s1/panel/openspec" },
+] as const)("routes paperclips to the exact OpenSpec selection in the $view view", async ({
+  view,
+  prefix,
+}) => {
+  window.history.replaceState(
+    null,
+    "",
+    view === "project" ? "#/projects/p/board" : "#/sessions/s1/panel/board",
+  );
+  const board = makeBoard([
+    makeCard({
+      id: "card",
+      title: "Paperclip card",
+      result_count: 1,
+      recent_results: [resultPreview("r1")],
+      output_artifact_count: 3,
+      recent_output_artifacts: [
+        outputPreview("o1", "r1"),
+        outputPreview("o2", "r1", {
+          reference: {
+            change: "2026-01-01-old-change",
+            archived: true,
+            artifact: "proposal",
+          },
+        }),
+        outputPreview("o5", "r1", {
+          reference: {
+            change: "add-greeting",
+            archived: false,
+            artifact: "specs",
+            capability: "project-kanban-board",
+          },
+        }),
+      ],
+    }),
+    makeCard({
+      id: "disabled-card",
+      title: "Disabled paperclips",
+      output_artifact_count: 2,
+      recent_output_artifacts: [
+        outputPreview("o3", "r1", { status: "unavailable" }),
+        outputPreview("o4", "r1", { status: "ambiguous" }),
+      ],
+    }),
+  ]);
+  if (view === "project")
+    setupProject(board, () => undefined, [
+      "project-kanban-board",
+      "task-result-history",
+      "task-artifact-references",
+    ]);
+  else
+    setupPanel(board, () => undefined, [
+      "project-kanban-board",
+      "task-result-history",
+      "task-artifact-references",
+    ]);
+  await screen.findByRole("heading", { name: "Paperclip card" });
+  const current = screen.getByRole("link", {
+    name: /add-greeting · Tasks · Section 2/,
+  });
+  expect(current).toHaveAttribute(
+    "href",
+    `${prefix}/changes/add-greeting/tasks/2`,
+  );
+  expect(
+    screen.getByRole("link", {
+      name: /add-greeting · Specs · project-kanban-board/,
+    }),
+  ).toHaveAttribute(
+    "href",
+    `${prefix}/changes/add-greeting/specs/project-kanban-board`,
+  );
+  const archived = screen.getByRole("link", { name: /old-change/ });
+  expect(archived).toHaveAttribute(
+    "href",
+    `${prefix}/archive/2026-01-01-old-change/proposal`,
+  );
+  expect(resolveRoute(archived.getAttribute("href") ?? "")).toMatchObject({
+    changeName: "2026-01-01-old-change",
+    archived: true,
+    artifact: "proposal",
+  });
+  const unavailable = screen.getByRole("button", { name: /· Unavailable/ });
+  expect(unavailable).toBeDisabled();
+  expect(unavailable).toHaveAttribute(
+    "title",
+    expect.stringContaining("Unavailable"),
+  );
+  const ambiguous = screen.getByRole("button", { name: /· Ambiguous/ });
+  expect(ambiguous).toBeDisabled();
+  expect(ambiguous).toHaveAttribute(
+    "title",
+    expect.stringContaining("Ambiguous"),
+  );
+
+  current.focus();
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(window.location.hash).toBe(`${prefix}/changes/add-greeting/tasks/2`),
+  );
+  window.history.back();
+  await waitFor(() =>
+    expect(window.location.hash).toBe(
+      view === "project" ? "#/projects/p/board" : "#/sessions/s1/panel/board",
+    ),
+  );
 });

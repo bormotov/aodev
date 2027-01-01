@@ -4,18 +4,66 @@
   "title": "ToolApprovalRequest",
   "description": "Runtime-issued request bound to one pending call, session membership and canonical tool identity.",
   "type": "object",
-  "required": ["id", "turn_id", "participant_id", "tool_call_id", "tool_id", "tool_name", "eligible_for_reuse", "status"],
+  "required": [
+    "id",
+    "turn_id",
+    "participant_id",
+    "tool_call_id",
+    "tool_id",
+    "tool_name",
+    "eligible_for_reuse",
+    "status"
+  ],
   "properties": {
-    "relation_preview": {"$ref": "https://aodev.dev/schemas/board_relation_preview.json"},
-    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
-    "turn_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
-    "participant_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
-    "tool_call_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
-    "tool_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$", "description": "Canonical registered tool identity including its integration instance."},
-    "tool_name": {"type": "string", "minLength": 1, "description": "Display name only; not used for identity matching."},
-    "eligible_for_reuse": {"type": "boolean", "description": "False for destructive or arbitrary-command tools."},
-    "preview": {"$ref": "https://aodev.dev/schemas/board_edit_preview.json"},
-    "status": {"type": "string", "enum": ["pending", "answered", "cancelled", "failed", "expired"]}
+    "relation_preview": {
+      "$ref": "https://aodev.dev/schemas/board_relation_preview.json"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "turn_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "participant_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "tool_call_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "tool_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Canonical registered tool identity including its integration instance."
+    },
+    "tool_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Display name only; not used for identity matching."
+    },
+    "eligible_for_reuse": {
+      "type": "boolean",
+      "description": "False for destructive or arbitrary-command tools."
+    },
+    "preview": {
+      "$ref": "https://aodev.dev/schemas/board_edit_preview.json"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "answered",
+        "cancelled",
+        "failed",
+        "expired"
+      ]
+    },
+    "artifact_preview": {
+      "$ref": "https://aodev.dev/schemas/board_artifact_preview.json"
+    }
   },
   "additionalProperties": false,
   "if": {
@@ -30,5 +78,23 @@
       },
       "preview": false
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "artifact_preview"
+        ]
+      },
+      "then": {
+        "properties": {
+          "eligible_for_reuse": {
+            "const": false
+          },
+          "preview": false,
+          "relation_preview": false
+        }
+      }
+    }
+  ]
 }

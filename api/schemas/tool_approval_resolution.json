@@ -3,15 +3,59 @@
   "$id": "https://aodev.dev/schemas/tool_approval_resolution.json",
   "title": "ToolApprovalResolution",
   "type": "object",
-  "required": ["request_id", "turn_id", "outcome"],
+  "required": [
+    "request_id",
+    "turn_id",
+    "outcome"
+  ],
   "properties": {
-    "relation_preview": {"$ref": "https://aodev.dev/schemas/board_relation_preview.json"},
-    "relation_outcome": {"type": "string", "enum": ["applied", "denied"]},
-    "request_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
-    "turn_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
-    "outcome": {"type": "string", "enum": ["allow_once", "allow_in_session", "denied"]},
-    "edit_outcome": {"type": "string", "enum": ["applied", "denied"]},
-    "approval_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$", "description": "Created reusable approval, present only for allow_in_session."}
+    "relation_preview": {
+      "$ref": "https://aodev.dev/schemas/board_relation_preview.json"
+    },
+    "relation_outcome": {
+      "type": "string",
+      "enum": [
+        "applied",
+        "denied"
+      ]
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "turn_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "allow_once",
+        "allow_in_session",
+        "denied"
+      ]
+    },
+    "edit_outcome": {
+      "type": "string",
+      "enum": [
+        "applied",
+        "denied"
+      ]
+    },
+    "approval_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Created reusable approval, present only for allow_in_session."
+    },
+    "artifact_preview": {
+      "$ref": "https://aodev.dev/schemas/board_artifact_preview.json"
+    },
+    "artifact_outcome": {
+      "enum": [
+        "applied",
+        "denied"
+      ]
+    }
   },
   "additionalProperties": false,
   "dependentRequired": {
@@ -20,6 +64,12 @@
     ],
     "relation_outcome": [
       "relation_preview"
+    ],
+    "artifact_preview": [
+      "artifact_outcome"
+    ],
+    "artifact_outcome": [
+      "artifact_preview"
     ]
   },
   "if": {
@@ -38,5 +88,52 @@
         ]
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "artifact_outcome"
+        ]
+      },
+      "then": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "allow_once",
+              "denied"
+            ]
+          },
+          "edit_outcome": false,
+          "relation_outcome": false,
+          "approval_id": false
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "artifact_outcome": {
+                  "const": "applied"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "outcome": {
+                  "const": "allow_once"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "outcome": {
+                  "const": "denied"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
 }

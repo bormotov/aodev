@@ -41,6 +41,17 @@ from aodev_core.authors import (
     local_human_author,
     unknown_author,
 )
+from aodev_core.board_artifacts import (
+    ArtifactBatch,
+    ArtifactInput,
+    ArtifactMove,
+    ArtifactReconciliation,
+    BoardArtifact,
+    BoardWorkArtifact,
+    PreparedArtifact,
+    duplicate_artifact,
+    require_prepared_artifacts,
+)
 from aodev_core.board_edits import (
     BoardEditChange,
     BoardEditField,
@@ -73,7 +84,14 @@ from aodev_core.board_relations import (
     validate_relation_decision,
 )
 from aodev_core.board_result_summary import scenario_result_summary
-from aodev_core.board_results import BoardResult, BoardResultSource, BoardWorkFinishReceipt
+from aodev_core.board_results import (
+    BoardCollectionPreview,
+    BoardResult,
+    BoardResultPreview,
+    BoardResultSource,
+    BoardWorkFinishReceipt,
+    BoardWorkResultPage,
+)
 from aodev_core.catalog_order import name_id_page
 from aodev_core.change_plans import (
     ChangePlanApproval,
@@ -256,7 +274,12 @@ from aodev_core.task_session_links import (
     task_chat_text,
     validate_task_chat_admission,
 )
-from aodev_core.tool_approvals import ToolApprovalRequest, ToolApprovalRequestStatus
+from aodev_core.tool_approvals import (
+    ToolApprovalRequest,
+    ToolApprovalRequestStatus,
+    settle_artifact_decision,
+    validate_artifact_decision,
+)
 from aodev_core.user_input import (
     ChoiceMode,
     OptionAnswer,
@@ -282,13 +305,27 @@ from aodev_store.backend_error_history import (
     history_entry,
     legacy_failure_timestamp,
 )
+from aodev_store.board_artifacts import (
+    encode_artifact,
+    encode_artifact_preview,
+    read_artifact,
+    read_artifact_preview,
+    requested_artifacts,
+)
 from aodev_store.board_relations import (
     StoredRelationReview,
     make_review,
     new_relation,
     read_relation_review,
 )
-from aodev_store.board_work import read_card, read_result, read_work, read_worker, worker_roster
+from aodev_store.board_work import (
+    read_card,
+    read_result,
+    read_work,
+    read_work_artifacts,
+    read_worker,
+    worker_roster,
+)
 from aodev_store.debate_codec import decode_debate_progress, encode_debate_result
 from aodev_store.mcp import McpRecord, McpRecordInUse, McpRecordNotFound, McpRevisionConflict
 from aodev_store.message_codec import (
@@ -339,7 +376,9 @@ BOARD_WORK_SCHEMA_VERSION = 52
 BOARD_RELATIONS_SCHEMA_VERSION = 53
 BOARD_RUN_SKILL_SCHEMA_VERSION = 54
 LOADED_SKILL_SCHEMA_VERSION = 55
-SCHEMA_VERSION = LOADED_SKILL_SCHEMA_VERSION
+BOARD_ARTIFACT_SCHEMA_VERSION = 56
+BOARD_ARTIFACT_REVIEW_SCHEMA_VERSION = 57
+SCHEMA_VERSION = BOARD_ARTIFACT_REVIEW_SCHEMA_VERSION
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
 _BOARD_CARD_SELECT = """
     SELECT *
@@ -2230,6 +2269,67 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         """
         ALTER TABLE messages ADD COLUMN loaded_skill_id TEXT
             CHECK (loaded_skill_id IS NULL OR (role = 'tool' AND length(loaded_skill_id) > 0));
+        """,
+    ),
+    (
+        BOARD_ARTIFACT_SCHEMA_VERSION,
+        """
+        ALTER TABLE project_board_cards ADD COLUMN creation_artifacts_json
+            TEXT NOT NULL DEFAULT '[]'
+            CHECK (json_valid(creation_artifacts_json)
+                   AND json_type(creation_artifacts_json) = 'array');
+
+        CREATE UNIQUE INDEX project_board_results_artifact_owner
+            ON project_board_results(project_id, card_id, id);
+
+        CREATE TABLE project_board_artifact_ids (id TEXT PRIMARY KEY NOT NULL);
+
+        CREATE TABLE project_board_artifacts (
+            id TEXT PRIMARY KEY NOT NULL,
+            project_id TEXT NOT NULL,
+            card_id TEXT NOT NULL,
+            result_id TEXT,
+            archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
+            change_name TEXT NOT NULL,
+            link_json TEXT NOT NULL CHECK (
+                json_valid(link_json)
+                AND json_extract(link_json, '$.id') IS id
+                AND json_extract(link_json, '$.project_id') IS project_id
+                AND json_extract(link_json, '$.card_id') IS card_id
+                AND json_extract(link_json, '$.result_id') IS result_id
+                AND json_extract(link_json, '$.reference.archived') IS archived
+                AND json_extract(link_json, '$.reference.change') IS change_name
+            ),
+            FOREIGN KEY (project_id, card_id)
+                REFERENCES project_board_cards(project_id, id) ON DELETE CASCADE,
+            FOREIGN KEY (project_id, card_id, result_id)
+                REFERENCES project_board_results(project_id, card_id, id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX project_board_artifacts_owner
+            ON project_board_artifacts(project_id, card_id, result_id);
+        CREATE INDEX project_board_artifacts_change
+            ON project_board_artifacts(project_id, archived, change_name);
+
+        CREATE TABLE project_board_artifact_attach_receipts (
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            input_json TEXT NOT NULL CHECK (json_valid(input_json)),
+            receipt_json TEXT NOT NULL CHECK (json_valid(receipt_json)),
+            PRIMARY KEY (project_id, session_id, operation_id)
+        );
+        """,
+    ),
+    (
+        BOARD_ARTIFACT_REVIEW_SCHEMA_VERSION,
+        """
+        ALTER TABLE project_board_workers ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]'
+            CHECK (json_valid(artifacts_json) AND json_type(artifacts_json) = 'array');
+        ALTER TABLE tool_approval_requests ADD COLUMN artifact_preview_json TEXT
+            CHECK (artifact_preview_json IS NULL OR json_valid(artifact_preview_json));
+        ALTER TABLE tool_approval_requests ADD COLUMN artifact_outcome TEXT
+            CHECK (artifact_outcome IN ('applied', 'denied', 'stale'));
         """,
     ),
 )
@@ -5247,13 +5347,20 @@ class SqliteSessionStore:
             if include_relations
             else ()
         )
-        extra_column = ", relations_json" if relations else ""
-        extra_value = ", ?" if relations else ""
+        artifacts = (
+            (json.dumps([asdict(item) for item in snapshot.artifacts]),)
+            if SCHEMA_VERSION >= BOARD_ARTIFACT_REVIEW_SCHEMA_VERSION and snapshot.artifacts
+            else ()
+        )
+        extra_columns = (", relations_json" if relations else "") + (
+            ", artifacts_json" if artifacts else ""
+        )
+        extra_values = ", ?" * (len(relations) + len(artifacts))
         await conn.execute(
             f"""INSERT INTO project_board_workers
                (id, project_id, card_id, session_id, launch_id, turn_id, input_message_id,
-                worker_json, title, description, result_ceiling{extra_column})
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{extra_value})""",
+                worker_json, title, description, result_ceiling{extra_columns})
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{extra_values})""",
             (
                 worker.id,
                 project_id,
@@ -5267,6 +5374,7 @@ class SqliteSessionStore:
                 snapshot.description,
                 snapshot.result_ceiling,
                 *relations,
+                *artifacts,
             ),
         )
 
@@ -5301,7 +5409,15 @@ class SqliteSessionStore:
             )
         return BoardWork(
             read_worker(json.loads(row["worker_json"])),
-            BoardWorkSnapshot(row["title"], row["description"], row["result_ceiling"], relations),
+            BoardWorkSnapshot(
+                row["title"],
+                row["description"],
+                row["result_ceiling"],
+                relations,
+                read_work_artifacts(json.loads(row["artifacts_json"]))
+                if "artifacts_json" in row.keys()
+                else (),
+            ),
             row["turn_id"],
             row["input_message_id"],
         )
@@ -5427,6 +5543,12 @@ class SqliteSessionStore:
                 snapshot_relations(card.id, await self._read_board_relations(conn, project_id))
                 if SCHEMA_VERSION >= BOARD_RELATIONS_SCHEMA_VERSION
                 else (),
+                tuple(
+                    BoardWorkArtifact.capture(link)
+                    for link in await self._artifact_links(conn, project_id, card.id)
+                )
+                if SCHEMA_VERSION >= BOARD_ARTIFACT_SCHEMA_VERSION
+                else (),
             ),
             turn_id,
             input_message_id,
@@ -5447,6 +5569,7 @@ class SqliteSessionStore:
         participant_id: str | None = None,
         turn_id: str | None = None,
         agent_name: str | None = None,
+        reconciliation: ArtifactReconciliation | None = None,
     ) -> BoardWorkStartReceipt:
         if not request_id.strip():
             raise ValueError("request ID must be nonblank")
@@ -5500,6 +5623,10 @@ class SqliteSessionStore:
                     )
                     return receipt
             await self._require_satisfied_dependencies(conn, project_id, card.id)
+            if reconciliation is not None:
+                await self._reconcile_board_artifacts(
+                    conn, workspace_id, project_id, reconciliation.moves, reconciliation.directory
+                )
             now = self._clock.now().isoformat()
             worker = BoardWorker(
                 self._ids.new_id(),
@@ -5634,6 +5761,7 @@ class SqliteSessionStore:
         request_id: str,
         summary: str,
         *,
+        artifacts: ArtifactBatch = (),
         source: TaskLinkSource | None = None,
     ) -> BoardWorkFinishReceipt:
         if not request_id.strip() or not summary.strip():
@@ -5646,10 +5774,14 @@ class SqliteSessionStore:
             if source is not None:
                 await self._require_task_link_membership(conn, source.session_id, project_id)
             requested = [card.id, worker_id, summary]
+            if artifacts:
+                requested.append(requested_artifacts(artifacts))
             if previous := await self._read_board_work_receipt(conn, key, requested):
                 return BoardWorkFinishReceipt(
                     read_card(previous["card"]), read_result(previous["result"])
                 )
+            if artifacts and actor.kind != "agent":
+                raise ValueError("only an agent can publish artifact outputs")
             receipt = await self._settle_board_work(
                 conn,
                 project_id,
@@ -5659,6 +5791,11 @@ class SqliteSessionStore:
                 summary,
                 author=actor,
             )
+            if artifacts:
+                targets = await self._require_board_artifact_targets(conn, project_id, artifacts)
+                await self._write_artifact_batch(
+                    conn, project_id, card.id, receipt.result.id, targets, source
+                )
             await conn.execute(
                 "INSERT INTO project_board_work_receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (*key, json.dumps(requested), json.dumps(asdict(receipt))),
@@ -5745,14 +5882,14 @@ class SqliteSessionStore:
         limit: int = 50,
         newest: bool = False,
         board_scope: tuple[str, str] | None = None,
-    ) -> Page[BoardResult]:
+    ) -> BoardWorkResultPage:
         if not 1 <= limit <= 200 or (after is not None and after < 0):
             raise ValueError("invalid task snapshot page")
         async with self._connect() as conn:
             await conn.execute("BEGIN")
             worker = await (
                 await conn.execute(
-                    """SELECT project_id, card_id, result_ceiling FROM project_board_workers
+                    """SELECT * FROM project_board_workers
                    WHERE id = ? AND session_id = ?""",
                     (worker_id, session_id),
                 )
@@ -5782,7 +5919,17 @@ class SqliteSessionStore:
                 )
             ).fetchall()
             items = tuple(self._row_to_board_result(row) for row in rows[:limit])
-            return Page(items, str(items[-1].sequence) if len(rows) > limit else None)
+            snapshot = self._row_to_board_work(worker).snapshot
+            result_ids = {item.id for item in items}
+            return BoardWorkResultPage(
+                items,
+                str(items[-1].sequence) if len(rows) > limit else None,
+                tuple(
+                    link
+                    for link in snapshot.artifacts
+                    if link.result_id is None or link.result_id in result_ids
+                ),
+            )
 
     async def _settle_turn_board_work(
         self,
@@ -5888,6 +6035,80 @@ class SqliteSessionStore:
             raise BoardCardNotFound("card does not belong to the project board")
         card = self._row_to_board_card(row)
         return (await self._project_board_work(conn, project_id, (card,)))[0]
+
+    async def list_board_previews(
+        self,
+        workspace_id: str,
+        project_id: str,
+        *,
+        card_ids: tuple[str, ...] | None = None,
+    ) -> dict[str, BoardCollectionPreview]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            if card_ids is None:
+                rows = await (
+                    await conn.execute(
+                        "SELECT id FROM project_board_cards WHERE project_id = ? ORDER BY id",
+                        (project_id,),
+                    )
+                ).fetchall()
+                card_ids = tuple(row["id"] for row in rows)
+            if not card_ids:
+                return {}
+            marks = ", ".join("?" for _ in card_ids)
+            scoped = (project_id, *card_ids)
+            results = await (
+                await conn.execute(
+                    f"""
+                    SELECT * FROM (
+                        SELECT ranked.*, row_number() OVER (
+                            PARTITION BY ranked.card_id ORDER BY ranked.sequence DESC
+                        ) AS preview_rank
+                        FROM ({_board_result_select()}
+                              WHERE result.project_id = ? AND result.card_id IN ({marks})) AS ranked
+                    ) WHERE preview_rank <= 3
+                    ORDER BY card_id, preview_rank
+                    """,
+                    scoped,
+                )
+            ).fetchall()
+            recent: dict[str, list[BoardResultPreview]] = {}
+            for row in results:
+                recent.setdefault(row["card_id"], []).append(
+                    BoardResultPreview.from_result(self._row_to_board_result(row))
+                )
+            outputs = await (
+                await conn.execute(
+                    f"""
+                    SELECT link.card_id, link.link_json
+                    FROM project_board_artifacts AS link
+                    JOIN project_board_results AS result
+                      ON (result.project_id, result.card_id, result.id) =
+                         (link.project_id, link.card_id, link.result_id)
+                    WHERE link.project_id = ? AND link.result_id IS NOT NULL
+                      AND link.card_id IN ({marks})
+                    ORDER BY link.card_id, result.sequence DESC,
+                             json_extract(link.link_json, '$.created_at'), link.id
+                    """,
+                    scoped,
+                )
+            ).fetchall()
+            counts: dict[str, int] = {}
+            selected: dict[str, list[BoardArtifact]] = {}
+            for row in outputs:
+                counts[row["card_id"]] = counts.get(row["card_id"], 0) + 1
+                bucket = selected.setdefault(row["card_id"], [])
+                if len(bucket) < 3:
+                    bucket.append(read_artifact(row["link_json"]))
+            return {
+                card_id: BoardCollectionPreview(
+                    tuple(recent.get(card_id, ())),
+                    counts.get(card_id, 0),
+                    tuple(selected.get(card_id, ())),
+                )
+                for card_id in card_ids
+            }
 
     async def get_board_card(self, workspace_id: str, project_id: str, card_id: str) -> BoardCard:
         async with self._connect() as conn:
@@ -8045,6 +8266,235 @@ class SqliteSessionStore:
             await self._record_board_event(conn, project_id)
         return RelationResolution(RelationOutcome.APPLIED)
 
+    async def _require_board_artifact_targets(
+        self, conn: aiosqlite.Connection, project_id: str, artifacts: ArtifactBatch
+    ) -> tuple[PreparedArtifact, ...]:
+        if artifacts and not (await self._require_project(conn, project_id)).openspec_enabled:
+            raise BoardUnavailable("project OpenSpec is disabled")
+        return require_prepared_artifacts(project_id, artifacts)
+
+    async def _artifact_links(
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card_id: str | None = None,
+        *,
+        inputs_only: bool = False,
+        change: tuple[bool, str] | None = None,
+    ) -> tuple[BoardArtifact, ...]:
+        sql = "SELECT link_json FROM project_board_artifacts WHERE project_id = ?"
+        params = (project_id,)
+        if card_id is not None:
+            sql += " AND card_id = ?"
+            params += (card_id,)
+        if change is not None:
+            sql += " AND archived = ? AND change_name = ?"
+            params += change
+        if inputs_only:
+            sql += " AND result_id IS NULL"
+        async with conn.execute(sql, params) as rows:
+            links = (read_artifact(row["link_json"]) for row in await rows.fetchall())
+            return tuple(sorted(links, key=lambda link: (link.created_at, link.id)))
+
+    async def list_board_artifacts(
+        self, workspace_id: str, project_id: str, *, card_id: str | None = None
+    ) -> tuple[BoardArtifact, ...]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            if card_id is not None:
+                await self._require_board_card(conn, project_id, card_id)
+            return await self._artifact_links(conn, project_id, card_id)
+
+    async def get_board_artifact_snapshot(
+        self, workspace_id: str, project_id: str, change: str, *, archived: bool
+    ) -> tuple[ProjectBoard, tuple[BoardArtifact, ...]]:
+        async with self._connect() as conn:
+            await conn.execute("BEGIN")
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            board = await self._read_board(conn, project_id)
+            links = await self._artifact_links(conn, project_id, change=(archived, change))
+            return board, links
+
+    async def _new_artifact_link(
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card_id: str,
+        result_id: str | None,
+        artifact: PreparedArtifact,
+        origin: TaskLinkSource | None,
+    ) -> BoardArtifact:
+        for _ in range(8):
+            identifier = self._ids.new_id()
+            cursor = await conn.execute(
+                "INSERT INTO project_board_artifact_ids VALUES (?) ON CONFLICT DO NOTHING",
+                (identifier,),
+            )
+            if cursor.rowcount:
+                return BoardArtifact(
+                    identifier,
+                    project_id,
+                    card_id,
+                    result_id,
+                    artifact,
+                    artifact.requested.reference,
+                    self._clock.now(),
+                    origin,
+                )
+        raise StorageError("could not allocate a board artifact ID")
+
+    @staticmethod
+    async def _insert_artifact_link(conn: aiosqlite.Connection, link: BoardArtifact) -> None:
+        await conn.execute(
+            """INSERT INTO project_board_artifacts
+               (id, project_id, card_id, result_id, archived, change_name, link_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                link.id,
+                link.project_id,
+                link.card_id,
+                link.result_id,
+                link.reference.archived,
+                link.reference.change,
+                encode_artifact(link),
+            ),
+        )
+
+    async def _write_artifact_batch(
+        self,
+        conn: aiosqlite.Connection,
+        project_id: str,
+        card_id: str,
+        result_id: str | None,
+        artifacts: tuple[PreparedArtifact, ...],
+        source: TaskLinkSource | None,
+    ) -> None:
+        links: list[BoardArtifact] = []
+        for artifact in artifacts:
+            link = await self._new_artifact_link(
+                conn, project_id, card_id, result_id, artifact, source
+            )
+            if duplicate_artifact(links, link) is None:
+                await self._insert_artifact_link(conn, link)
+                links.append(link)
+
+    async def attach_board_artifact(
+        self,
+        workspace_id: str,
+        project_id: str,
+        card_id: str,
+        artifact: ArtifactInput | PreparedArtifact,
+        origin: TaskLinkSource,
+    ) -> BoardArtifact:
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, project_id)
+            await self._require_board_card(conn, project_id, card_id)
+            await self._require_task_link_membership(conn, origin.session_id, project_id)
+            key = (project_id, origin.session_id, origin.operation_id)
+            requested = [card_id, *requested_artifacts((artifact,))]
+            async with conn.execute(
+                """SELECT input_json, receipt_json FROM project_board_artifact_attach_receipts
+                   WHERE (project_id, session_id, operation_id) = (?, ?, ?)""",
+                key,
+            ) as rows:
+                previous = await rows.fetchone()
+            if previous is not None:
+                if json.loads(previous["input_json"]) != requested:
+                    raise ValueError("attachment call already used with different input")
+                return read_artifact(previous["receipt_json"])
+
+            (target,) = await self._require_board_artifact_targets(conn, project_id, (artifact,))
+            candidate = await self._new_artifact_link(
+                conn, project_id, card_id, None, target, origin
+            )
+            existing = await self._artifact_links(conn, project_id, card_id, inputs_only=True)
+            link = duplicate_artifact(existing, candidate)
+            if link is None:
+                link = candidate
+                await self._insert_artifact_link(conn, link)
+                await self._record_board_event(conn, project_id)
+            await conn.execute(
+                "INSERT INTO project_board_artifact_attach_receipts VALUES (?, ?, ?, ?, ?)",
+                (*key, json.dumps(requested), encode_artifact(link)),
+            )
+            return link
+
+    async def remove_board_input_artifact(
+        self, workspace_id: str, expected: BoardArtifact, *, card_revision: int
+    ) -> bool:
+        if expected.result_id is not None:
+            raise ValueError("result artifact membership is immutable")
+        async with self._agent_transaction() as conn:
+            await self._require_enabled_board(conn, workspace_id, expected.project_id)
+            return await self._delete_board_input_artifact(conn, expected, card_revision)
+
+    async def _delete_board_input_artifact(
+        self, conn: aiosqlite.Connection, expected: BoardArtifact, card_revision: int
+    ) -> bool:
+        cursor = await conn.execute(
+            """DELETE FROM project_board_artifacts
+               WHERE project_id = ? AND card_id = ? AND id = ? AND result_id IS NULL
+                 AND link_json = ?
+                 AND EXISTS (SELECT 1 FROM project_board_cards
+                             WHERE (project_id, id, revision) = (?, ?, ?))""",
+            (
+                expected.project_id,
+                expected.card_id,
+                expected.id,
+                encode_artifact(expected),
+                expected.project_id,
+                expected.card_id,
+                card_revision,
+            ),
+        )
+        if cursor.rowcount:
+            await self._record_board_event(conn, expected.project_id)
+        return bool(cursor.rowcount)
+
+    async def reconcile_board_artifacts(
+        self, workspace_id: str, project_id: str, moves: tuple[ArtifactMove, ...], *, directory: str
+    ) -> bool:
+        async with self._agent_transaction() as conn:
+            return await self._reconcile_board_artifacts(
+                conn, workspace_id, project_id, moves, directory
+            )
+
+    async def _reconcile_board_artifacts(
+        self,
+        conn: aiosqlite.Connection,
+        workspace_id: str,
+        project_id: str,
+        moves: tuple[ArtifactMove, ...],
+        directory: str,
+    ) -> bool:
+        await self._require_enabled_board(conn, workspace_id, project_id)
+        project = await self._require_project(conn, project_id, workspace_id)
+        if not project.openspec_enabled or project.directory != directory:
+            return False
+        count = 0
+        for move in moves:
+            before = move.before
+            if before.project_id != project_id:
+                continue
+            after = before.archive(move.archive_name)
+            cursor = await conn.execute(
+                """UPDATE project_board_artifacts
+                   SET archived = 1, change_name = ?, link_json = ?
+                   WHERE project_id = ? AND id = ? AND link_json = ?""",
+                (
+                    after.reference.change,
+                    encode_artifact(after),
+                    project_id,
+                    before.id,
+                    encode_artifact(before),
+                ),
+            )
+            count += cursor.rowcount
+        if count:
+            await self._record_board_event(conn, project_id)
+        return bool(count)
+
     async def create_board_card(
         self,
         workspace_id: str,
@@ -8056,6 +8506,7 @@ class SqliteSessionStore:
         task_type: BoardTaskType = BoardTaskType.TASK,
         source: TaskLinkSource | None = None,
         relations: tuple[RelationInput, ...] = (),
+        artifacts: ArtifactBatch = (),
     ) -> BoardCard:
         async with self._agent_transaction() as conn:
             await self._require_enabled_board(conn, workspace_id, project_id)
@@ -8063,6 +8514,7 @@ class SqliteSessionStore:
                 raise ValueError("creation identifier must be nonblank")
             if source is not None:
                 await self._require_task_link_membership(conn, source.session_id, project_id)
+            artifact_arguments = requested_artifacts(artifacts)
             async with conn.execute(
                 _BOARD_CARD_SELECT + " AND creation_id = ?", (project_id, creation_id)
             ) as rows:
@@ -8092,6 +8544,12 @@ class SqliteSessionStore:
                         raise BoardCreationConflict(
                             "creation identifier already used with different input"
                         )
+                if "creation_artifacts_json" in existing.keys() and (
+                    json.loads(existing["creation_artifacts_json"]) != artifact_arguments
+                ):
+                    raise BoardCreationConflict(
+                        "creation identifier already used with different input"
+                    )
                 return card
             columns = await self._board_columns(conn, project_id)
             card = BoardCard(
@@ -8177,6 +8635,14 @@ class SqliteSessionStore:
                     TaskLinkOrigin.CREATION,
                     source,
                     self._clock.now().isoformat(),
+                )
+            if artifacts:
+                targets = await self._require_board_artifact_targets(conn, project_id, artifacts)
+                await self._write_artifact_batch(conn, project_id, card.id, None, targets, source)
+                await conn.execute(
+                    """UPDATE project_board_cards SET creation_artifacts_json = ?
+                       WHERE (project_id, id) = (?, ?)""",
+                    (json.dumps(artifact_arguments), project_id, card.id),
                 )
             await self._record_board_event(conn, project_id)
             return card
@@ -9100,6 +9566,12 @@ class SqliteSessionStore:
             relation_preview=relation_preview,
             relation_outcome=relation_outcome,
             relation_cycle=relation_cycle,
+            artifact_preview=read_artifact_preview(row["artifact_preview_json"])
+            if "artifact_preview_json" in row.keys() and row["artifact_preview_json"]
+            else None,
+            artifact_outcome=BoardEditOutcome(row["artifact_outcome"])
+            if "artifact_outcome" in row.keys() and row["artifact_outcome"]
+            else None,
         )
 
     async def create_tool_approval_request(self, request: ToolApprovalRequest) -> None:
@@ -9107,6 +9579,11 @@ class SqliteSessionStore:
             raise ValueError("board edit requests require reviewed admission")
         async with self._agent_transaction() as conn:
             await self._insert_tool_approval_request(conn, request)
+            if request.artifact_preview is not None:
+                await conn.execute(
+                    "UPDATE tool_approval_requests SET artifact_preview_json = ? WHERE id = ?",
+                    (encode_artifact_preview(request.artifact_preview), request.id),
+                )
 
     @staticmethod
     async def _insert_tool_approval_request(
@@ -9176,6 +9653,55 @@ class SqliteSessionStore:
             ).fetchall()
             return tuple(self._tool_approval_request_from_row(row) for row in rows)
 
+    async def resolve_artifact_approval(
+        self,
+        session_id: str,
+        request_id: str,
+        user: Author,
+        decision: str,
+        preview_id: str | None,
+        updated_at: str,
+        *,
+        current: bool,
+    ) -> ToolApprovalRequest | None:
+        async with self._agent_transaction() as conn:
+            row = await (
+                await conn.execute(
+                    self._approval_select() + " WHERE request.session_id = ? AND request.id = ?",
+                    (session_id, request_id),
+                )
+            ).fetchone()
+            if row is None:
+                return None
+            request = self._tool_approval_request_from_row(row)
+            preview = request.artifact_preview
+            if preview is None or preview.reviewer != user:
+                return None
+            if not validate_artifact_decision(request, decision, preview_id):
+                return request
+            applied = False
+            if decision == "allow_once" and current:
+                try:
+                    await self._require_enabled_board(
+                        conn, preview.workspace_id, preview.link.project_id
+                    )
+                    await self._require_task_link_membership(
+                        conn, session_id, preview.link.project_id
+                    )
+                    applied = await self._delete_board_input_artifact(
+                        conn, preview.link, preview.card_revision
+                    )
+                except (LookupError, TaskChatProjectMismatch):
+                    pass
+            saved = settle_artifact_decision(request, decision, applied, updated_at)
+            await conn.execute(
+                """UPDATE tool_approval_requests
+                   SET status = ?, decision = ?, updated_at = ?, artifact_outcome = ?
+                   WHERE id = ?""",
+                (saved.status, saved.decision, updated_at, saved.artifact_outcome, request_id),
+            )
+            return saved
+
     async def resolve_tool_approval_request(
         self,
         session_id: str,
@@ -9199,7 +9725,7 @@ class SqliteSessionStore:
                     raise SessionNotFound(session_id)
                 return None
             request = self._tool_approval_request_from_row(row)
-            if request.preview is not None or request.relation_preview is not None:
+            if any((request.preview, request.relation_preview, request.artifact_preview)):
                 raise ValueError("board edit requests require an exact review decision")
             if request.status is not ToolApprovalRequestStatus.pending:
                 if (

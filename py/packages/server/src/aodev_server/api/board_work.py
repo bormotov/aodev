@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 
-from aodev_core.board_results import BoardResult
+from aodev_core.board_results import BoardResult, BoardResultPreview
 from aodev_core.kanban import BoardSessionState
 
 from aodev_server.board_work_context import task_result_reference
@@ -40,6 +40,21 @@ def history_result_payload(result: BoardResult) -> dict:
         payload.update(asdict(result.requested_skill))
     if "worker" in payload:
         payload["worker"] = worker_payload(payload["worker"])
+    return payload
+
+
+def result_preview_payload(preview: BoardResultPreview) -> dict:
+    payload = {
+        "id": preview.id,
+        "created_at": preview.created_at,
+        "outcome": preview.outcome,
+    }
+    if preview.summary_excerpt is not None:
+        payload["summary_excerpt"] = preview.summary_excerpt
+    if preview.author is not None:
+        payload["author"] = asdict(preview.author)
+    if preview.worker is not None:
+        payload["worker"] = worker_payload(asdict(preview.worker))
     return payload
 
 

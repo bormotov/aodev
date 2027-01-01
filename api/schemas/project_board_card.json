@@ -81,6 +81,34 @@
         "$ref": "https://aodev.dev/schemas/board_card_reference.json"
       },
       "description": "All unfinished direct prerequisites, present on reads with task-relations."
+    },
+    "input_artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "https://aodev.dev/schemas/task_artifact_reference.json"
+      },
+      "description": "Present on reads with task-artifact-references, empty when the owner has no links."
+    },
+    "recent_results": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "$ref": "https://aodev.dev/schemas/board_result_preview.json"
+      },
+      "description": "First min(3, result_count) results in newest-first history order. Present on reads with task-result-history when the provider supports previews; older providers omit it."
+    },
+    "output_artifact_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Authorized published output links across every result, excluding inputs. Present on reads with task-artifact-references when the provider supports previews."
+    },
+    "recent_output_artifacts": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "$ref": "https://aodev.dev/schemas/board_output_preview.json"
+      },
+      "description": "First three or fewer outputs in history then per-result output order. Present with output_artifact_count."
     }
   },
   "required": [
@@ -204,6 +232,15 @@
     ],
     "blockers": [
       "relations"
+    ],
+    "recent_results": [
+      "result_count"
+    ],
+    "output_artifact_count": [
+      "recent_output_artifacts"
+    ],
+    "recent_output_artifacts": [
+      "output_artifact_count"
     ]
   }
 }

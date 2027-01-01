@@ -819,7 +819,7 @@ button[title][aria-label]:is(
   text-transform: uppercase;
 }
 .older-sessions {
-  margin: 0.15rem 0 0.35rem;
+  margin: 0.35rem 0 0.15rem;
   padding: 0.15rem 0.35rem;
   border: 0;
   background: transparent;
@@ -4150,13 +4150,10 @@ details[open] > .transcript-disclosure .transcript-chevron {
   font-size: var(--text-secondary);
 }
 a.board-session-preview {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--panel);
   color: var(--ink);
 }
 a.board-session-preview:hover {
-  background: var(--panel-muted);
+  color: var(--accent);
 }
 .board-session-preview .running,
 .board-waiting-marker {
@@ -4179,14 +4176,102 @@ a.board-session-preview:hover {
 .board-run-history .waiting-label {
   color: var(--warning);
 }
-.board-workers,
+.board-workers {
+  display: grid;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
 .board-results {
   display: grid;
   gap: var(--space-1);
   overflow-wrap: anywhere;
 }
+.board-collection-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.board-collection-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.board-collection-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.board-collection-preview.icon-btn,
+a.board-collection-preview {
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  color: var(--ink);
+}
+a.board-collection-preview:hover {
+  color: var(--accent);
+}
+.board-collection-overflow {
+  width: 1.75rem;
+  height: 1.75rem;
+  min-width: 1.75rem;
+  padding: 0;
+}
+.board-collection-list {
+  display: grid;
+  gap: var(--space-1);
+}
+.board-collection-list[hidden] {
+  display: none;
+}
+.board-preview-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.board-preview-item {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted);
+}
+.board-preview-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.board-preview-heading time,
+.board-preview-attribution,
+.board-preview-owner,
+.board-preview-note {
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+.board-preview-item p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.board-preview-attribution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
 .board-worker-toggle,
-.board-results-toggle {
+.board-collection-label {
   width: max-content;
   max-width: 100%;
   cursor: pointer;
@@ -4194,8 +4279,16 @@ a.board-session-preview:hover {
   font: inherit;
   text-align: left;
 }
+.board-collection-label {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.board-collection-label:hover {
+  color: var(--ink);
+}
 .board-worker-toggle[aria-expanded="true"],
-.board-results-toggle[aria-expanded="true"] {
+.board-collection-label[aria-expanded="true"] {
   color: var(--ink);
 }
 .board-worker-count {
@@ -4495,7 +4588,6 @@ a.board-session-preview:hover {
   display: grid;
   gap: var(--space-1);
 }
-.board-card-session-controls,
 .board-linked-session-line {
   display: flex;
   flex-wrap: wrap;
@@ -4608,6 +4700,48 @@ a.board-session-preview:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
+}
+/* Artifact references: grouped inputs, per-result outputs and reverse task links. */
+.board-artifact-groups,
+.board-result-artifacts {
+  display: grid;
+  gap: var(--space-1);
+}
+.board-artifact-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+.board-artifact-item > a,
+.board-artifact-item > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.board-artifact-label {
+  font-weight: var(--weight-title);
+}
+.board-artifact-item[data-status="unavailable"] .board-artifact-label,
+.board-artifact-item[data-status="ambiguous"] .board-artifact-label {
+  color: var(--muted);
+}
+.board-result-artifacts h4 {
+  margin: 0;
+  color: var(--chat-muted);
+  font-size: var(--text-secondary);
+  font-weight: var(--weight-title);
+}
+.openspec-linked-tasks {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+.openspec-linked-results {
+  color: var(--muted);
+  font-size: var(--text-secondary);
 }
 
 @media (max-width: 700px) {

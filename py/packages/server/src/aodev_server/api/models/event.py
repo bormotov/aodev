@@ -3,10 +3,20 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import Enum
 from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
+
+
+class ArtifactOutcome(Enum):
+    applied = "applied"
+    denied = "denied"
+    stale = "stale"
+    cancelled = "cancelled"
+    failed = "failed"
+    expired = "expired"
 
 
 class RelationOutcome(Enum):
@@ -392,6 +402,32 @@ class BoardEditChange(BaseModel):
 
 
 class Status2(Enum):
+    available = "available"
+    unavailable = "unavailable"
+    ambiguous = "ambiguous"
+
+
+class Artifact(Enum):
+    proposal = "proposal"
+    design = "design"
+    tasks = "tasks"
+    specs = "specs"
+
+
+class OpenspecReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    change: str = Field(..., max_length=128, min_length=1, pattern="^[^/\\\\\\x00-\\x1f\\x7f]+$")
+    archived: bool
+    artifact: Artifact | None = None
+    capability: str | None = Field(
+        None, max_length=128, min_length=1, pattern="^[^/\\\\\\x00-\\x1f\\x7f]+$"
+    )
+    section: str | None = Field(None, pattern="\\S")
+
+
+class Status3(Enum):
     running = "running"
     finished = "finished"
     failed = "failed"
@@ -420,7 +456,7 @@ class Turn(BaseModel):
         description=("Id of the session this turn belongs to."),
         pattern="^[A-Za-z0-9_-]{1,128}$",
     )
-    status: Status2 = Field(
+    status: Status3 = Field(
         ..., description=("Turn status. Exactly one terminal status when not running.")
     )
     reason: str | None = Field(
@@ -711,6 +747,22 @@ class BoardEditPreview(BaseModel):
     )
 
 
+class TaskArtifactReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: Literal["openspec"]
+    reference: OpenspecReference
+    created_at: AwareDatetime
+    change_created: date | None = None
+    reason: str | None = Field(None, pattern="\\S")
+    origin_session_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    origin_message_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    section_heading: str | None = Field(None, min_length=1)
+    status: Status2
+
+
 class UserInputRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -731,6 +783,23 @@ class UserInputRequest(BaseModel):
         ),
         min_length=1,
     )
+
+
+class BoardArtifactPreview(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    kind: Literal["board_artifact"]
+    preview_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    project_name: str = Field(..., pattern="\\S")
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_name: str = Field(..., pattern="\\S")
+    operation: Literal["remove"]
+    card: BoardCardReference
+    card_revision: int = Field(..., ge=1)
+    artifact: TaskArtifactReference
+    reason: str = Field(..., pattern="\\S")
 
 
 class ToolApprovalRequest(BaseModel):
@@ -755,12 +824,14 @@ class ToolApprovalRequest(BaseModel):
     )
     preview: BoardEditPreview | None = None
     status: Status1
+    artifact_preview: BoardArtifactPreview | None = None
 
 
 class TurnEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    artifact_outcome: ArtifactOutcome | None = None
     relation_outcome: RelationOutcome | None = None
     cycle: BoardRelationCycle | None = None
     type: Type = Field(..., description="Event type.")

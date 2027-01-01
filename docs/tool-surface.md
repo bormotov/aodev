@@ -144,3 +144,38 @@ workers when several match. Use `assigned_to_you` and `can_finish` to identify
 eligible work. Clarify an ambiguous target before calling
 `project_board_finish` with the exact IDs and a nonblank summary. Ordinary
 replies leave work active, and scenarios complete through their own workflow.
+
+## Project board artifacts
+
+Use `project_board_add` with optional `artifacts` to commit input references
+with a new card and its relations. Use `project_board_attach` with `card_id`
+and one `artifact` for an existing card. A duplicate input retains the first
+link and reason.
+
+```json
+{"kind":"openspec","reference":{"change":"release-plan","archived":false,"artifact":"tasks","section":"2"},"reason":"Verify the release checklist."}
+```
+
+Use the exact change name in Current, or the full archived name with
+`archived: true`. Omit `artifact` for a whole change. Select `proposal`,
+`design`, `specs` or `tasks`. An exact `capability` selects a delta under
+`specs`, and an exact `section` selects a heading in `tasks`. Supply a
+nonblank reason when it helps the reader understand the link.
+
+Publish optional `artifacts` on `project_board_finish` with the exact
+`card_id`, `worker_id` and nonblank `summary`. The output references belong
+to that worker's new result and their membership is immutable. A retry
+retains the original arguments. Invalid targets reject an entire fresh batch.
+
+Use `project_board_inspect` with `card_id` and optional `result_id` to find
+live `input_artifacts` and `output_artifacts`. Follow references reported as
+available. Report an unavailable or ambiguous target with its stored
+selectors. Admission keeps the references in the worker snapshot, including
+the outputs of prior results. Use `worker_id` and `cursor` to page that
+snapshot. References carry selectors and provenance. OpenSpec document bodies
+stay in OpenSpec.
+
+Use `project_board_detach` with `card_id`, the exact input `artifact_id` and
+a nonblank removal reason. The interactive user must answer the exact
+preview once. The review may remove an unavailable input. Chat messages and
+reusable approvals do not authorize removal.

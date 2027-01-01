@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import Enum
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -75,6 +77,12 @@ class LinkedSessionSummary(BaseModel):
     waiting_for_user: bool | None = None
 
 
+class Outcome(Enum):
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
 class ProjectBoardSessionSummary(BaseModel):
     session_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
     created_at: AwareDatetime
@@ -82,6 +90,105 @@ class ProjectBoardSessionSummary(BaseModel):
     title: str | None = None
     active_turn_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
     waiting_for_user: bool | None = None
+
+
+class Origin1(Enum):
+    take = "take"
+    agent_take = "agent_take"
+    take_into_chat = "take_into_chat"
+    run = "run"
+
+
+class ProjectBoardWorkerMember(BaseModel):
+    membership_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    agent_id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    name: str
+
+
+class Status(Enum):
+    available = "available"
+    unavailable = "unavailable"
+    ambiguous = "ambiguous"
+
+
+class Artifact(Enum):
+    proposal = "proposal"
+    design = "design"
+    tasks = "tasks"
+    specs = "specs"
+
+
+class OpenspecReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    change: str = Field(..., max_length=128, min_length=1, pattern="^[^/\\\\\\x00-\\x1f\\x7f]+$")
+    archived: bool
+    artifact: Artifact | None = None
+    capability: str | None = Field(
+        None, max_length=128, min_length=1, pattern="^[^/\\\\\\x00-\\x1f\\x7f]+$"
+    )
+    section: str | None = Field(None, pattern="\\S")
+
+
+class ProjectBoardWorker(BaseModel):
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    origin: Origin1
+    started_at: AwareDatetime
+    actor: Author | None = None
+    roster: list[ProjectBoardWorkerMember] | None = None
+    session_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    participant_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    launch_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    session_available: bool | None = None
+    scenario_controlled: bool
+
+
+class TaskArtifactReference(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    kind: Literal["openspec"]
+    reference: OpenspecReference
+    created_at: AwareDatetime
+    change_created: date | None = None
+    reason: str | None = Field(None, pattern="\\S")
+    origin_session_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    origin_message_id: str | None = Field(None, pattern="^[A-Za-z0-9_-]{1,128}$")
+    section_heading: str | None = Field(None, min_length=1)
+    status: Status
+
+
+class BoardResultPreview(BaseModel):
+    id: str = Field(..., pattern="^[A-Za-z0-9_-]{1,128}$")
+    created_at: AwareDatetime
+    outcome: Outcome
+    summary_excerpt: str | None = Field(
+        None,
+        description=(
+            "First 120 Unicode code points of"
+            " the summary, or the complete sh"
+            "orter summary. Absent when the r"
+            "esult has no summary."
+        ),
+        max_length=120,
+    )
+    author: Author | None = Field(
+        None, description=("Present when the result recorded an available author.")
+    )
+    worker: ProjectBoardWorker | None = Field(
+        None, description=("Present when the result recorded an available worker.")
+    )
+
+
+class BoardOutputPreview(BaseModel):
+    result_id: str = Field(
+        ...,
+        description=("Owning result of this published output link."),
+        pattern="^[A-Za-z0-9_-]{1,128}$",
+    )
+    artifact: TaskArtifactReference
 
 
 class ProjectBoardCard(BaseModel):
@@ -99,6 +206,39 @@ class ProjectBoardCard(BaseModel):
     linked_sessions: list[LinkedSessionSummary] | None = Field(None, max_length=3)
     session_count: int | None = Field(None, ge=0)
     recent_sessions: list[ProjectBoardSessionSummary] | None = Field(None, max_length=3)
+    recent_results: list[BoardResultPreview] | None = Field(
+        None,
+        description=(
+            "First min(3, result_count) resul"
+            "ts in newest-first history order"
+            ". Present on reads with task-res"
+            "ult-history when the provider su"
+            "pports previews; older providers"
+            " omit it."
+        ),
+        max_length=3,
+    )
+    output_artifact_count: int | None = Field(
+        None,
+        description=(
+            "Authorized published output link"
+            "s across every result, excluding"
+            " inputs. Present on reads with t"
+            "ask-artifact-references when the"
+            " provider supports previews."
+        ),
+        ge=0,
+    )
+    recent_output_artifacts: list[BoardOutputPreview] | None = Field(
+        None,
+        description=(
+            "First three or fewer outputs in "
+            "history then per-result output o"
+            "rder. Present with output_artifa"
+            "ct_count."
+        ),
+        max_length=3,
+    )
 
 
 class ProjectBoard(BaseModel):
